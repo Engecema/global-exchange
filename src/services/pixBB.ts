@@ -46,7 +46,7 @@ export interface PixBBConfig {
 export function sanitizeBBGwAppKey(rawKey?: string | null): string {
   if (rawKey === '' || rawKey === null || rawKey === undefined) return '';
   const clean = String(rawKey).trim().replace(/^["']|["']$/g, '').replace(/[\r\n\t\s]/g, '');
-  if (!clean || !/^[a-z0-9-]{20,128}$/i.test(clean)) return '';
+  if (!clean || !/^[a-z0-9_-]{8,256}$/i.test(clean)) return '';
   return clean.toLowerCase();
 }
 
@@ -99,6 +99,7 @@ export interface WebhookEventRecord {
 export interface PixDiagnostics {
   status: string;
   environment: string;
+  envStatus?: string;
   pixKey: string;
   beneficiary: string;
   corporateName?: string;
@@ -127,6 +128,9 @@ export interface PixDiagnostics {
   webhookSecretConfigured?: boolean;
   hasMtlsCert?: boolean;
   hasMtlsKey?: boolean;
+  mtlsIgnoredInCurrentMode?: boolean;
+  mtlsLoadedInAgent?: boolean;
+  eCnpjA1Status?: string;
   gxPublicUrl?: string;
   endpoints?: {
     apiUrl?: string;
@@ -147,6 +151,10 @@ export interface PixDiagnostics {
     isConfigured: boolean;
   };
   certificates: {
+    ignoredInCurrentMode?: boolean;
+    loadedInAgent?: boolean;
+    eCnpjA1Status?: string;
+    mtlsUsed?: boolean;
     mtlsCertFound: boolean;
     rootCaFound: boolean;
     hasClientCert?: boolean;
@@ -404,10 +412,14 @@ export async function fetchPixDiagnosticsAPI(): Promise<PixDiagnostics> {
   };
 
   try {
-    await ensureAdminSessionToken().catch(() => undefined);
+    await Promise.race([
+      ensureAdminSessionToken().catch(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+    ]);
     const res = await fetch('/api/pix/diagnostics', {
       credentials: 'include',
       headers: getAuthHeaders({ Accept: 'application/json' }),
+      signal: AbortSignal.timeout(10000),
     });
     if (res.ok) {
       const data = await parseSafeJson<PixDiagnostics>(res);
@@ -426,12 +438,19 @@ export async function fetchPixDiagnosticsAPI(): Promise<PixDiagnostics> {
     const statusRes = await fetch('/api/pix/status', {
       credentials: 'include',
       headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(10000),
     });
     if (statusRes.ok) {
       const st = await parseSafeJson<any>(statusRes);
       if (st) {
+        const env = st.environment === 'homologation' ? 'homologation' : 'production';
+        const mtlsIgnored = Boolean(st.mtlsIgnoredInCurrentMode ?? st.certificates?.ignoredInCurrentMode ?? (env === 'homologation'));
+        const mtlsLoaded = Boolean(st.mtlsLoadedInAgent ?? st.certificates?.loadedInAgent ?? false);
+        const eCnpjStatus = st.eCnpjA1Status || st.certificates?.eCnpjA1Status || (mtlsIgnored ? 'IGNORED_IN_HOMOLOGATION' : (mtlsLoaded ? 'LOADED_IN_AGENT' : 'MISSING'));
         return {
           ...defaultDiag,
+          environment: env,
+          envStatus: st.envStatus || (env === 'homologation' ? 'HOMOLOGAÇÃO / TESTES' : 'PRODUÇÃO ATIVA'),
           hasClientId: Boolean(st.hasClientId ?? st.credentials?.hasClientId),
           hasClientSecret: Boolean(st.hasClientSecret ?? st.credentials?.hasClientSecret),
           hasGwAppKey: Boolean(st.hasGwAppKey ?? st.credentials?.hasGwAppKey),
@@ -439,6 +458,10 @@ export async function fetchPixDiagnosticsAPI(): Promise<PixDiagnostics> {
           webhookSecretConfigured: Boolean(st.webhookSecretConfigured ?? st.hasWebhookSecret ?? st.credentials?.hasWebhookSecret),
           hasMtlsCert: Boolean(st.hasMtlsCert ?? st.credentials?.hasMtlsCert ?? st.certificates?.hasClientCert),
           hasMtlsKey: Boolean(st.hasMtlsKey ?? st.credentials?.hasMtlsKey ?? st.certificates?.hasClientKey),
+          mtlsIgnoredInCurrentMode: mtlsIgnored,
+          mtlsLoadedInAgent: mtlsLoaded,
+          eCnpjA1Status: eCnpjStatus,
+          endpoints: st.endpoints || defaultDiag.endpoints,
           credentials: {
             ...defaultDiag.credentials,
             hasClientId: Boolean(st.hasClientId ?? st.credentials?.hasClientId),
@@ -451,6 +474,11 @@ export async function fetchPixDiagnosticsAPI(): Promise<PixDiagnostics> {
           },
           certificates: {
             ...defaultDiag.certificates,
+            ...(st.certificates || {}),
+            ignoredInCurrentMode: mtlsIgnored,
+            loadedInAgent: mtlsLoaded,
+            eCnpjA1Status: eCnpjStatus,
+            mtlsUsed: !mtlsIgnored,
             hasClientCert: Boolean(st.hasMtlsCert ?? st.credentials?.hasMtlsCert ?? st.certificates?.hasClientCert),
             hasClientKey: Boolean(st.hasMtlsKey ?? st.credentials?.hasMtlsKey ?? st.certificates?.hasClientKey),
           },
@@ -464,8 +492,31 @@ export async function fetchPixDiagnosticsAPI(): Promise<PixDiagnostics> {
   return defaultDiag;
 }
 
+export interface BBTestConnectionResult {
+  success: boolean;
+  message: string;
+  httpStatus?: number;
+  statusCode?: number;
+  scope?: string;
+  numeroContrato?: string;
+  contrato?: string;
+  bbContractId?: string;
+  applicationId?: string;
+  application?: string;
+  access_token?: string;
+  token_type?: string;
+  expires_in?: number | null;
+  tokenSnippet?: string;
+  bbResponse?: any;
+  environment?: 'production' | 'homologation' | string;
+  oauthUrl?: string;
+  apiUrl?: string;
+  pixApiUrl?: string;
+  mtlsUsed?: boolean;
+}
+
 /**
- * API: Testar autenticação mTLS e OAuth no Banco do Brasil
+ * API: Testar autenticação OAuth 2.0 (Produção com mTLS ou Homologação/Testes sem mTLS) no Banco do Brasil
  */
 export async function testBBConnectionAPI(params?: {
   scope?: string;
@@ -477,21 +528,35 @@ export async function testBBConnectionAPI(params?: {
   clientId?: string;
   clientSecret?: string;
   gwAppKey?: string;
-}): Promise<{
-  success: boolean;
-  message: string;
-  scope?: string;
-  numeroContrato?: string;
-  contrato?: string;
-  bbContractId?: string;
-  applicationId?: string;
-  application?: string;
-  tokenSnippet?: string;
-}> {
+  environment?: 'production' | 'homologation';
+  useHomologationRoute?: boolean;
+}): Promise<BBTestConnectionResult> {
+  const environment: 'production' | 'homologation' =
+    params?.environment === 'homologation' || params?.useHomologationRoute ? 'homologation' : 'production';
+  const endpoint =
+    params?.useHomologationRoute || environment === 'homologation'
+      ? '/api/pix/test-homologation'
+      : '/api/pix/test-connection';
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => {
+    try {
+      controller.abort(new Error('Tempo limite de 15s excedido ao aguardar resposta do servidor.'));
+    } catch {
+      controller.abort();
+    }
+  }, 16000);
+
   try {
-    await ensureAdminSessionToken();
+    // Nunca trava se /api/auth/session estiver lento
+    await Promise.race([
+      ensureAdminSessionToken().catch(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+    ]);
+
     const cleanContract = normalizeBBContractNumber(params?.numeroContrato || params?.contrato || params?.bbContractId);
-    const res = await fetch('/api/pix/test-connection', {
+    const cleanGwKey = sanitizeBBGwAppKey(params?.gwAppKey);
+    const res = await fetch(endpoint, {
       method: 'POST',
       credentials: 'include',
       headers: getAuthHeaders({
@@ -507,77 +572,131 @@ export async function testBBConnectionAPI(params?: {
         bbContractId: cleanContract,
         clientId: params?.clientId,
         clientSecret: params?.clientSecret,
-        gwAppKey: sanitizeBBGwAppKey(params?.gwAppKey),
+        gwAppKey: cleanGwKey || undefined,
+        environment,
       }),
-      signal: AbortSignal.timeout(15000),
+      signal: controller.signal,
     });
 
-    const data = await parseSafeJson<{
-      success: boolean;
-      message: string;
-      scope?: string;
-      numeroContrato?: string;
-      contrato?: string;
-      bbContractId?: string;
-      applicationId?: string;
-      application?: string;
-      tokenSnippet?: string;
-    }>(res);
+    const rawText = await res.text().catch(() => '');
+    let data: BBTestConnectionResult | null = null;
+    try {
+      data = rawText && rawText.trim() ? (JSON.parse(rawText) as BBTestConnectionResult) : null;
+    } catch {
+      data = null;
+    }
 
     if (data && typeof data.success === 'boolean') {
-      if (data.message && (data.message.includes('<html') || data.message.includes('Ops! Erro no acesso'))) {
-        const idMatch = data.message.match(/<h2>([a-f0-9]{16,})<\/h2>/i) || data.message.match(/identificador de seguran[cç]a.*?([a-f0-9]{16,})/i);
-        const ipMatch = data.message.match(/IP\s*:\s*([0-9.]+)/i);
+      const normalizedMsg = String(data.message || (data as any).error || '').trim();
+      if (normalizedMsg && (normalizedMsg.includes('<html') || normalizedMsg.includes('Ops! Erro no acesso'))) {
+        const idMatch = normalizedMsg.match(/<h2>([a-f0-9]{16,})<\/h2>/i) || normalizedMsg.match(/identificador de seguran[cç]a.*?([a-f0-9]{16,})/i);
+        const ipMatch = normalizedMsg.match(/IP\s*:\s*([0-9.]+)/i);
         const secId = idMatch ? idMatch[1] : '';
         const clientIp = ipMatch ? ipMatch[1] : '';
-        data.message = `O Firewall (WAF) do Banco do Brasil bloqueou a conexão (HTTP 403). ${secId ? `[ID Segurança BB: ${secId}] ` : ''}${clientIp ? `[IP Servidor: ${clientIp}] ` : ''}Causa: Restrição de geolocalização do Banco do Brasil para conexões do servidor em nuvem ou divergência na Developer Key informada. Para resolver: 1) Autorize a aplicação no Gerenciador Financeiro BB PJ (Segurança > API Banco do Brasil > Autorizar Aplicação); 2) Verifique se a Developer Key cadastrada corresponde à aplicação gerada no portal; 3) Se o IP ${clientIp || 'do servidor'} continuar bloqueado, informe o ID ${secId || 'de segurança'} ao suporte do BB para liberação.`;
+        data.message = `O Firewall (WAF) do Banco do Brasil bloqueou a conexão (HTTP 403). ${secId ? `[ID Segurança BB: ${secId}] ` : ''}${clientIp ? `[IP Servidor: ${clientIp}] ` : ''}Causa: Restrição de geolocalização do Banco do Brasil para conexões do servidor em nuvem ou divergência na Developer Key informada.`;
+      } else if (!data.message && (data as any).error) {
+        data.message = String((data as any).error);
       }
-      return data;
+      return {
+        ...data,
+        httpStatus: data.httpStatus ?? data.statusCode ?? res.status,
+        statusCode: data.statusCode ?? data.httpStatus ?? res.status,
+        environment: data.environment || environment,
+        mtlsUsed: data.mtlsUsed !== undefined ? data.mtlsUsed : environment !== 'homologation',
+        bbResponse: data.bbResponse ?? data,
+      };
     }
 
     if (!res.ok) {
+      const fallbackPayload = data || (rawText ? { raw: rawText } : { httpStatus: res.status });
       if (res.status === 401) {
         return {
           success: false,
+          httpStatus: 401,
+          statusCode: 401,
+          environment,
+          mtlsUsed: environment !== 'homologation',
+          bbResponse: fallbackPayload,
           message:
-            'Acesso ao servidor não autorizado (HTTP 401). Certifique-se de que sua sessão administrativa está ativa e de que as variáveis BB_CLIENT_ID, BB_CLIENT_SECRET, BB_GW_APP_KEY estão cadastradas no Render.',
-        };
-      }
-      if (res.status === 502) {
-        return {
-          success: false,
-          message:
-            'Servidor respondeu com status HTTP 502 (Bad Gateway). O Render não conseguiu completar a comunicação mTLS com os servidores do Banco do Brasil. Verifique se: 1) Os certificados mTLS (BB_MTLS_CERT e BB_MTLS_KEY) foram preenchidos corretamente no Render; 2) Os escopos "cob.write cob.read pix.write pix.read" da API Pix (V2) estão ativos na aplicação GX PIX28 I99069 (ID: 306878 · Contrato: 99069) do Portal Developers BB; 3) O IP do servidor não está restrito pelo WAF do Banco do Brasil.',
+            (data as any)?.error ||
+            (data as any)?.message ||
+            'Acesso ao servidor não autorizado (HTTP 401). Verifique sua sessão administrativa e as credenciais BB_CLIENT_ID, BB_CLIENT_SECRET e BB_GW_APP_KEY.',
         };
       }
       return {
         success: false,
+        httpStatus: res.status,
+        statusCode: res.status,
+        environment,
+        mtlsUsed: environment !== 'homologation',
+        bbResponse: fallbackPayload,
         message:
-          'Servidor respondeu com status HTTP ' +
-          res.status +
-          '. Verifique se as variáveis BB_CLIENT_ID, BB_CLIENT_SECRET, BB_GW_APP_KEY e certificados mTLS estão cadastrados no ambiente do Render.',
+          (data as any)?.error ||
+          (data as any)?.message ||
+          `Servidor respondeu com status HTTP ${res.status}. ${rawText ? rawText.slice(0, 240) : ''}`.trim(),
       };
     }
+
+    return {
+      success: false,
+      httpStatus: res.status,
+      statusCode: res.status,
+      environment,
+      mtlsUsed: environment !== 'homologation',
+      bbResponse: data || { raw: rawText },
+      message: 'Resposta recebida do servidor sem payload estruturado.',
+    };
   } catch (err: any) {
     console.warn('Erro ao conectar ao endpoint de teste OAuth BB:', err);
-    if (err?.name === 'TimeoutError' || (err?.message && err.message.includes('timeout'))) {
+    const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError' || (err?.message && String(err.message).toLowerCase().includes('tempo limite'));
+    if (isTimeout) {
       return {
         success: false,
+        httpStatus: 504,
+        statusCode: 504,
+        environment,
+        mtlsUsed: environment !== 'homologation',
+        bbResponse: {
+          error: 'timeout',
+          message: 'Tempo limite de 15 segundos excedido aguardando resposta do Banco do Brasil.',
+        },
         message:
-          'Tempo limite de requisição excedido (12s). O servidor do Banco do Brasil ou gateway mTLS demorou para responder. Verifique sua conexão e os certificados mTLS configurados no Render.',
+          'Tempo limite de 15s excedido aguardando resposta do Banco do Brasil. Verifique se as credenciais de teste/homologação são válidas e tente novamente.',
       };
     }
     return {
       success: false,
+      httpStatus: 502,
+      statusCode: 502,
+      environment,
+      mtlsUsed: environment !== 'homologation',
+      bbResponse: { error: 'network_error', message: err?.message || 'Erro de conexão' },
       message: 'Falha de comunicação com o servidor da corretora: ' + (err?.message || 'Erro de conexão'),
     };
+  } finally {
+    clearTimeout(timeoutId);
   }
+}
 
-  return {
-    success: false,
-    message:
-      'Credenciais do Banco do Brasil não configuradas no ambiente. Para autenticar com a API oficial do BB em produção, configure BB_CLIENT_ID, BB_CLIENT_SECRET e BB_GW_APP_KEY nas variáveis de ambiente do Render.',
-  };
+/**
+ * API: Executa Teste Exclusivo de Homologação (Ambiente de Testes BB, sem mTLS de Produção, timeout 15s)
+ */
+export async function testBBHomologationAPI(params?: {
+  scope?: string;
+  application?: string;
+  numeroContrato?: string;
+  contrato?: string;
+  bbContractId?: string;
+  applicationId?: string;
+  clientId?: string;
+  clientSecret?: string;
+  gwAppKey?: string;
+}): Promise<BBTestConnectionResult> {
+  return testBBConnectionAPI({
+    ...(params || {}),
+    environment: 'homologation',
+    useHomologationRoute: true,
+  });
 }
 
 /**
@@ -589,21 +708,37 @@ export async function diagnoseBBOAuthScopesAPI(customCredentials?: {
   gwAppKey?: string;
   scope?: string;
   applicationId?: string;
+  environment?: 'production' | 'homologation';
 }): Promise<{
   success: boolean;
   hasAnySuccess: boolean;
   successfulScope?: string;
   successfulToken?: string;
+  environment?: string;
+  oauthUrl?: string;
+  pixApiUrl?: string;
+  mtlsUsed?: boolean;
   results: Array<{
     name: string;
     scope: string;
     success: boolean;
+    statusCode?: number;
     tokenSnippet?: string;
     error?: string;
+    bbResponse?: any;
   }>;
 }> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => {
+    try { controller.abort(); } catch {}
+  }, 20000);
+
   try {
-    await ensureAdminSessionToken();
+    await Promise.race([
+      ensureAdminSessionToken().catch(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+    ]);
+    const cleanGwKey = sanitizeBBGwAppKey(customCredentials?.gwAppKey);
     const res = await fetch('/api/bb/diagnose-scopes', {
       method: 'POST',
       credentials: 'include',
@@ -612,8 +747,10 @@ export async function diagnoseBBOAuthScopesAPI(customCredentials?: {
         ...(customCredentials || {}),
         scope: customCredentials?.scope || 'cob.write cob.read pix.write pix.read',
         applicationId: customCredentials?.applicationId || '306878',
-        gwAppKey: sanitizeBBGwAppKey(customCredentials?.gwAppKey),
+        gwAppKey: cleanGwKey || undefined,
+        environment: customCredentials?.environment || 'production',
       }),
+      signal: controller.signal,
     });
     const data = await parseSafeJson<any>(res);
     if (data && Array.isArray(data.results)) {
@@ -622,7 +759,15 @@ export async function diagnoseBBOAuthScopesAPI(customCredentials?: {
     return {
       success: false,
       hasAnySuccess: false,
-      results: [],
+      results: [
+        {
+          name: 'Diagnóstico BB',
+          scope: customCredentials?.scope || '',
+          success: false,
+          statusCode: res.status,
+          error: data?.error || data?.message || `HTTP ${res.status}`,
+        },
+      ],
     };
   } catch (err: any) {
     return {
@@ -632,6 +777,8 @@ export async function diagnoseBBOAuthScopesAPI(customCredentials?: {
         { name: 'Erro de Conexão', scope: '', success: false, error: err?.message || 'Falha ao testar' },
       ],
     };
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
@@ -673,10 +820,40 @@ export const EXCLUSIVE_BB_WEBHOOK_URL = 'https://global-exchange-zecy.onrender.c
 export async function registerBBWebhookAPI(
   webhookUrl?: string,
   contractNumber?: string,
-  applicationId?: string
-): Promise<{ success: boolean; message: string; numeroContrato?: string; webhookIdentificador?: string; applicationId?: string; webhookCallbackUrl?: string; tokenAttached?: boolean }> {
+  applicationId?: string,
+  environment?: 'production' | 'homologation'
+): Promise<{
+  success: boolean;
+  httpStatus?: number;
+  statusCode?: number;
+  message: string;
+  bbResponse?: any;
+  environment?: string;
+  mtlsUsed?: boolean;
+  oauthUrl?: string;
+  pixApiUrl?: string;
+  numeroContrato?: string;
+  webhookIdentificador?: string;
+  applicationId?: string;
+  webhookCallbackUrl?: string;
+  tokenAttached?: boolean;
+}> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => {
+    try {
+      controller.abort(new Error('Tempo limite de 15s excedido ao registrar Webhook no Banco do Brasil.'));
+    } catch {
+      controller.abort();
+    }
+  }, 16000);
+
+  const activeEnv = environment === 'homologation' ? 'homologation' : 'production';
+
   try {
-    await ensureAdminSessionToken();
+    await Promise.race([
+      ensureAdminSessionToken().catch(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+    ]);
     const cleanContract = normalizeBBContractNumber(contractNumber || PIX_BB_CONFIG.numeroContrato || '99069');
     const cleanAppId = (applicationId || PIX_BB_CONFIG.applicationId || '306878').trim() || '306878';
     const webhookCallbackUrl = (webhookUrl && webhookUrl.trim()) || EXCLUSIVE_BB_WEBHOOK_URL;
@@ -696,22 +873,62 @@ export async function registerBBWebhookAPI(
         gxApplicationId: cleanAppId,
         webhookEvento: 'PIX',
         webhookIdentificador: cleanContract,
+        environment: activeEnv,
       }),
+      signal: controller.signal,
     });
 
-    const data = await parseSafeJson<{ success: boolean; message: string; numeroContrato?: string; webhookIdentificador?: string; applicationId?: string }>(res);
-    if (data && typeof data.success === 'boolean') {
-      return data;
+    const rawText = await res.text().catch(() => '');
+    let data: any = null;
+    try {
+      data = rawText && rawText.trim() ? JSON.parse(rawText) : null;
+    } catch {
+      data = null;
     }
+
+    if (data && typeof data.success === 'boolean') {
+      return {
+        ...data,
+        httpStatus: data.httpStatus ?? data.statusCode ?? res.status,
+        statusCode: data.statusCode ?? data.httpStatus ?? res.status,
+        environment: data.environment || activeEnv,
+        mtlsUsed: data.mtlsUsed !== undefined ? data.mtlsUsed : activeEnv !== 'homologation',
+        bbResponse: data.bbResponse ?? data,
+      };
+    }
+
+    return {
+      success: false,
+      httpStatus: res.status || 502,
+      statusCode: res.status || 502,
+      environment: activeEnv,
+      mtlsUsed: activeEnv !== 'homologation',
+      bbResponse: data || { raw: rawText },
+      message:
+        data?.message ||
+        data?.error ||
+        `Banco do Brasil retornou HTTP ${res.status || 502} ao registrar o Webhook.`,
+    };
   } catch (err: any) {
     console.warn('Falha na requisição de registro de webhook:', err);
+    const isTimeout = err?.name === 'TimeoutError' || err?.name === 'AbortError' || String(err?.message || '').toLowerCase().includes('tempo limite');
+    return {
+      success: false,
+      httpStatus: isTimeout ? 504 : 502,
+      statusCode: isTimeout ? 504 : 502,
+      environment: activeEnv,
+      mtlsUsed: activeEnv !== 'homologation',
+      bbResponse: {
+        error: isTimeout ? 'timeout' : 'network_error',
+        message: err?.message || 'Erro de comunicação ao registrar Webhook.',
+      },
+      message: isTimeout
+        ? 'Tempo limite de 15s excedido ao registrar Webhook no Banco do Brasil.'
+        : 'Falha ao registrar Webhook no Banco do Brasil: ' + (err?.message || 'Erro de conexão'),
+    };
+  } finally {
+    clearTimeout(timeoutId);
   }
-
-  return {
-    success: false,
-    message:
-      'Para registrar o Webhook diretamente via API do Banco do Brasil, cadastre as credenciais BB_CLIENT_ID e BB_CLIENT_SECRET nas variáveis do Render ou cadastre a URL manualmente no portal developers.bb.com.br.',
-  };
 }
 
 /**
@@ -1032,6 +1249,7 @@ export async function updateBBCredentialsAPI(params: {
   applicationId?: string;
   gxApplicationId?: string;
   applicationName?: string;
+  environment?: 'production' | 'homologation';
   apiUrl?: string;
   ipUrl?: string;
   oauthUrl?: string;
@@ -1048,6 +1266,11 @@ export async function updateBBCredentialsAPI(params: {
   hasClientSecret: boolean;
   hasGwAppKey: boolean;
   pixKey: string;
+  environment?: string;
+  envStatus?: string;
+  mtlsIgnoredInCurrentMode?: boolean;
+  mtlsLoadedInAgent?: boolean;
+  eCnpjA1Status?: string;
   scope?: string;
   applicationId?: string;
   gxApplicationId?: string;
@@ -1069,22 +1292,49 @@ export async function updateBBCredentialsAPI(params: {
     webhookCallbackUrl?: string;
   };
 }> {
-  await ensureAdminSessionToken();
-  const sanitizedParams = {
-    ...params,
-    gwAppKey: params.gwAppKey !== undefined ? sanitizeBBGwAppKey(params.gwAppKey) : undefined,
-  };
-  const res = await fetch('/api/pix/update-credentials', {
-    method: 'POST',
-    credentials: 'include',
-    headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify(sanitizedParams),
-  });
-  const data = await parseSafeJson<any>(res);
-  if (!res.ok) {
-    throw new Error(data?.error || 'Erro ao atualizar credenciais do Banco do Brasil.');
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => {
+    try { controller.abort(); } catch {}
+  }, 12000);
+  try {
+    await Promise.race([
+      ensureAdminSessionToken().catch(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+    ]);
+    const sanitizedParams = {
+      ...params,
+      gwAppKey: params.gwAppKey !== undefined ? sanitizeBBGwAppKey(params.gwAppKey) : undefined,
+    };
+    const res = await fetch('/api/pix/update-credentials', {
+      method: 'POST',
+      credentials: 'include',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(sanitizedParams),
+      signal: controller.signal,
+    });
+    const data = await parseSafeJson<any>(res);
+    if (!res.ok) {
+      throw new Error(data?.error || 'Erro ao atualizar credenciais do Banco do Brasil.');
+    }
+    return data;
+  } finally {
+    clearTimeout(timeoutId);
   }
-  return data;
+}
+
+/**
+ * API: Alterna explicitamente o ambiente ativo do Banco do Brasil (Homologação vs Produção) no backend
+ */
+export async function setBBEnvironmentAPI(environment: 'production' | 'homologation') {
+  const isHomolog = environment === 'homologation';
+  return updateBBCredentialsAPI({
+    environment,
+    oauthUrl: isHomolog ? 'https://oauth.hm.bb.com.br/oauth/token' : 'https://oauth.bb.com.br/oauth/token',
+    apiUrl: isHomolog ? 'https://api.hm.bb.com.br' : 'https://api.bb.com.br',
+    ipUrl: isHomolog ? 'https://api.hm.bb.com.br' : 'https://api.bb.com.br',
+    pagamentosApiUrl: isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api.bb.com.br/pix/v2',
+    webhooksUrl: isHomolog ? 'https://api.hm.bb.com.br/pix/v2/webhook' : 'https://api.bb.com.br/pix/v2/webhook',
+  });
 }
 
 /**

@@ -22,6 +22,7 @@ import {
   PIX_BB_CONFIG,
   fetchPixDiagnosticsAPI,
   testBBConnectionAPI,
+  testBBHomologationAPI,
   diagnoseBBOAuthScopesAPI,
   registerBBWebhookAPI,
   generateTestWebhookAPI,
@@ -31,8 +32,10 @@ import {
   cancelWithdrawalAPI,
   updateBBCredentialsAPI,
   clearBBCredentialsAPI,
+  setBBEnvironmentAPI,
   normalizeBBContractNumber,
   normalizeBBApplicationName,
+  BBTestConnectionResult,
   PixDiagnostics,
   WebhookEventRecord,
 } from '../services/pixBB';
@@ -112,17 +115,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   // Mensagens e feedbacks
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
-  const [testBbResult, setTestBbResult] = useState<{
-    success: boolean;
-    message: string;
-    scope?: string;
-    numeroContrato?: string;
-    contrato?: string;
-    bbContractId?: string;
-    applicationId?: string;
-    application?: string;
-    tokenSnippet?: string;
-  } | null>(null);
+  const [testBbResult, setTestBbResult] = useState<BBTestConnectionResult | null>(null);
   const isLoadingDataRef = useRef<boolean>(false);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [isRefreshingPanel, setIsRefreshingPanel] = useState<boolean>(false);
@@ -157,6 +150,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [isGeneratingWebhook, setIsGeneratingWebhook] = useState<boolean>(false);
   const [isClearingWebhooks, setIsClearingWebhooks] = useState<boolean>(false);
   const [isTestingBB, setIsTestingBB] = useState<boolean>(false);
+  const [isTestingHomologation, setIsTestingHomologation] = useState<boolean>(false);
+  const [isSwitchingBBEnv, setIsSwitchingBBEnv] = useState<boolean>(false);
+  const [isRegisteringWebhook, setIsRegisteringWebhook] = useState<boolean>(false);
+  const [copiedTestToken, setCopiedTestToken] = useState<boolean>(false);
+  const [bbEnvironment, setBbEnvironment] = useState<'production' | 'homologation'>('production');
   const [isDiagnosingScopes, setIsDiagnosingScopes] = useState<boolean>(false);
   const [scopeDiagResult, setScopeDiagResult] = useState<any>(null);
   const [bbScope, setBbScope] = useState<string>('cob.write cob.read pix.write pix.read');
@@ -198,7 +196,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [bbGwAppKey, setBbGwAppKey] = useState<string>(() => {
     try {
       const stored = localStorage.getItem('gx_bb_gw_app_key');
-      if (stored && !/^[a-z0-9-]{20,128}$/i.test(stored.trim())) {
+      if (stored && !/^[a-z0-9_-]{8,256}$/i.test(stored.trim())) {
         localStorage.removeItem('gx_bb_gw_app_key');
         return '';
       }
@@ -281,6 +279,39 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const handleSelectBBEnvironment = async (env: 'production' | 'homologation') => {
+    setBbEnvironment(env);
+    setTestBbResult(null);
+    if (env === 'homologation') {
+      setBbApiUrl('https://api.hm.bb.com.br');
+      setBbIpUrl('https://api.hm.bb.com.br');
+      setBbWebhooksUrl('https://api.hm.bb.com.br/pix/v2/webhook');
+    } else {
+      setBbApiUrl('https://api.bb.com.br');
+      setBbIpUrl('https://api.bb.com.br');
+      setBbWebhooksUrl('https://api.bb.com.br/pix/v2/webhook');
+    }
+
+    setIsSwitchingBBEnv(true);
+    try {
+      await setBBEnvironmentAPI(env);
+      const diag = await fetchPixDiagnosticsAPI().catch(() => null);
+      if (diag) {
+        setPixDiag(diag);
+      }
+      showFeedback(
+        'info',
+        env === 'homologation'
+          ? 'Ambiente alterado para HOMOLOGAÇÃO / TESTES (oauth.hm.bb.com.br / api.hm.bb.com.br, certificado e-CNPJ A1 ignorado).'
+          : 'Ambiente alterado para PRODUÇÃO ATIVA (oauth.bb.com.br / api.bb.com.br, com mTLS e-CNPJ A1).'
+      );
+    } catch (e: any) {
+      showFeedback('error', 'Falha ao sincronizar ambiente no servidor: ' + (e?.message || 'Erro de conexão'));
+    } finally {
+      setIsSwitchingBBEnv(false);
+    }
+  };
+
   const handleSaveBBEndpoints = async () => {
     setIsSavingBBEndpoints(true);
     try {
@@ -298,7 +329,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       if (cleanClientId.includes('@')) {
         showFeedback('error', 'O Client ID não pode ser um e-mail! Informe o Client ID oficial fornecido pelo Banco do Brasil.');
-        setIsSavingBBEndpoints(false);
         return;
       }
 
@@ -312,12 +342,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         sessionStorage.removeItem('gx_bb_gw_app_key');
       } catch {}
 
+      const effectiveApiUrl = bbEnvironment === 'homologation' ? 'https://api.hm.bb.com.br' : bbApiUrl.trim();
+      const effectiveIpUrl = bbEnvironment === 'homologation' ? 'https://api.hm.bb.com.br' : bbIpUrl.trim();
+      const effectiveOauthUrl =
+        bbEnvironment === 'homologation' ? 'https://oauth.hm.bb.com.br/oauth/token' : 'https://oauth.bb.com.br/oauth/token';
+
       const res = await updateBBCredentialsAPI({
-        apiUrl: bbApiUrl.trim(),
-        ipUrl: bbIpUrl.trim(),
-        webhooksUrl: bbWebhooksUrl.trim() || `${bbApiUrl.trim().replace(/\/+$/, '')}/pix/v2/webhook`,
+        environment: bbEnvironment,
+        apiUrl: effectiveApiUrl,
+        ipUrl: effectiveIpUrl,
+        oauthUrl: effectiveOauthUrl,
+        webhooksUrl: bbEnvironment === 'homologation'
+          ? 'https://api.hm.bb.com.br/pix/v2/webhook'
+          : (bbWebhooksUrl.trim() || `${effectiveApiUrl.replace(/\/+$/, '')}/pix/v2/webhook`),
         webhookCallbackUrl: cleanWebhookCallback,
-        pagamentosApiUrl: `${bbApiUrl.trim().replace(/\/+$/, '')}/pix/v2`,
+        pagamentosApiUrl: `${effectiveApiUrl.replace(/\/+$/, '')}/pix/v2`,
         numeroContrato: cleanContract,
         contrato: cleanContract,
         bbContractId: cleanContract,
@@ -337,6 +376,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setBbApplicationId(res.applicationId || cleanAppId);
       setBbApplicationName(res.applicationName || cleanAppName);
       setBbScope(res.scope || cleanScope);
+      if (res.environment === 'homologation' || res.environment === 'production') {
+        setBbEnvironment(res.environment);
+      }
       if (res.webhookCallbackUrl) setWebhookUrlInput(res.webhookCallbackUrl);
       if (bbMtlsCert.trim() || bbMtlsKey.trim()) {
         setBbMtlsCert('');
@@ -424,6 +466,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           setBbApplicationName(normalizeBBApplicationName(diag.applicationName));
         }
         if (diag.scope) setBbScope(diag.scope);
+        if (diag.environment === 'homologation' || diag.environment === 'production') {
+          setBbEnvironment(diag.environment);
+        }
+        if (diag.endpoints?.apiUrl) setBbApiUrl(diag.endpoints.apiUrl);
+        if (diag.endpoints?.ipUrl) setBbIpUrl(diag.endpoints.ipUrl);
+        if (diag.endpoints?.webhooksUrl && !diag.endpoints.webhooksUrl.includes('global-exchange-zecy.onrender.com')) {
+          setBbWebhooksUrl(diag.endpoints.webhooksUrl);
+        }
       }
       if (events) setWebhookEvents(events.slice(0, 10));
       loadData();
@@ -461,6 +511,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         }
         if (diag.scope) {
           setBbScope(diag.scope);
+        }
+        if (diag.environment === 'homologation') {
+          setBbEnvironment('homologation');
         }
         if (diag.endpoints?.apiUrl) setBbApiUrl(diag.endpoints.apiUrl);
         if (diag.endpoints?.ipUrl) setBbIpUrl(diag.endpoints.ipUrl);
@@ -933,6 +986,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handleTestBB = async () => {
     setIsTestingBB(true);
     setTestBbResult(null);
+    setCopiedTestToken(false);
     try {
       const cleanContract = normalizeBBContractNumber(bbContractNumber);
       const cleanAppId = bbApplicationId.trim() || '306878';
@@ -949,15 +1003,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         const errorMsg = `O Client ID informado ('${cleanClientId}') é um endereço de e-mail preenchido automaticamente pelo navegador! Informe o Client ID oficial gerado no Portal Developers do BB.`;
         setTestBbResult({
           success: false,
+          httpStatus: 400,
+          environment: bbEnvironment,
           message: errorMsg,
           scope: cleanScope,
           applicationId: cleanAppId,
           numeroContrato: cleanContract,
           contrato: cleanContract,
           bbContractId: cleanContract,
+          bbResponse: { error: 'invalid_client_id', message: errorMsg },
         });
         showFeedback('error', errorMsg);
-        setIsTestingBB(false);
         return;
       }
 
@@ -971,19 +1027,103 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         clientId: cleanClientId || undefined,
         clientSecret: cleanClientSecret || undefined,
         gwAppKey: cleanGwAppKey || undefined,
+        environment: bbEnvironment,
       });
       setTestBbResult(res);
       if (res.success) {
-        showFeedback('success', res.message || 'Conexão mTLS e OAuth 2.0 com Banco do Brasil realizada com SUCESSO!');
+        showFeedback('success', res.message || 'Autenticação OAuth 2.0 com Banco do Brasil realizada com SUCESSO!');
       } else {
-        showFeedback('info', res.message || 'Credenciais BB retornaram pendência ou erro de escopo.');
+        showFeedback('error', res.message || 'Banco do Brasil retornou erro na autenticação.');
       }
     } catch (e: any) {
       const msg = 'Falha ao conectar: ' + (e?.message || 'Erro de conexão');
-      setTestBbResult({ success: false, message: msg });
+      setTestBbResult({
+        success: false,
+        httpStatus: 500,
+        environment: bbEnvironment,
+        message: msg,
+        bbResponse: { error: 'client_exception', message: msg },
+      });
       showFeedback('error', msg);
     } finally {
       setIsTestingBB(false);
+    }
+  };
+
+  const handleTestHomologation = async () => {
+    setIsTestingHomologation(true);
+    setTestBbResult(null);
+    setCopiedTestToken(false);
+    setBbEnvironment('homologation');
+    setBbApiUrl('https://api.hm.bb.com.br');
+    setBbIpUrl('https://api.hm.bb.com.br');
+    setBbWebhooksUrl('https://api.hm.bb.com.br/pix/v2/webhook');
+    try {
+      const cleanContract = normalizeBBContractNumber(bbContractNumber);
+      const cleanAppId = bbApplicationId.trim() || '306878';
+      const cleanScope = bbScope.trim() || 'cob.write cob.read pix.write pix.read';
+      const appLabel = normalizeBBApplicationName(bbApplicationName);
+      let cleanClientId = bbClientId.trim();
+      let cleanClientSecret = bbClientSecret.trim();
+      let cleanGwAppKey = bbGwAppKey.trim();
+
+      if (cleanClientId.startsWith('EyJ')) cleanClientId = 'e' + cleanClientId.slice(1);
+      if (cleanClientSecret.startsWith('EyJ')) cleanClientSecret = 'e' + cleanClientSecret.slice(1);
+
+      if (cleanClientId.includes('@')) {
+        const errorMsg = `O Client ID informado ('${cleanClientId}') é um endereço de e-mail preenchido automaticamente pelo navegador! Informe o Client ID oficial de Testes/Homologação gerado no Portal Developers do BB.`;
+        setTestBbResult({
+          success: false,
+          httpStatus: 400,
+          environment: 'homologation',
+          mtlsUsed: false,
+          oauthUrl: 'https://oauth.hm.bb.com.br/oauth/token',
+          pixApiUrl: 'https://api.hm.bb.com.br/pix/v2',
+          message: errorMsg,
+          scope: cleanScope,
+          applicationId: cleanAppId,
+          numeroContrato: cleanContract,
+          contrato: cleanContract,
+          bbContractId: cleanContract,
+          bbResponse: { error: 'invalid_client_id', message: errorMsg },
+        });
+        showFeedback('error', errorMsg);
+        return;
+      }
+
+      const res = await testBBHomologationAPI({
+        numeroContrato: cleanContract || '99069',
+        contrato: cleanContract || '99069',
+        bbContractId: cleanContract || '99069',
+        applicationId: cleanAppId,
+        scope: cleanScope,
+        application: appLabel,
+        clientId: cleanClientId || undefined,
+        clientSecret: cleanClientSecret || undefined,
+        gwAppKey: cleanGwAppKey || undefined,
+      });
+      setTestBbResult(res);
+      if (res.success) {
+        showFeedback('success', res.message || 'Teste de Homologação BB concluído com SUCESSO! Token OAuth gerado.');
+      } else {
+        showFeedback('error', res.message || `Homologação BB retornou HTTP ${res.httpStatus || 400}.`);
+      }
+      fetchPixDiagnosticsAPI().then((d) => { if (d) setPixDiag(d); }).catch(() => {});
+    } catch (e: any) {
+      const msg = 'Falha no Teste de Homologação: ' + (e?.message || 'Erro de conexão');
+      setTestBbResult({
+        success: false,
+        httpStatus: 500,
+        environment: 'homologation',
+        mtlsUsed: false,
+        oauthUrl: 'https://oauth.hm.bb.com.br/oauth/token',
+        pixApiUrl: 'https://api.hm.bb.com.br/pix/v2',
+        message: msg,
+        bbResponse: { error: 'homologation_client_error', message: msg },
+      });
+      showFeedback('error', msg);
+    } finally {
+      setIsTestingHomologation(false);
     }
   };
 
@@ -1000,13 +1140,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         gwAppKey: safeGwAppKey || undefined,
         scope: cleanScope,
         applicationId: cleanAppId,
+        environment: bbEnvironment,
       });
       setScopeDiagResult(res);
       if (res.hasAnySuccess) {
         showFeedback('success', `API ${bbApplicationName || 'GX PIX28 I99069'} autorizada com sucesso no Banco do Brasil!`);
         if (res.successfulScope) setBbScope(res.successfulScope);
       } else {
-        showFeedback('error', `API ${bbApplicationName || 'GX PIX28 I99069'} não autorizada. Autorize a aplicação ${cleanAppId} no Gerenciador Financeiro BB PJ.`);
+        showFeedback('error', `API ${bbApplicationName || 'GX PIX28 I99069'} não autorizada. Verifique as credenciais e permissões da aplicação ${cleanAppId}.`);
       }
     } catch (e: any) {
       showFeedback('error', 'Erro ao diagnosticar API: ' + (e?.message || 'Falha inesperada'));
@@ -1020,10 +1161,34 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       showFeedback('error', 'Informe a URL do webhook.');
       return;
     }
+    setIsRegisteringWebhook(true);
+    setTestBbResult(null);
     try {
       const cleanContract = normalizeBBContractNumber(bbContractNumber || '99069');
       const cleanAppId = bbApplicationId.trim() || '306878';
-      const res = await registerBBWebhookAPI(webhookUrlInput.trim(), cleanContract, cleanAppId);
+      const res = await registerBBWebhookAPI(
+        webhookUrlInput.trim(),
+        cleanContract,
+        cleanAppId,
+        bbEnvironment
+      );
+      setTestBbResult({
+        success: res.success,
+        httpStatus: res.httpStatus ?? res.statusCode,
+        statusCode: res.statusCode ?? res.httpStatus,
+        environment: res.environment || bbEnvironment,
+        mtlsUsed: res.mtlsUsed !== undefined ? res.mtlsUsed : bbEnvironment !== 'homologation',
+        oauthUrl: res.oauthUrl,
+        pixApiUrl: res.pixApiUrl,
+        message: res.message || `Webhook registrado no Banco do Brasil (Contrato ${cleanContract} · Aplicação ${cleanAppId})!`,
+        bbResponse: res.bbResponse ?? res,
+        applicationId: cleanAppId,
+        numeroContrato: cleanContract,
+        contrato: cleanContract,
+        bbContractId: cleanContract,
+        scope: bbScope || 'cob.write cob.read pix.write pix.read',
+        application: bbApplicationName || 'GX PIX28 I99069',
+      });
       showFeedback(
         res.success ? 'success' : 'error',
         res.message || `Webhook registrado no Banco do Brasil (Contrato ${cleanContract} · Aplicação ${cleanAppId})!`
@@ -1031,7 +1196,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const evs = await fetchWebhookEventsAPI().catch(() => []);
       setWebhookEvents(evs);
     } catch (e: any) {
-      showFeedback('error', 'Erro ao registrar webhook: ' + e.message);
+      const msg = 'Erro ao registrar webhook: ' + (e?.message || 'Erro de conexão');
+      setTestBbResult({
+        success: false,
+        httpStatus: 500,
+        environment: bbEnvironment,
+        mtlsUsed: bbEnvironment !== 'homologation',
+        message: msg,
+        bbResponse: { error: 'webhook_registration_error', message: msg },
+      });
+      showFeedback('error', msg);
+    } finally {
+      setIsRegisteringWebhook(false);
     }
   };
 
@@ -2007,115 +2183,209 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Gateway Pix (V2) BB · GX PIX28 I99069 */}
             <div className="bg-[#1e2329] border border-[#2f343b] rounded-xl p-5 space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-base font-bold text-[#eaecef] flex items-center gap-2">
                     <Building2 className="w-4 h-4 text-[#f0b90b]" />
-                    Banco do Brasil Developers · Pix (V2) Produção
+                    Banco do Brasil Developers · Pix (V2) {bbEnvironment === 'homologation' ? 'Homologação' : 'Produção'}
                   </h3>
                   <p className="text-xs text-[#848e9c]">
                     Aplicação Ativa: <span className="text-[#f0b90b] font-semibold">{bbApplicationName || pixDiag?.applicationName || 'GX PIX28 I99069'}</span> · <span className="text-[#eaecef]">APP PIX 28 intent 99069</span> · <span className="text-[#38bdf8] font-mono">API: Pix (V2) · ID: {bbApplicationId || '306878'}</span>
                   </p>
                 </div>
-                <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#02c076]/10 text-[#02c076] border border-[#02c076]/30">
-                  PRODUÇÃO ATIVA
+                <span
+                  className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                    bbEnvironment === 'homologation'
+                      ? 'bg-[#38bdf8]/10 text-[#38bdf8] border-[#38bdf8]/30'
+                      : 'bg-[#02c076]/10 text-[#02c076] border-[#02c076]/30'
+                  }`}
+                >
+                  {bbEnvironment === 'homologation' ? 'HOMOLOGAÇÃO (SEM mTLS)' : 'PRODUÇÃO ATIVA'}
                 </span>
               </div>
 
-              <div className="p-3.5 bg-[#0b0e11] border border-[#2f343b] rounded-lg space-y-2 text-xs">
-                <div className="flex justify-between">
-                  <span className="text-[#848e9c]">Beneficiário / Razão Social:</span>
-                  <span className="font-semibold text-[#eaecef]">{pixDiag?.corporateName || 'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA'}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[#848e9c]">CNPJ / Chave Pix Oficial:</span>
-                  <span className="font-mono text-[#f0b90b] font-bold">{pixDiag?.cnpj || '05.368.602/0001-10'}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[#848e9c]">Aplicação / API Vinculada:</span>
-                  <span className="font-semibold text-[#f0b90b]">{bbApplicationName || pixDiag?.applicationName || 'GX PIX28 I99069'} · Pix (V2) (ID: {bbApplicationId || '306878'})</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[#848e9c]">Descrição da Aplicação:</span>
-                  <span className="font-mono text-[#38bdf8]">{pixDiag?.applicationSubtitle || 'APP PIX 28 intent 99069'}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-[#848e9c]">Escopo OAuth 2.0 Pix (V2):</span>
-                  <span className="font-mono text-[#eaecef]">{bbScope || 'cob.write cob.read pix.write pix.read'}</span>
-                </div>
-                <div className="flex justify-between items-center py-1 border-y border-[#2f343b]/40">
-                  <span className="text-[#848e9c]">Certificado mTLS Cliente (Render):</span>
-                  {pixDiag?.certificates?.keypairValid && !pixDiag?.certificates?.certExpired ? (
-                    <span className="font-mono text-[#02c076] font-semibold">
-                      Par X.509 Ativo {pixDiag.certificates.certValidTo ? `(Val: ${new Date(pixDiag.certificates.certValidTo).toLocaleDateString('pt-BR')})` : ''} ✅
-                    </span>
-                  ) : pixDiag?.certificates?.certExpired ? (
-                    <span className="font-mono text-[#cf304a] font-semibold">
-                      Expirado em {pixDiag.certificates.certValidTo ? new Date(pixDiag.certificates.certValidTo).toLocaleDateString('pt-BR') : 'data anterior'} — Renove BB_MTLS_CERT/KEY ⚠️
-                    </span>
-                  ) : (pixDiag?.certificates?.hasClientCert || pixDiag?.credentials?.hasMtlsCert) && (pixDiag?.certificates?.hasClientKey || pixDiag?.credentials?.hasMtlsKey) ? (
-                    <span className="font-mono text-[#02c076] font-semibold">
-                      BB_MTLS_CERT + BB_MTLS_KEY Configurados ✅
-                    </span>
-                  ) : (pixDiag?.certificates?.hasClientCert || pixDiag?.credentials?.hasMtlsCert) && !(pixDiag?.certificates?.hasClientKey || pixDiag?.credentials?.hasMtlsKey) ? (
-                    <span className="font-mono text-[#f0b90b] font-semibold">
-                      Chave Privada (BB_MTLS_KEY) ausente no Render ⚠️
-                    </span>
-                  ) : !(pixDiag?.certificates?.hasClientCert || pixDiag?.credentials?.hasMtlsCert) && (pixDiag?.certificates?.hasClientKey || pixDiag?.credentials?.hasMtlsKey) ? (
-                    <span className="font-mono text-[#f0b90b] font-semibold">
-                      Certificado (BB_MTLS_CERT) ausente no Render ⚠️
-                    </span>
-                  ) : (
-                    <span className="font-mono text-[#f0b90b] font-semibold">
-                      Aguardando BB_MTLS_CERT + BB_MTLS_KEY no Render (Root CA BB OK) ⚠️
-                    </span>
-                  )}
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-[#848e9c]">Contrato / Identificador BB:</span>
-                  <span className="font-mono font-semibold text-[#02c076]">
-                    {normalizeBBContractNumber(bbContractNumber)} (Contrato Oficial ENGECEMA) ✅
-                  </span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-[#848e9c]">Identificador de Webhook Portal:</span>
-                  <span className="font-mono font-semibold text-[#02c076]">
-                    {normalizeBBContractNumber(bbContractNumber)} (Evento: {pixDiag?.webhookEvento || 'PIX'}) ✅
-                  </span>
-                </div>
-                <div className="pt-1.5 border-t border-[#2f343b]/40 flex flex-wrap gap-1.5">
-                  {(() => {
-                    const hasClientId = Boolean(pixDiag?.hasClientId ?? pixDiag?.credentials?.hasClientId);
-                    const hasClientSecret = Boolean(pixDiag?.hasClientSecret ?? pixDiag?.credentials?.hasClientSecret);
-                    const hasGwAppKey = Boolean(pixDiag?.hasGwAppKey ?? pixDiag?.credentials?.hasGwAppKey);
-                    const hasWebhookSecret = Boolean(pixDiag?.hasWebhookSecret ?? pixDiag?.webhookSecretConfigured ?? pixDiag?.credentials?.hasWebhookSecret);
-                    const hasMtlsCert = Boolean(pixDiag?.hasMtlsCert ?? pixDiag?.certificates?.hasClientCert ?? pixDiag?.credentials?.hasMtlsCert);
-                    const hasMtlsKey = Boolean(pixDiag?.hasMtlsKey ?? pixDiag?.certificates?.hasClientKey ?? pixDiag?.credentials?.hasMtlsKey);
-                    return (
-                      <>
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${hasClientId ? 'bg-[#02c076]/10 text-[#02c076] border-[#02c076]/30' : 'bg-[#cf304a]/10 text-[#cf304a] border-[#cf304a]/30'}`}>
-                          BB_CLIENT_ID: {hasClientId ? 'Configurado ✅' : 'Pendente'}
-                        </span>
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${hasClientSecret ? 'bg-[#02c076]/10 text-[#02c076] border-[#02c076]/30' : 'bg-[#cf304a]/10 text-[#cf304a] border-[#cf304a]/30'}`}>
-                          BB_CLIENT_SECRET: {hasClientSecret ? 'Configurado ✅' : 'Pendente'}
-                        </span>
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${hasGwAppKey ? 'bg-[#02c076]/10 text-[#02c076] border-[#02c076]/30' : 'bg-[#cf304a]/10 text-[#cf304a] border-[#cf304a]/30'}`}>
-                          BB_GW_APP_KEY: {hasGwAppKey ? 'Configurado ✅' : 'Pendente'}
-                        </span>
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${hasWebhookSecret ? 'bg-[#02c076]/10 text-[#02c076] border-[#02c076]/30' : 'bg-[#cf304a]/10 text-[#cf304a] border-[#cf304a]/30'}`}>
-                          BB_WEBHOOK_SECRET: {hasWebhookSecret ? 'Configurado ✅' : 'Pendente'}
-                        </span>
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${hasMtlsCert ? 'bg-[#02c076]/10 text-[#02c076] border-[#02c076]/30' : 'bg-[#cf304a]/10 text-[#cf304a] border-[#cf304a]/30'}`}>
-                          BB_MTLS_CERT: {hasMtlsCert ? 'Configurado ✅' : 'Pendente'}
-                        </span>
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${hasMtlsKey ? 'bg-[#02c076]/10 text-[#02c076] border-[#02c076]/30' : 'bg-[#cf304a]/10 text-[#cf304a] border-[#cf304a]/30'}`}>
-                          BB_MTLS_KEY: {hasMtlsKey ? 'Configurado ✅' : 'Pendente'}
-                        </span>
-                      </>
-                    );
-                  })()}
+              {/* Seletor de Ambiente BB (Produção vs Homologação/Testes) */}
+              <div className="p-2 bg-[#0b0e11] border border-[#2f343b] rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-[#848e9c] px-1">
+                  Ambiente de Integração BB {isSwitchingBBEnv ? '(Sincronizando...)' : ''}:
+                </span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={isSwitchingBBEnv}
+                    onClick={() => handleSelectBBEnvironment('production')}
+                    className={`px-3 py-1.5 rounded text-[11px] font-bold transition cursor-pointer disabled:opacity-60 ${
+                      bbEnvironment === 'production'
+                        ? 'bg-[#02c076] text-black shadow'
+                        : 'bg-[#1e2329] text-[#848e9c] hover:text-[#eaecef]'
+                    }`}
+                  >
+                    Produção (mTLS)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSwitchingBBEnv}
+                    onClick={() => handleSelectBBEnvironment('homologation')}
+                    className={`px-3 py-1.5 rounded text-[11px] font-bold transition cursor-pointer disabled:opacity-60 ${
+                      bbEnvironment === 'homologation'
+                        ? 'bg-[#38bdf8] text-black shadow'
+                        : 'bg-[#1e2329] text-[#848e9c] hover:text-[#eaecef]'
+                    }`}
+                  >
+                    Homologação / Testes (Sem mTLS)
+                  </button>
                 </div>
               </div>
+
+              {/* Indicador Real: (a) Ambiente Ativo, (b) Variáveis OAuth/Key e (c) Status do Certificado e-CNPJ A1 */}
+              {(() => {
+                const activeEnv = bbEnvironment === 'homologation' ? 'homologation' : 'production';
+                const serverClientId = Boolean(pixDiag?.hasClientId ?? pixDiag?.credentials?.hasClientId);
+                const serverClientSecret = Boolean(pixDiag?.hasClientSecret ?? pixDiag?.credentials?.hasClientSecret);
+                const serverGwAppKey = Boolean(pixDiag?.hasGwAppKey ?? pixDiag?.credentials?.hasGwAppKey);
+                const localClientId = Boolean(bbClientId.trim());
+                const localClientSecret = Boolean(bbClientSecret.trim());
+                const localGwAppKey = Boolean(bbGwAppKey.trim());
+                const hasClientId = serverClientId || localClientId;
+                const hasClientSecret = serverClientSecret || localClientSecret;
+                const hasGwAppKey = serverGwAppKey || localGwAppKey;
+                const hasWebhookSecret = Boolean(pixDiag?.hasWebhookSecret ?? pixDiag?.webhookSecretConfigured ?? pixDiag?.credentials?.hasWebhookSecret);
+                const hasMtlsCert = Boolean(pixDiag?.hasMtlsCert ?? pixDiag?.certificates?.hasClientCert ?? pixDiag?.credentials?.hasMtlsCert);
+                const hasMtlsKey = Boolean(pixDiag?.hasMtlsKey ?? pixDiag?.certificates?.hasClientKey ?? pixDiag?.credentials?.hasMtlsKey);
+                const eCnpjStatus = pixDiag?.eCnpjA1Status || pixDiag?.certificates?.eCnpjA1Status;
+                const mtlsIgnored = activeEnv === 'homologation' || Boolean(pixDiag?.mtlsIgnoredInCurrentMode ?? pixDiag?.certificates?.ignoredInCurrentMode);
+                const mtlsLoaded = !mtlsIgnored && Boolean(
+                  pixDiag?.mtlsLoadedInAgent ??
+                  pixDiag?.certificates?.loadedInAgent ??
+                  ((pixDiag?.certificates?.keypairValid && !pixDiag?.certificates?.certExpired) || (hasMtlsCert && hasMtlsKey && !pixDiag?.certificates?.certExpired))
+                );
+                const activeOauthUrl =
+                  activeEnv === 'homologation'
+                    ? 'https://oauth.hm.bb.com.br/oauth/token'
+                    : (pixDiag?.endpoints?.oauthUrl || 'https://oauth.bb.com.br/oauth/token');
+                const activePixUrl =
+                  activeEnv === 'homologation'
+                    ? 'https://api.hm.bb.com.br/pix/v2'
+                    : (pixDiag?.endpoints?.pixApiUrl || 'https://api.bb.com.br/pix/v2');
+
+                return (
+                  <div className="p-3.5 bg-[#0b0e11] border border-[#2f343b] rounded-lg space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-1.5 border-b border-[#2f343b]/60">
+                      <span className="text-[11px] font-bold text-[#eaecef] uppercase tracking-wider">
+                        Status Real da Integração · {activeEnv === 'homologation' ? 'HOMOLOGAÇÃO' : 'PRODUÇÃO'}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold border ${
+                          activeEnv === 'homologation'
+                            ? 'bg-[#38bdf8]/15 text-[#38bdf8] border-[#38bdf8]/30'
+                            : 'bg-[#02c076]/15 text-[#02c076] border-[#02c076]/30'
+                        }`}
+                      >
+                        {activeEnv === 'homologation' ? 'MODO TESTES / HOMOLOGAÇÃO ATIVO' : 'MODO PRODUÇÃO ATIVO'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] font-mono bg-[#14181d] p-2 rounded border border-[#2f343b]/70">
+                      <div className="truncate" title={activeOauthUrl}>
+                        <span className="text-[#848e9c]">OAuth: </span>
+                        <span className="text-[#38bdf8]">{activeOauthUrl}</span>
+                      </div>
+                      <div className="truncate" title={activePixUrl}>
+                        <span className="text-[#848e9c]">Pix V2: </span>
+                        <span className="text-[#38bdf8]">{activePixUrl}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex justify-between">
+                      <span className="text-[#848e9c]">Beneficiário / Razão Social:</span>
+                      <span className="font-semibold text-[#eaecef]">{pixDiag?.corporateName || 'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA'}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#848e9c]">CNPJ / Chave Pix Oficial:</span>
+                      <span className="font-mono text-[#f0b90b] font-bold">{pixDiag?.cnpj || '05.368.602/0001-10'}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#848e9c]">Aplicação / API Vinculada:</span>
+                      <span className="font-semibold text-[#f0b90b]">{bbApplicationName || pixDiag?.applicationName || 'GX PIX28 I99069'} · Pix (V2) (ID: {bbApplicationId || '306878'})</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-[#848e9c]">Escopo OAuth 2.0 Pix (V2):</span>
+                      <span className="font-mono text-[#eaecef]">{bbScope || 'cob.write cob.read pix.write pix.read'}</span>
+                    </div>
+
+                    {/* (c) Indicador explícito do Certificado Digital e-CNPJ A1 */}
+                    <div className="flex flex-wrap justify-between items-center gap-2 py-1.5 px-2 bg-[#14181d] rounded border border-[#2f343b]">
+                      <span className="text-[#848e9c] font-semibold">Certificado Digital e-CNPJ A1 (mTLS):</span>
+                      {mtlsIgnored ? (
+                        <span className="font-mono text-[#38bdf8] font-bold">
+                          Ignorado no Modo Homologação (TLS padrão sem mTLS) ✅
+                        </span>
+                      ) : mtlsLoaded ? (
+                        <span className="font-mono text-[#02c076] font-bold">
+                          Carregado no Agente HTTPS {pixDiag?.certificates?.certValidTo ? `(Val: ${new Date(pixDiag.certificates.certValidTo).toLocaleDateString('pt-BR')})` : ''} ✅
+                        </span>
+                      ) : pixDiag?.certificates?.certExpired || eCnpjStatus === 'EXPIRED' ? (
+                        <span className="font-mono text-[#cf304a] font-bold">
+                          Expirado em {pixDiag?.certificates?.certValidTo ? new Date(pixDiag.certificates.certValidTo).toLocaleDateString('pt-BR') : 'data anterior'} — Renove BB_MTLS_CERT/KEY ⚠️
+                        </span>
+                      ) : eCnpjStatus === 'KEYPAIR_MISMATCH' ? (
+                        <span className="font-mono text-[#cf304a] font-bold">
+                          Par Certificado / Chave Privada incompatível ⚠️
+                        </span>
+                      ) : (hasMtlsCert && !hasMtlsKey) ? (
+                        <span className="font-mono text-[#f0b90b] font-bold">
+                          Parcial — Falta BB_MTLS_KEY no Servidor ⚠️
+                        </span>
+                      ) : (!hasMtlsCert && hasMtlsKey) ? (
+                        <span className="font-mono text-[#f0b90b] font-bold">
+                          Parcial — Falta BB_MTLS_CERT no Servidor ⚠️
+                        </span>
+                      ) : (
+                        <span className="font-mono text-[#cf304a] font-bold">
+                          Não Carregado (Configure BB_MTLS_CERT e BB_MTLS_KEY) ❌
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex justify-between items-center">
+                      <span className="text-[#848e9c]">Contrato / Identificador BB:</span>
+                      <span className="font-mono font-semibold text-[#02c076]">
+                        {normalizeBBContractNumber(bbContractNumber)} (Contrato Oficial ENGECEMA) ✅
+                      </span>
+                    </div>
+                    <div className="flex justify-between items-center">
+                      <span className="text-[#848e9c]">Identificador de Webhook Portal:</span>
+                      <span className="font-mono font-semibold text-[#02c076]">
+                        {normalizeBBContractNumber(bbContractNumber)} (Evento: {pixDiag?.webhookEvento || 'PIX'}) ✅
+                      </span>
+                    </div>
+
+                    {/* (b) Variáveis obrigatórias do Banco do Brasil */}
+                    <div className="pt-2 border-t border-[#2f343b]/60 space-y-1.5">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#848e9c] block">
+                        Variáveis Obrigatórias (Servidor + Formulário):
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${hasClientId ? 'bg-[#02c076]/10 text-[#02c076] border-[#02c076]/30' : 'bg-[#cf304a]/10 text-[#cf304a] border-[#cf304a]/30'}`}>
+                          BB_CLIENT_ID: {serverClientId ? 'Preenchida (Servidor) ✅' : localClientId ? 'Digitada na Tela ✅' : 'Não preenchida ❌'}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${hasClientSecret ? 'bg-[#02c076]/10 text-[#02c076] border-[#02c076]/30' : 'bg-[#cf304a]/10 text-[#cf304a] border-[#cf304a]/30'}`}>
+                          BB_CLIENT_SECRET: {serverClientSecret ? 'Preenchida (Servidor) ✅' : localClientSecret ? 'Digitada na Tela ✅' : 'Não preenchida ❌'}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${hasGwAppKey ? 'bg-[#02c076]/10 text-[#02c076] border-[#02c076]/30' : 'bg-[#cf304a]/10 text-[#cf304a] border-[#cf304a]/30'}`}>
+                          BB_GW_APP_KEY: {serverGwAppKey ? 'Preenchida (Servidor) ✅' : localGwAppKey ? 'Digitada na Tela ✅' : 'Não preenchida ❌'}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${mtlsIgnored ? 'bg-[#38bdf8]/10 text-[#38bdf8] border-[#38bdf8]/30' : mtlsLoaded ? 'bg-[#02c076]/10 text-[#02c076] border-[#02c076]/30' : 'bg-[#cf304a]/10 text-[#cf304a] border-[#cf304a]/30'}`}>
+                          e-CNPJ A1 (mTLS): {mtlsIgnored ? 'Ignorado (Homologação)' : mtlsLoaded ? 'Carregado ✅' : 'Não Carregado ❌'}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${hasWebhookSecret ? 'bg-[#02c076]/10 text-[#02c076] border-[#02c076]/30' : 'bg-[#2b3139] text-[#848e9c] border-[#2f343b]'}`}>
+                          BB_WEBHOOK_SECRET: {hasWebhookSecret ? 'Configurada ✅' : 'Opcional'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
 
               {/* Configuração dos Endpoints de Produção e Contrato */}
               <div className="p-3.5 bg-[#0b0e11] border border-[#2f343b] rounded-lg space-y-3">
@@ -2193,7 +2463,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
               <div className="space-y-1">
                 <label className="text-[11px] text-[#848e9c] block font-medium">
-                  1. API Principal / Gateway BB (api.bb.com.br):
+                  1. API Principal / Gateway BB ({bbEnvironment === 'homologation' ? 'api.hm.bb.com.br' : 'api.bb.com.br'}):
                 </label>
                 <input
                   type="text"
@@ -2205,7 +2475,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
               <div className="space-y-1">
                 <label className="text-[11px] text-[#848e9c] block font-medium">
-                  2. API {bbApplicationName || 'GX PIX28 I99069'} & mTLS (api.bb.com.br):
+                  2. API {bbApplicationName || 'GX PIX28 I99069'} ({bbEnvironment === 'homologation' ? 'api.hm.bb.com.br · Sem mTLS' : 'api.bb.com.br · mTLS'}):
                 </label>
                 <input
                   type="text"
@@ -2489,11 +2759,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
 
             <div className="space-y-2">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={handleTestHomologation}
+                  disabled={isTestingBB || isTestingHomologation || isDiagnosingScopes}
+                  className="py-2 px-3 bg-[#38bdf8] hover:bg-[#0ea5e9] text-black font-bold text-xs rounded-lg transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shadow"
+                  title="Executa autenticação OAuth 2.0 no ambiente de Homologação/Testes BB (oauth.hm.bb.com.br / api.hm.bb.com.br) sem exigir certificado mTLS de Produção (timeout 15s)"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isTestingHomologation ? 'animate-spin text-black' : ''}`} />
+                  <span>{isTestingHomologation ? 'Testando Homologação...' : 'Teste de Homologação'}</span>
+                </button>
+
                 <button
                   type="button"
                   onClick={handleTestBB}
-                  disabled={isTestingBB || isDiagnosingScopes}
+                  disabled={isTestingBB || isTestingHomologation || isDiagnosingScopes}
                   className="py-2 px-3 bg-[#f0b90b] hover:bg-[#d8a609] text-black font-bold text-xs rounded-lg transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shadow"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isTestingBB ? 'animate-spin text-black' : ''}`} />
@@ -2503,7 +2784,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <button
                   type="button"
                   onClick={handleDiagnoseScopes}
-                  disabled={isTestingBB || isDiagnosingScopes}
+                  disabled={isTestingBB || isTestingHomologation || isDiagnosingScopes}
                   className="py-2 px-3 bg-[#2b3139] hover:bg-[#383f4a] text-[#38bdf8] border border-[#38bdf8]/40 font-bold text-xs rounded-lg transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shadow"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isDiagnosingScopes ? 'animate-spin' : ''}`} />
@@ -2513,42 +2794,121 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
               {testBbResult && (
                 <div
-                  className={`p-3.5 rounded-lg border text-xs space-y-2 transition-all relative animate-fadeIn ${
+                  className={`p-3.5 rounded-lg border text-xs space-y-2.5 transition-all relative animate-fadeIn ${
                     testBbResult.success
-                      ? 'bg-[#02c076]/10 border-[#02c076]/40 text-[#02c076]'
-                      : 'bg-[#1e2329] border-[#2f343b] text-[#eaecef]'
+                      ? 'bg-[#02c076]/10 border-[#02c076]/40 text-[#eaecef]'
+                      : 'bg-[#1e2329] border-[#cf304a]/40 text-[#eaecef]'
                   }`}
                 >
-                  <div className="flex items-center justify-between font-bold">
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
                     <div className="flex items-center gap-2">
                       {testBbResult.success ? (
                         <CheckCircle2 className="w-4 h-4 text-[#02c076] flex-shrink-0" />
                       ) : (
-                        <AlertCircle className="w-4 h-4 text-[#f0b90b] flex-shrink-0" />
+                        <AlertCircle className="w-4 h-4 text-[#cf304a] flex-shrink-0" />
                       )}
-                      <span>
+                      <span className={testBbResult.success ? 'text-[#02c076]' : 'text-[#eaecef]'}>
                         {testBbResult.success
                           ? 'Autenticação OAuth 2.0 Realizada com Sucesso!'
-                          : 'Resultado do Teste OAuth 2.0 BB'}
+                          : 'Retorno do Banco do Brasil (OAuth 2.0)'}
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setTestBbResult(null)}
-                      className="text-[#848e9c] hover:text-[#eaecef] p-1 rounded hover:bg-[#2b3139] cursor-pointer transition"
-                      title="Fechar resultado"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {(testBbResult.httpStatus || testBbResult.statusCode) && (
+                        <span
+                          className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold border ${
+                            testBbResult.success
+                              ? 'bg-[#02c076]/20 text-[#02c076] border-[#02c076]/40'
+                              : 'bg-[#cf304a]/20 text-[#cf304a] border-[#cf304a]/40'
+                          }`}
+                        >
+                          HTTP {testBbResult.httpStatus || testBbResult.statusCode}
+                        </span>
+                      )}
+                      <span
+                        className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold border ${
+                          testBbResult.environment === 'homologation'
+                            ? 'bg-[#38bdf8]/15 text-[#38bdf8] border-[#38bdf8]/30'
+                            : 'bg-[#f0b90b]/15 text-[#f0b90b] border-[#f0b90b]/30'
+                        }`}
+                      >
+                        {testBbResult.environment === 'homologation' ? 'HOMOLOGAÇÃO (SEM mTLS)' : 'PRODUÇÃO (mTLS)'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setTestBbResult(null)}
+                        className="text-[#848e9c] hover:text-[#eaecef] p-1 rounded hover:bg-[#2b3139] cursor-pointer transition"
+                        title="Fechar resultado"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
-                  <p className="text-[11px] leading-relaxed opacity-90 pl-6">
+
+                  <p className={`text-[11px] leading-relaxed pl-6 ${testBbResult.success ? 'text-[#02c076]' : 'text-[#eaecef]'}`}>
                     {testBbResult.message}
                   </p>
+
+                  {testBbResult.access_token && (
+                    <div className="ml-6 p-2.5 bg-[#0b0e11] border border-[#02c076]/40 rounded-lg space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] font-bold text-[#02c076] uppercase tracking-wider">
+                          Token OAuth 2.0 Gerado ({testBbResult.token_type || 'Bearer'}
+                          {testBbResult.expires_in ? ` · expira em ${testBbResult.expires_in}s` : ''})
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            navigator.clipboard.writeText(testBbResult.access_token || '');
+                            setCopiedTestToken(true);
+                            setTimeout(() => setCopiedTestToken(false), 2000);
+                            showFeedback('success', 'Token OAuth 2.0 copiado para a área de transferência!');
+                          }}
+                          className="px-2 py-0.5 bg-[#02c076]/20 hover:bg-[#02c076]/30 text-[#02c076] rounded text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                        >
+                          {copiedTestToken ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                          <span>{copiedTestToken ? 'Copiado!' : 'Copiar Token'}</span>
+                        </button>
+                      </div>
+                      <div className="font-mono text-[10px] text-[#eaecef] break-all select-all bg-[#14181d] p-2 rounded border border-[#2f343b] max-h-24 overflow-y-auto">
+                        {testBbResult.access_token}
+                      </div>
+                    </div>
+                  )}
+
+                  {(testBbResult.oauthUrl || testBbResult.pixApiUrl) && (
+                    <div className="ml-6 p-2 bg-[#0b0e11] border border-[#2f343b] rounded text-[10px] font-mono text-[#848e9c] space-y-0.5">
+                      {testBbResult.oauthUrl && (
+                        <div>
+                          OAuth URL: <span className="text-[#38bdf8]">{testBbResult.oauthUrl}</span>
+                        </div>
+                      )}
+                      {testBbResult.pixApiUrl && (
+                        <div>
+                          API Pix (V2): <span className="text-[#38bdf8]">{testBbResult.pixApiUrl}</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {testBbResult.bbResponse && (
+                    <div className="ml-6 space-y-1">
+                      <span className="text-[10px] font-semibold text-[#848e9c] uppercase tracking-wider block">
+                        Resposta Exata do Banco do Brasil (JSON):
+                      </span>
+                      <pre className="p-2.5 bg-[#0b0e11] border border-[#2f343b] rounded-lg text-[10px] font-mono text-[#eaecef] overflow-x-auto max-h-48 overflow-y-auto whitespace-pre-wrap break-all">
+                        {typeof testBbResult.bbResponse === 'string'
+                          ? testBbResult.bbResponse
+                          : JSON.stringify(testBbResult.bbResponse, null, 2)}
+                      </pre>
+                    </div>
+                  )}
+
                   <div className="pl-6 pt-1 flex flex-wrap items-center justify-between gap-2 border-t border-[#2f343b]/60 text-[10px] text-[#848e9c] font-mono">
                     <div className="flex flex-wrap gap-x-4 gap-y-1">
                       <span>Aplicação: <strong className="text-[#f0b90b]">{normalizeBBApplicationName(testBbResult.application || bbApplicationName)} · Pix (V2) (ID: {testBbResult.applicationId || bbApplicationId || '306878'})</strong></span>
-                      <span>Escopo Exclusivo: <strong className="text-[#eaecef]">{testBbResult.scope || bbScope || 'cob.write cob.read pix.write pix.read'}</strong></span>
-                      <span>Contrato / Identificador: <strong className="text-[#02c076]">{testBbResult.numeroContrato || normalizeBBContractNumber(bbContractNumber)}</strong></span>
+                      <span>Escopo: <strong className="text-[#eaecef]">{testBbResult.scope || bbScope || 'cob.write cob.read pix.write pix.read'}</strong></span>
+                      <span>Contrato: <strong className="text-[#02c076]">{testBbResult.numeroContrato || normalizeBBContractNumber(bbContractNumber)}</strong></span>
                     </div>
                     <button
                       type="button"
@@ -2657,9 +3017,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <button
                   type="button"
                   onClick={handleRegisterWebhook}
-                  className="px-4 py-1.5 bg-[#02c076] hover:bg-[#02a062] text-black text-xs font-bold rounded-lg transition cursor-pointer shadow"
+                  disabled={isRegisteringWebhook}
+                  className="px-4 py-1.5 bg-[#02c076] hover:bg-[#02a062] text-black text-xs font-bold rounded-lg transition cursor-pointer shadow disabled:opacity-60 disabled:cursor-not-allowed flex items-center gap-1.5"
                 >
-                  Registrar no BB
+                  <RefreshCw className={`w-3.5 h-3.5 ${isRegisteringWebhook ? 'animate-spin' : ''}`} />
+                  <span>{isRegisteringWebhook ? 'Registrando...' : 'Registrar no BB'}</span>
                 </button>
               </div>
               <p className="text-[10px] text-[#848e9c] leading-tight">
@@ -2817,8 +3179,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </div>
                   <div>
                     <span className="text-[10px] text-[#848e9c] block font-mono">BB_ENV_STATUS:</span>
-                    <span className="font-mono font-bold text-[#02c076] text-[10px]">
-                      PRODUÇÃO ATIVA
+                    <span className={`font-mono font-bold text-[10px] ${bbEnvironment === 'homologation' ? 'text-[#38bdf8]' : 'text-[#02c076]'}`}>
+                      {bbEnvironment === 'homologation' ? 'HOMOLOGAÇÃO / TESTES (SEM mTLS)' : 'PRODUÇÃO ATIVA (mTLS)'}
                     </span>
                   </div>
                 </div>
