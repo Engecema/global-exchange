@@ -36,6 +36,8 @@ const {
   BB_CERT_PATH,
 } = pixService;
 
+const pagamentosService = require('./api/pagamentosService');
+
 let cachedUsdBrlRate = parseFloat(process.env.USD_BRL_RATE || '5.43') || 5.43;
 let cachedRateTimestamp = 0;
 let cachedRateSource = 'Mercado de Câmbio Interbancário (BRL/USD)';
@@ -3149,12 +3151,24 @@ app.post('/api/pix/withdraw', async (req, res) => {
   }
 });
 
-// 3.1.1. RETENTAR ENVIO VIA API OFICIAL BANCO DO BRASIL PELA MESA
+// 3.1.1. RETENTAR ENVIO VIA API OFICIAL GX PAGAMENTOS (APP 300132 · PAGAMENTOS EM LOTE V1)
 app.post('/api/pix/retry-withdrawal', async (req, res) => {
   try {
-    const { txid } = req.body;
+    const { txid, amount, pixKey, pixKeyType, recipientName, description, contaCorrenteDV } = req.body || {};
     if (!txid) {
       return res.status(400).json({ error: 'TXID da ordem é obrigatório.' });
+    }
+    if (pagamentosService?.executePagamentosPixBatchTransfer) {
+      const result = await pagamentosService.executePagamentosPixBatchTransfer({
+        txid,
+        amount,
+        pixKey,
+        pixKeyType,
+        recipientName,
+        description,
+        contaCorrenteDV,
+      });
+      return res.status(result.httpStatus || (result.success ? 200 : 400)).json(result);
     }
     const result = await retryBBPixTransfer(txid);
     return res.status(result.success ? 200 : 400).json(result);
@@ -3311,11 +3325,27 @@ app.post('/api/pix/cancel-withdrawal', async (req, res) => {
   }
 });
 
-// 3.3. CONFIRMAÇÃO DE LIQUIDAÇÃO NO BANCO DO BRASIL
-app.post('/api/pix/confirm-withdrawal', (req, res) => {
-  const { txid, officialEndToEndId, notes } = req.body || {};
+// 3.3. CONFIRMAÇÃO DE LIQUIDAÇÃO NO BANCO DO BRASIL (COM SUPORTE A PAGAMENTOS EM LOTE V1)
+app.post('/api/pix/confirm-withdrawal', async (req, res) => {
+  const { txid, officialEndToEndId, notes, executeBankTransfer, amount, pixKey, pixKeyType, recipientName, description, contaCorrenteDV } = req.body || {};
   if (!txid) {
     return res.status(400).json({ success: false, error: 'TXID da ordem é obrigatório.' });
+  }
+  if (executeBankTransfer && pagamentosService?.executePagamentosPixBatchTransfer) {
+    try {
+      const pagRes = await pagamentosService.executePagamentosPixBatchTransfer({
+        txid,
+        amount,
+        pixKey,
+        pixKeyType,
+        recipientName,
+        description: description || notes,
+        contaCorrenteDV,
+      });
+      return res.status(pagRes.httpStatus || (pagRes.success ? 200 : 400)).json(pagRes);
+    } catch (err) {
+      return res.status(500).json({ success: false, error: err.message || 'Erro ao enviar transferência BB Pagamentos V1.' });
+    }
   }
   try {
     const dataFilePath = getDataFilePath();
@@ -3342,6 +3372,58 @@ app.post('/api/pix/confirm-withdrawal', (req, res) => {
     return res.json({ success: true, message: 'Liquidação bancária confirmada no Banco do Brasil!' });
   } catch (err) {
     return res.status(500).json({ error: err.message });
+  }
+});
+
+// 3.4. MÓDULO EXCLUSIVO GX PAGAMENTOS (APP 300132 · PAGAMENTOS EM LOTE V1 · SAQUES PIX)
+app.get('/api/pagamentos/status', (req, res) => {
+  return res.json(pagamentosService.getPublicPagamentosStatus());
+});
+
+app.post('/api/pagamentos/oauth-test', async (req, res) => {
+  try {
+    const oauthRes = await pagamentosService.requestPagamentosOAuthToken();
+    const safeBody = pagamentosService.sanitizeOAuthResponseForClient(oauthRes.bbResponse);
+    return res.status(oauthRes.httpStatus || (oauthRes.success ? 200 : 400)).json({
+      success: Boolean(oauthRes.success),
+      httpStatus: oauthRes.httpStatus,
+      statusCode: oauthRes.statusCode,
+      applicationId: pagamentosService.BB_PAG_APPLICATION_ID,
+      applicationName: pagamentosService.BB_PAG_APPLICATION_NAME,
+      oauthUrl: oauthRes.oauthUrl,
+      scope: oauthRes.scope,
+      hasAccessToken: Boolean(oauthRes.access_token),
+      token_type: oauthRes.token_type,
+      expires_in: oauthRes.expires_in,
+      bbResponse: safeBody,
+      message: oauthRes.message,
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, httpStatus: 500, error: err.message || 'Erro ao testar OAuth GX PAGAMENTOS.' });
+  }
+});
+
+app.post('/api/pagamentos/pix-transfer', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const result = await pagamentosService.executePagamentosPixBatchTransfer({
+      txid: body.txid,
+      amount: body.amount,
+      pixKey: body.pixKey,
+      pixKeyType: body.pixKeyType,
+      recipientName: body.recipientName || body.clientName,
+      description: body.description || body.notes,
+      contaCorrenteDV: body.contaCorrenteDV,
+      numeroRequisicao: body.numeroRequisicao,
+    });
+    return res.status(result.httpStatus || (result.success ? 200 : 400)).json(result);
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      httpStatus: 500,
+      bbResponse: { error: 'server_error', message: err.message || 'Erro inesperado no módulo GX PAGAMENTOS V1.' },
+      message: err.message || 'Erro inesperado no módulo GX PAGAMENTOS V1.',
+    });
   }
 });
 

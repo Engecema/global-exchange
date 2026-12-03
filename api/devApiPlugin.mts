@@ -951,6 +951,14 @@ export function pixApiDevPlugin(): Plugin {
           console.warn('[Pix Dev API] Falha ao carregar pixService.js:', e?.message);
         }
 
+        let pagamentosService: any;
+        try {
+          const pagPath = path.resolve(__dirname, 'pagamentosService.js');
+          pagamentosService = require(pagPath);
+        } catch (e: any) {
+          console.warn('[Pagamentos Dev API] Falha ao carregar pagamentosService.js:', e?.message);
+        }
+
         const sendJson = (statusCode: number, data: any) => {
           res.statusCode = statusCode;
           res.setHeader('Content-Type', 'application/json; charset=utf-8');
@@ -3732,12 +3740,28 @@ export function pixApiDevPlugin(): Plugin {
           });
         }
 
-        // 8.1.1 Retentar envio via API oficial do BB a partir da Mesa
+        // 8.1.1 Retentar envio via API oficial GX PAGAMENTOS (App 300132 · Pagamentos em Lote V1)
         if (pathname === '/api/pix/retry-withdrawal' && req.method === 'POST') {
           const body = await readJsonBody();
-          const { txid } = body;
+          const { txid, amount, pixKey, pixKeyType, recipientName, description, contaCorrenteDV } = body || {};
           if (!txid) {
             return sendJson(400, { error: 'TXID da ordem é obrigatório para retentar.' });
+          }
+          if (pagamentosService?.executePagamentosPixBatchTransfer) {
+            try {
+              const res = await pagamentosService.executePagamentosPixBatchTransfer({
+                txid,
+                amount,
+                pixKey,
+                pixKeyType,
+                recipientName,
+                description,
+                contaCorrenteDV,
+              });
+              return sendJson(res?.httpStatus || (res?.success ? 200 : 400), res);
+            } catch (err: any) {
+              return sendJson(500, { error: err.message || 'Erro ao conectar à API Pagamentos em Lote V1 BB.' });
+            }
           }
           if (pixService?.retryBBPixTransfer) {
             try {
@@ -3747,7 +3771,7 @@ export function pixApiDevPlugin(): Plugin {
               return sendJson(500, { error: err.message || 'Erro ao conectar à API BB.' });
             }
           }
-          return sendJson(500, { error: 'Método retryBBPixTransfer não disponível.' });
+          return sendJson(500, { error: 'Serviço GX PAGAMENTOS V1 não disponível.' });
         }
 
         // 8.1.2 Atualizar credenciais reais do Banco do Brasil
@@ -3907,13 +3931,31 @@ export function pixApiDevPlugin(): Plugin {
           }
         }
 
-        // 8.3 Confirmação de Liquidação Bancária no BB
+        // 8.3 Confirmação de Liquidação Bancária no BB (com suporte direto a Pagamentos em Lote V1)
         if (pathname === '/api/pix/confirm-withdrawal' && req.method === 'POST') {
           const body = await readJsonBody();
-          const { txid, officialEndToEndId, notes } = body || {};
+          const { txid, officialEndToEndId, notes, executeBankTransfer, amount, pixKey, pixKeyType, recipientName, description, contaCorrenteDV } = body || {};
           if (!txid) {
             return sendJson(400, { success: false, error: 'TXID da ordem é obrigatório.' });
           }
+
+          if (executeBankTransfer && pagamentosService?.executePagamentosPixBatchTransfer) {
+            try {
+              const pagRes = await pagamentosService.executePagamentosPixBatchTransfer({
+                txid,
+                amount,
+                pixKey,
+                pixKeyType,
+                recipientName,
+                description: description || notes,
+                contaCorrenteDV,
+              });
+              return sendJson(pagRes?.httpStatus || (pagRes?.success ? 200 : 400), pagRes);
+            } catch (e: any) {
+              return sendJson(500, { success: false, error: e?.message || 'Erro ao enviar transferência BB Pagamentos V1.' });
+            }
+          }
+
           try {
             const dataFilePath = getDataFilePath();
             if (!fs.existsSync(dataFilePath)) {
@@ -3942,6 +3984,69 @@ export function pixApiDevPlugin(): Plugin {
             });
           } catch (e: any) {
             return sendJson(500, { success: false, error: e?.message || 'Erro ao confirmar liquidação.' });
+          }
+        }
+
+        // 8.4 Módulo Exclusivo GX PAGAMENTOS (App 300132 · API Pagamentos em Lote V1 · Saques Pix)
+        if (pathname === '/api/pagamentos/status' && req.method === 'GET') {
+          if (!pagamentosService?.getPublicPagamentosStatus) {
+            return sendJson(500, { success: false, error: 'Módulo GX PAGAMENTOS V1 indisponível.' });
+          }
+          return sendJson(200, pagamentosService.getPublicPagamentosStatus());
+        }
+
+        if (pathname === '/api/pagamentos/oauth-test' && req.method === 'POST') {
+          if (!pagamentosService?.requestPagamentosOAuthToken) {
+            return sendJson(500, { success: false, error: 'Módulo GX PAGAMENTOS V1 indisponível.' });
+          }
+          try {
+            const oauthRes = await pagamentosService.requestPagamentosOAuthToken();
+            const safeBody = pagamentosService.sanitizeOAuthResponseForClient
+              ? pagamentosService.sanitizeOAuthResponseForClient(oauthRes.bbResponse)
+              : oauthRes.bbResponse;
+            return sendJson(oauthRes.httpStatus || (oauthRes.success ? 200 : 400), {
+              success: Boolean(oauthRes.success),
+              httpStatus: oauthRes.httpStatus,
+              statusCode: oauthRes.statusCode,
+              applicationId: pagamentosService.BB_PAG_APPLICATION_ID,
+              applicationName: pagamentosService.BB_PAG_APPLICATION_NAME,
+              oauthUrl: oauthRes.oauthUrl,
+              scope: oauthRes.scope,
+              hasAccessToken: Boolean(oauthRes.access_token),
+              token_type: oauthRes.token_type,
+              expires_in: oauthRes.expires_in,
+              bbResponse: safeBody,
+              message: oauthRes.message,
+            });
+          } catch (err: any) {
+            return sendJson(500, { success: false, httpStatus: 500, error: err?.message || 'Erro ao testar OAuth GX PAGAMENTOS.' });
+          }
+        }
+
+        if (pathname === '/api/pagamentos/pix-transfer' && req.method === 'POST') {
+          if (!pagamentosService?.executePagamentosPixBatchTransfer) {
+            return sendJson(500, { success: false, error: 'Módulo GX PAGAMENTOS V1 indisponível.' });
+          }
+          const body = await readJsonBody();
+          try {
+            const result = await pagamentosService.executePagamentosPixBatchTransfer({
+              txid: body?.txid,
+              amount: body?.amount,
+              pixKey: body?.pixKey,
+              pixKeyType: body?.pixKeyType,
+              recipientName: body?.recipientName || body?.clientName,
+              description: body?.description || body?.notes,
+              contaCorrenteDV: body?.contaCorrenteDV,
+              numeroRequisicao: body?.numeroRequisicao,
+            });
+            return sendJson(result?.httpStatus || (result?.success ? 200 : 400), result);
+          } catch (err: any) {
+            return sendJson(500, {
+              success: false,
+              httpStatus: 500,
+              bbResponse: { error: 'server_error', message: err?.message || 'Erro inesperado no módulo GX PAGAMENTOS V1.' },
+              message: err?.message || 'Erro inesperado no módulo GX PAGAMENTOS V1.',
+            });
           }
         }
 

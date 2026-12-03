@@ -86,6 +86,10 @@ export interface Movement {
   cancelledAt?: string;
   refundedAt?: string;
   errorDetail?: string;
+  bbPagamentosHttpStatus?: number;
+  bbPagamentosResponse?: any;
+  bbPagamentosConvenio?: string;
+  bbPagamentosProtocol?: string;
 }
 
 export interface ClientCorrectionRequest {

@@ -90,6 +90,30 @@ services:
         value: "cob.write cob.read pix.write pix.read"
 
       # =========================================================================
+      # 2B. GX PAGAMENTOS (APP 300132 · PAGAMENTOS EM LOTE V1 · SAQUES PIX)
+      # =========================================================================
+      - key: BB_PAG_CLIENT_ID
+        sync: false
+      - key: BB_PAG_CLIENT_SECRET
+        sync: false
+      - key: BB_PAG_GW_APP_KEY
+        sync: false
+      - key: BB_PAG_CONVENIO
+        value: "3906685"
+      - key: BB_PAG_AGENCIA
+        value: "1640"
+      - key: BB_PAG_AGENCIA_DV
+        value: "3"
+      - key: BB_PAG_CONTA
+        value: "92599"
+      - key: BB_PAG_CONTA_DV
+        sync: false
+      - key: BB_PAG_OAUTH_URL
+        value: "https://oauth.bb.com.br/oauth/token"
+      - key: BB_PAG_API_URL
+        value: "https://api-ip.bb.com.br/pagamentos-lote/v1/lotes-transferencias-pix"
+
+      # =========================================================================
       # 3. SUPABASE & ADMINISTRAÇÃO
       # =========================================================================
       - key: GX_ADMIN_EMAILS

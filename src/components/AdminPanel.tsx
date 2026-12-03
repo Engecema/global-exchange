@@ -40,6 +40,11 @@ import {
   BBTestConnectionResult,
   PixDiagnostics,
   WebhookEventRecord,
+  fetchPagamentosStatusAPI,
+  testPagamentosOAuthAPI,
+  executePagamentosPixTransferAPI,
+  PagamentosStatusResult,
+  PagamentosTransferResult,
 } from '../services/pixBB';
 import {
   ResponsiveContainer,
@@ -212,9 +217,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [isPurgingOldKey, setIsPurgingOldKey] = useState<boolean>(false);
   const [isClearingCredentials, setIsClearingCredentials] = useState<boolean>(false);
 
+  // Módulo Separado: GX PAGAMENTOS (App 300132 · Pagamentos em Lote V1 · Saques Pix)
+  const [pagamentosStatus, setPagamentosStatus] = useState<PagamentosStatusResult | null>(null);
+  const [pagamentosResult, setPagamentosResult] = useState<PagamentosTransferResult | null>(null);
+  const [isTestingPagamentosOAuth, setIsTestingPagamentosOAuth] = useState<boolean>(false);
+
   // Diálogo de Confirmação e Segurança Institucional (Sem window.confirm / prompt para isolamento em iframe/popup)
   interface SecurityDialogState {
-    type: 'clear_all_credentials' | 'clear_clients' | 'delete_client' | 'reset_real_mode' | 'confirm_withdrawal' | 'refund_withdrawal' | null;
+    type: 'clear_all_credentials' | 'clear_clients' | 'delete_client' | 'reset_real_mode' | 'confirm_withdrawal' | 'manual_confirm_withdrawal' | 'refund_withdrawal' | null;
     title: string;
     description: string;
     targetClient?: ClientRecord;
@@ -467,10 +477,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       loadData();
       await StorageService.syncBitxCoreWithGlobalExchange().catch(() => {});
-      const [diag, events] = await Promise.all([
+      const [diag, events, pagStatus] = await Promise.all([
         fetchPixDiagnosticsAPI().catch(() => null),
         fetchWebhookEventsAPI().catch(() => []),
+        fetchPagamentosStatusAPI().catch(() => null),
       ]);
+      if (pagStatus) {
+        setPagamentosStatus(pagStatus);
+      }
       if (diag) {
         setPixDiag(diag);
         if (diag.applicationId || diag.gxApplicationId) {
@@ -550,6 +564,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
     }).catch(() => {});
     fetchWebhookEventsAPI().then((evs) => setWebhookEvents(evs.slice(0, 10))).catch(() => {});
+    fetchPagamentosStatusAPI().then((ps) => {
+      if (ps) setPagamentosStatus(ps);
+    }).catch(() => {});
 
     let storageDebounceTimer: any = null;
     const handleStorageUpdated = () => {
@@ -838,18 +855,50 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     );
   }, [movements]);
 
+  const handleTestPagamentosOAuth = async () => {
+    setIsTestingPagamentosOAuth(true);
+    try {
+      const res = await testPagamentosOAuthAPI();
+      setPagamentosResult(res);
+      if (res.success) {
+        showFeedback('success', `OAuth 2.0 GX PAGAMENTOS (App 300132) autenticado com HTTP ${res.httpStatus}!`);
+      } else {
+        showFeedback('error', `OAuth 2.0 GX PAGAMENTOS retornou HTTP ${res.httpStatus}: ${res.message}`);
+      }
+    } catch (err: any) {
+      showFeedback('error', err?.message || 'Erro ao testar OAuth GX PAGAMENTOS.');
+    } finally {
+      setIsTestingPagamentosOAuth(false);
+    }
+  };
+
   const handleConfirmWithdrawal = (m: Movement) => {
     setSecurityDialog({
       type: 'confirm_withdrawal',
-      title: 'Confirmar Liquidação de Saque BB',
-      description: `Confirme a liquidação do saque de R$ ${m.value.toFixed(2)} para ${m.clientName}. Informe os dados de liquidação oficial do Gerenciador Financeiro BB PJ:`,
+      title: 'Aprovar e Liquidar Saque via BB (Pagamentos em Lote V1)',
+      description: `Envia POST oficial para a API Pagamentos em Lote V1 (GX PAGAMENTOS · App 300132 · Convênio ${pagamentosStatus?.convenio || '3906685'} · Conta Debitada Ag 1640-3 / CC 92599) no valor de R$ ${m.value.toFixed(2)} para ${m.clientName}.`,
+      targetMovement: m,
+      inputValue1: m.pixKey || '',
+      inputLabel1: 'Chave Pix do Favorecido (CPF, CNPJ, E-mail, Telefone ou EVP):',
+      inputValue2: pagamentosStatus?.debitAccount?.accountDigit || '',
+      inputLabel2: 'Dígito Verificador da Conta Debitada (opcional, se exigido pelo convênio):',
+      confirmText: 'Enviar Transferência BB (Lote V1)',
+      confirmVariant: 'primary',
+    });
+  };
+
+  const handleManualConfirmWithdrawal = (m: Movement) => {
+    setSecurityDialog({
+      type: 'manual_confirm_withdrawal',
+      title: 'Baixa Manual de Saque (Sem Chamada API)',
+      description: `Use apenas se este saque de R$ ${m.value.toFixed(2)} para ${m.clientName} já tiver sido pago manualmente no Gerenciador Financeiro BB PJ:`,
       targetMovement: m,
       inputValue1: m.endToEndId || '',
       inputLabel1: 'EndToEnd ID Oficial Banco do Brasil (opcional):',
-      inputValue2: 'Liquidado via Gerenciador Financeiro BB PJ',
+      inputValue2: 'Liquidado manualmente via Gerenciador Financeiro BB PJ',
       inputLabel2: 'Observação da Liquidação:',
-      confirmText: 'Confirmar Liquidação',
-      confirmVariant: 'primary',
+      confirmText: 'Confirmar Baixa Manual',
+      confirmVariant: 'warning',
     });
   };
 
@@ -914,6 +963,36 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         showFeedback('success', res.message);
       } else if (securityDialog.type === 'confirm_withdrawal' && securityDialog.targetMovement) {
         const m = securityDialog.targetMovement;
+        const pixKeyToUse = (securityDialog.inputValue1 || m.pixKey || '').trim();
+        const contaDV = (securityDialog.inputValue2 || '').trim();
+
+        const pagRes = await executePagamentosPixTransferAPI({
+          txid: m.txid,
+          amount: Number(m.value),
+          pixKey: pixKeyToUse,
+          pixKeyType: m.pixKeyType,
+          recipientName: m.clientName,
+          description: m.description,
+          contaCorrenteDV: contaDV || undefined,
+          operatorEmail: currentUser.email,
+        });
+
+        setPagamentosResult(pagRes);
+        loadData();
+
+        if (pagRes.success) {
+          showFeedback(
+            'success',
+            `Transferência Pix enviada via GX PAGAMENTOS (App 300132) com HTTP ${pagRes.httpStatus}! Comprovante atualizado.`
+          );
+        } else {
+          showFeedback(
+            'error',
+            `Banco do Brasil retornou HTTP ${pagRes.httpStatus}: ${pagRes.message || 'verifique o JSON detalhado abaixo.'}`
+          );
+        }
+      } else if (securityDialog.type === 'manual_confirm_withdrawal' && securityDialog.targetMovement) {
+        const m = securityDialog.targetMovement;
         const endToEndId = securityDialog.inputValue1?.trim();
         const notes = securityDialog.inputValue2?.trim();
 
@@ -931,7 +1010,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             notes: notes || undefined,
           }).catch(() => {});
           loadData();
-          showFeedback('success', `Saque de R$ ${m.value.toFixed(2)} liquidado e confirmado com sucesso!`);
+          showFeedback('success', `Baixa manual do saque de R$ ${m.value.toFixed(2)} confirmada com sucesso!`);
         } else {
           showFeedback('error', res.error || 'Falha ao confirmar liquidação.');
         }
@@ -1973,21 +2052,134 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       {/* TAB 3: SAQUES & LIQUIDAÇÕES */}
       {activeTab === 'saques' && (
         <div className="bg-[#1e2329] border border-[#2f343b] rounded-xl p-5 space-y-5">
-          <div>
-            <h3 className="text-base font-bold text-[#eaecef] flex items-center gap-2">
-              <ArrowDownLeft className="w-4 h-4 text-[#f0b90b]" />
-              Mesa de Saques & Ordens de Transferência Bancária
-            </h3>
-            <p className="text-xs text-[#848e9c]">
-              Liberação e estorno de saques fiduciários solicitados por clientes via Pix Banco do Brasil
-            </p>
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div>
+              <h3 className="text-base font-bold text-[#eaecef] flex items-center gap-2">
+                <ArrowDownLeft className="w-4 h-4 text-[#f0b90b]" />
+                Mesa de Saques & Ordens de Transferência Bancária
+              </h3>
+              <p className="text-xs text-[#848e9c]">
+                Módulo exclusivo de saída: GX PAGAMENTOS (App 300132 · API Pagamentos em Lote V1) com mTLS
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleTestPagamentosOAuth}
+              disabled={isTestingPagamentosOAuth}
+              className="px-3.5 py-2 bg-[#2b3139] hover:bg-[#353c46] text-[#f0b90b] border border-[#f0b90b]/40 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isTestingPagamentosOAuth ? 'animate-spin' : ''}`} />
+              <span>{isTestingPagamentosOAuth ? 'Autenticando...' : 'Testar OAuth 2.0 (App 300132)'}</span>
+            </button>
           </div>
+
+          {/* Painel de Configuração Exclusiva GX PAGAMENTOS (App 300132) */}
+          <div className="p-4 bg-[#0b0e11] border border-[#2f343b] rounded-xl space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold text-[#eaecef] flex items-center gap-2">
+                <Building2 className="w-4 h-4 text-[#f0b90b]" />
+                <span>GX PAGAMENTOS · App {pagamentosStatus?.applicationId || '300132'} · Convênio {pagamentosStatus?.convenio || '3906685'}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasClientId ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
+                  BB_PAG_CLIENT_ID: {pagamentosStatus?.hasClientId ? 'OK' : 'AUSENTE'}
+                </span>
+                <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasClientSecret ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
+                  BB_PAG_CLIENT_SECRET: {pagamentosStatus?.hasClientSecret ? 'OK' : 'AUSENTE'}
+                </span>
+                <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasGwAppKey ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
+                  BB_PAG_GW_APP_KEY: {pagamentosStatus?.hasGwAppKey ? 'OK' : 'AUSENTE'}
+                </span>
+                <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasMtlsCert && pagamentosStatus?.hasMtlsKey ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
+                  mTLS: {pagamentosStatus?.hasMtlsCert && pagamentosStatus?.hasMtlsKey ? 'ATIVO' : 'AUSENTE'}
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] font-mono text-[#848e9c]">
+              <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
+                <span className="block text-[10px] text-[#848e9c]">Conta Debitada Engecema:</span>
+                <strong className="text-[#eaecef]">
+                  Ag {pagamentosStatus?.debitAccount?.formattedAgency || '1640-3'} · Conta {pagamentosStatus?.debitAccount?.formattedAccount || '92599'}
+                </strong>
+              </div>
+              <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
+                <span className="block text-[10px] text-[#848e9c]">Escopo OAuth 2.0:</span>
+                <strong className="text-[#38bdf8] break-all">
+                  {pagamentosStatus?.scope || 'pagamentos-lote.requisicao pagamentos-lote.info'}
+                </strong>
+              </div>
+              <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
+                <span className="block text-[10px] text-[#848e9c]">Endpoint Pagamentos Lote V1:</span>
+                <strong className="text-[#02c076] break-all">
+                  {pagamentosStatus?.transferEndpoint || 'https://api-ip.bb.com.br/pagamentos-lote/v1/lotes-transferencias-pix'}
+                </strong>
+              </div>
+            </div>
+          </div>
+
+          {/* Retorno exato HTTP + JSON do Banco do Brasil */}
+          {pagamentosResult && (
+            <div
+              className={`p-4 rounded-xl border space-y-2.5 text-xs ${
+                pagamentosResult.success
+                  ? 'bg-[#02c076]/10 border-[#02c076]/40'
+                  : 'bg-[#cf304a]/10 border-[#cf304a]/40'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`px-2 py-0.5 rounded font-mono font-bold text-[11px] ${
+                      pagamentosResult.success
+                        ? 'bg-[#02c076] text-black'
+                        : 'bg-[#cf304a] text-white'
+                    }`}
+                  >
+                    HTTP {pagamentosResult.httpStatus}
+                  </span>
+                  <span className="font-bold text-[#eaecef]">
+                    Retorno Banco do Brasil · GX PAGAMENTOS (App {pagamentosResult.applicationId || '300132'})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPagamentosResult(null)}
+                  className="text-[#848e9c] hover:text-white p-1"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="text-[11px] text-[#eaecef]">{pagamentosResult.message}</div>
+
+              {(pagamentosResult.endpoint || pagamentosResult.protocolo) && (
+                <div className="flex flex-wrap gap-3 text-[11px] font-mono text-[#848e9c]">
+                  {pagamentosResult.endpoint && <span>Endpoint: <strong className="text-[#eaecef]">{pagamentosResult.endpoint}</strong></span>}
+                  {pagamentosResult.convenio && <span>Convênio: <strong className="text-[#f0b90b]">{pagamentosResult.convenio}</strong></span>}
+                  {pagamentosResult.protocolo && <span>Protocolo/Req: <strong className="text-[#02c076]">{pagamentosResult.protocolo}</strong></span>}
+                </div>
+              )}
+
+              <div>
+                <span className="block text-[10px] font-bold uppercase text-[#848e9c] mb-1">
+                  JSON Exato Retornado pelo Banco do Brasil:
+                </span>
+                <pre className="p-3 bg-[#0b0e11] border border-[#2f343b] rounded-lg text-[11px] font-mono text-[#eaecef] overflow-x-auto max-h-60 whitespace-pre-wrap break-all">
+                  {typeof pagamentosResult.bbResponse === 'string'
+                    ? pagamentosResult.bbResponse
+                    : JSON.stringify(pagamentosResult.bbResponse, null, 2)}
+                </pre>
+              </div>
+            </div>
+          )}
 
           {/* Ordens Pendentes */}
           <div className="space-y-3">
             <h4 className="text-xs font-bold uppercase tracking-wider text-[#cf304a] flex items-center gap-2">
               <Clock className="w-3.5 h-3.5" />
-              Saques Aguardando Liberação / Alçada BB ({pendingWithdrawals.length})
+              Saques Aguardando Liberação / Liquidação BB ({pendingWithdrawals.length})
             </h4>
 
             {pendingWithdrawals.length === 0 ? (
@@ -2002,7 +2194,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     className="p-4 bg-[#0b0e11] border border-[#cf304a]/30 rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-4"
                   >
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-bold text-[#eaecef]">{m.clientName}</span>
                         <span className="text-xs font-mono text-[#848e9c]">({m.clientEmail})</span>
                         <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#cf304a]/20 text-[#cf304a]">
@@ -2013,30 +2205,38 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         {m.description}
                       </div>
                       <div className="text-[10px] font-mono text-[#848e9c] mt-1">
-                        TXID: {m.txid} • Data: {new Date(m.createdAt).toLocaleString('pt-BR')}
+                        TXID: {m.txid} {m.pixKey ? `• Chave Pix: ${m.pixKey}` : ''} • Data: {new Date(m.createdAt).toLocaleString('pt-BR')}
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <div className="text-right mr-2 font-mono">
                         <div className="text-base font-bold text-[#cf304a]">
                           - R$ {Number(m.value).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                         </div>
-                        <div className="text-[10px] text-[#848e9c]">Chave Pix / Conta BB</div>
+                        <div className="text-[10px] text-[#848e9c]">Saída · Lote V1 (300132)</div>
                       </div>
 
                       <button
                         type="button"
                         onClick={() => handleConfirmWithdrawal(m)}
-                        className="px-3 py-1.5 bg-[#02c076] hover:bg-[#02a062] text-black font-bold text-xs rounded-lg transition"
+                        className="px-3 py-1.5 bg-[#02c076] hover:bg-[#02a062] text-black font-bold text-xs rounded-lg transition cursor-pointer"
                       >
-                        Confirmar BB
+                        Liquidar BB (Lote V1)
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleManualConfirmWithdrawal(m)}
+                        className="px-3 py-1.5 bg-[#2b3139] hover:bg-[#353c46] text-[#eaecef] font-semibold text-xs rounded-lg border border-[#474d57] transition cursor-pointer"
+                      >
+                        Baixa Manual
                       </button>
 
                       <button
                         type="button"
                         onClick={() => handleRefundWithdrawal(m)}
-                        className="px-3 py-1.5 bg-[#2b3139] hover:bg-[#cf304a]/30 text-[#cf304a] font-bold text-xs rounded-lg border border-[#cf304a]/30 transition"
+                        className="px-3 py-1.5 bg-[#2b3139] hover:bg-[#cf304a]/30 text-[#cf304a] font-bold text-xs rounded-lg border border-[#cf304a]/30 transition cursor-pointer"
                       >
                         Estornar
                       </button>

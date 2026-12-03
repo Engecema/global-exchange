@@ -127,6 +127,33 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             </div>
           )}
 
+          {(movement.bbPagamentosHttpStatus !== undefined || movement.bbPagamentosProtocol || movement.bbPagamentosResponse) && (
+            <div className="p-3 bg-[#0b0e11] border border-[#02c076]/30 rounded-lg space-y-1.5">
+              <div className="flex items-center justify-between text-[11px]">
+                <span className="font-bold text-[#02c076]">
+                  Comprovante BB · GX PAGAMENTOS (App 300132 · Convênio {movement.bbPagamentosConvenio || '3906685'})
+                </span>
+                {movement.bbPagamentosHttpStatus !== undefined && (
+                  <span className="px-1.5 py-0.5 rounded bg-[#02c076]/15 text-[#02c076] font-mono font-bold text-[10px]">
+                    HTTP {movement.bbPagamentosHttpStatus}
+                  </span>
+                )}
+              </div>
+              {movement.bbPagamentosProtocol && (
+                <div className="text-[11px] font-mono text-[#eaecef]">
+                  Protocolo / Nº Requisição BB: <strong className="text-[#f0b90b]">{movement.bbPagamentosProtocol}</strong>
+                </div>
+              )}
+              {movement.bbPagamentosResponse && (
+                <pre className="text-[10px] font-mono text-[#848e9c] bg-[#14171c] p-2 rounded border border-[#2f343b] overflow-x-auto max-h-36 whitespace-pre-wrap break-all">
+                  {typeof movement.bbPagamentosResponse === 'string'
+                    ? movement.bbPagamentosResponse
+                    : JSON.stringify(movement.bbPagamentosResponse, null, 2)}
+                </pre>
+              )}
+            </div>
+          )}
+
           {movement.status === 'ESTORNADO' || movement.bankStatus === 'ESTORNADO_CUSTODIA' ? (
             <div className="p-2.5 bg-[#38bdf8]/10 border border-[#38bdf8]/30 rounded text-[11px] text-[#eaecef] leading-relaxed">
               <strong className="text-[#38bdf8] block mb-0.5">Nota de Estorno da Custódia:</strong>

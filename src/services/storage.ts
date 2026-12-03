@@ -2569,6 +2569,10 @@ export const StorageService = {
     officialEndToEndId?: string;
     notes?: string;
     operatorEmail?: string;
+    bbPagamentosHttpStatus?: number;
+    bbPagamentosResponse?: any;
+    bbPagamentosConvenio?: string;
+    bbPagamentosProtocol?: string;
   }): {
     success: boolean;
     error?: string;
@@ -2589,6 +2593,19 @@ export const StorageService = {
       if (params.officialEndToEndId && params.officialEndToEndId.trim()) {
         mov.endToEndId = params.officialEndToEndId.trim();
       }
+      if (params.bbPagamentosHttpStatus !== undefined) {
+        mov.bbPagamentosHttpStatus = params.bbPagamentosHttpStatus;
+      }
+      if (params.bbPagamentosResponse !== undefined) {
+        mov.bbPagamentosResponse = params.bbPagamentosResponse;
+      }
+      if (params.bbPagamentosConvenio) {
+        mov.bbPagamentosConvenio = params.bbPagamentosConvenio;
+      }
+      if (params.bbPagamentosProtocol) {
+        mov.bbPagamentosProtocol = params.bbPagamentosProtocol;
+      }
+      mov.errorDetail = undefined;
       mov.settledAt = new Date().toISOString();
       mov.note = params.notes || `Liquidado pelo operador ${params.operatorEmail || 'Engecema'} no Banco do Brasil`;
 

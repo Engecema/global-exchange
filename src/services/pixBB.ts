@@ -1413,4 +1413,182 @@ export async function clearBBCredentialsAPI(applicationId?: string): Promise<{
   };
 }
 
+// =========================================================================
+// MÓDULO SEPARADO: GX PAGAMENTOS (APP 300132 · PAGAMENTOS EM LOTE V1)
+// Exclusivo para transferências Pix de saída (Saques Pix)
+// =========================================================================
+
+export interface PagamentosStatusResult {
+  success: boolean;
+  applicationId: string;
+  applicationName: string;
+  apiName: string;
+  scope: string;
+  convenio: string;
+  oauthUrl: string;
+  transferEndpoint: string;
+  tipoPagamento: number;
+  debitAccount: {
+    agency: string;
+    agencyDigit: string;
+    formattedAgency: string;
+    account: string;
+    accountDigit: string;
+    formattedAccount: string;
+    cnpj: string;
+  };
+  hasClientId: boolean;
+  hasClientSecret: boolean;
+  hasGwAppKey: boolean;
+  hasMtlsCert: boolean;
+  hasMtlsKey: boolean;
+  ready: boolean;
+}
+
+export interface PagamentosTransferResult {
+  success: boolean;
+  httpStatus: number;
+  statusCode: number;
+  stage?: string;
+  applicationId?: string;
+  applicationName?: string;
+  convenio?: string;
+  oauthUrl?: string;
+  endpoint?: string;
+  scope?: string;
+  debitAccount?: {
+    agency: string;
+    agencyDigit?: string;
+    formattedAgency?: string;
+    account: string;
+    accountDigit?: string;
+  };
+  requestPayload?: any;
+  txid?: string;
+  protocolo?: string;
+  endToEndId?: string;
+  bbResponse: any;
+  raw?: string;
+  message: string;
+  hasAccessToken?: boolean;
+  expires_in?: number | null;
+}
+
+export async function fetchPagamentosStatusAPI(): Promise<PagamentosStatusResult | null> {
+  try {
+    await ensureAdminSessionToken().catch(() => undefined);
+    const res = await fetch('/api/pagamentos/status', {
+      method: 'GET',
+      credentials: 'include',
+      headers: getAuthHeaders({ Accept: 'application/json' }),
+    });
+    if (!res.ok) return null;
+    return await parseSafeJson<PagamentosStatusResult>(res);
+  } catch {
+    return null;
+  }
+}
+
+export async function testPagamentosOAuthAPI(): Promise<PagamentosTransferResult> {
+  try {
+    await ensureAdminSessionToken().catch(() => undefined);
+    const res = await fetch('/api/pagamentos/oauth-test', {
+      method: 'POST',
+      credentials: 'include',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json', Accept: 'application/json' }),
+      body: JSON.stringify({}),
+    });
+    const data = await parseSafeJson<any>(res);
+    const httpStatus = Number(data?.httpStatus || res.status || 500);
+    return {
+      success: Boolean(res.ok && data?.success),
+      httpStatus,
+      statusCode: httpStatus,
+      applicationId: data?.applicationId || '300132',
+      applicationName: data?.applicationName || 'GX PAGAMENTOS',
+      oauthUrl: data?.oauthUrl,
+      scope: data?.scope || 'pagamentos-lote.requisicao pagamentos-lote.info',
+      hasAccessToken: Boolean(data?.hasAccessToken),
+      expires_in: data?.expires_in ?? null,
+      bbResponse: data?.bbResponse ?? data ?? { httpStatus },
+      message: data?.message || data?.error || `HTTP ${httpStatus}`,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      httpStatus: 502,
+      statusCode: 502,
+      bbResponse: { error: 'network_error', message: err?.message || 'Falha ao consultar OAuth GX PAGAMENTOS.' },
+      message: err?.message || 'Falha ao consultar OAuth GX PAGAMENTOS.',
+    };
+  }
+}
+
+export async function executePagamentosPixTransferAPI(params: {
+  txid: string;
+  amount: number;
+  pixKey: string;
+  pixKeyType?: string;
+  recipientName?: string;
+  description?: string;
+  contaCorrenteDV?: string;
+  operatorEmail?: string;
+}): Promise<PagamentosTransferResult> {
+  try {
+    await ensureAdminSessionToken().catch(() => undefined);
+    const res = await fetch('/api/pagamentos/pix-transfer', {
+      method: 'POST',
+      credentials: 'include',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json', Accept: 'application/json' }),
+      body: JSON.stringify(params),
+    });
+    const data = await parseSafeJson<any>(res);
+    const httpStatus = Number(data?.httpStatus || res.status || 500);
+    const exactBbResponse = data?.bbResponse !== undefined ? data.bbResponse : (data || { httpStatus });
+    const ok = Boolean(res.ok && data?.success);
+
+    if (ok && params.txid) {
+      StorageService.confirmWithdrawalSettlement({
+        txid: params.txid,
+        officialEndToEndId: data?.endToEndId || undefined,
+        bbPagamentosHttpStatus: httpStatus,
+        bbPagamentosResponse: exactBbResponse,
+        bbPagamentosConvenio: data?.convenio || '3906685',
+        bbPagamentosProtocol: data?.protocolo || undefined,
+        operatorEmail: params.operatorEmail,
+        notes: `Liquidado via GX PAGAMENTOS (App 300132 · Convênio ${data?.convenio || '3906685'} · Req ${data?.protocolo || '—'} · HTTP ${httpStatus})`,
+      });
+    }
+
+    return {
+      success: ok,
+      httpStatus,
+      statusCode: httpStatus,
+      stage: data?.stage,
+      applicationId: data?.applicationId || '300132',
+      applicationName: data?.applicationName || 'GX PAGAMENTOS',
+      convenio: data?.convenio || '3906685',
+      oauthUrl: data?.oauthUrl,
+      endpoint: data?.endpoint,
+      debitAccount: data?.debitAccount,
+      requestPayload: data?.requestPayload,
+      txid: params.txid,
+      protocolo: data?.protocolo,
+      endToEndId: data?.endToEndId,
+      bbResponse: exactBbResponse,
+      raw: data?.raw,
+      message: data?.message || data?.error || `HTTP ${httpStatus}`,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      httpStatus: 502,
+      statusCode: 502,
+      bbResponse: { error: 'network_error', message: err?.message || 'Falha de comunicação com o servidor Pagamentos V1.' },
+      message: err?.message || 'Falha de comunicação com o servidor Pagamentos V1.',
+    };
+  }
+}
+
+
 
