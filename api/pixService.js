@@ -22,7 +22,7 @@ const BB_CERT_PATH = path.join(BB_SANATIZED_CERTS_DIR, 'bb.com.br.pem');
 // Endpoints oficiais Banco do Brasil (Produção vs Homologação / Ambiente de Testes)
 const BB_PROD_OAUTH_URL = 'https://oauth.bb.com.br/oauth/token';
 const BB_PROD_API_URL = 'https://api.bb.com.br';
-const BB_PROD_PIX_API_URL = 'https://api.bb.com.br/pix/v2';
+const BB_PROD_PIX_API_URL = 'https://api-pix.bb.com.br/pix/v2';
 const BB_HM_OAUTH_URL = 'https://oauth.hm.bb.com.br/oauth/token';
 const BB_HM_API_URL = 'https://api.hm.bb.com.br';
 const BB_HM_PIX_API_URL = 'https://api.hm.bb.com.br/pix/v2';
@@ -129,6 +129,69 @@ function normalizeUrl(url, defaultPrefix = 'https://') {
 
   const cleanPath = parsed.pathname.replace(/\/+$/, '');
   return `https://${parsed.host}${cleanPath}${parsed.search}`.replace(/\/+$/, '');
+}
+
+function resolvePixBaseUrl(isHomolog, candidate) {
+  if (isHomolog) return BB_HM_PIX_API_URL;
+  const envBase = (process.env.BB_PIX_BASE_URL || '').trim();
+  if (envBase) {
+    return normalizeUrl(envBase);
+  }
+  const raw = String(
+    candidate ||
+    process.env.BB_PIX_API_URL ||
+    process.env.BB_PAGAMENTOS_API_URL ||
+    ''
+  ).trim();
+  if (!raw || /^https?:\/\/(www\.)?(api\.)?bb\.com\.br(\/pix\/v2)?\/?$/i.test(raw)) {
+    return BB_PROD_PIX_API_URL;
+  }
+  return normalizeUrl(raw);
+}
+
+function resolveBBWebhooksEndpoint(isHomolog, candidate, pixBaseUrl, pixKey) {
+  const cleanKey = String(pixKey || '05368602000110').replace(/\D/g, '') || '05368602000110';
+  const effectivePixBase = isHomolog ? BB_HM_PIX_API_URL : (pixBaseUrl || BB_PROD_PIX_API_URL);
+  const fallbackEndpoint = `${effectivePixBase.replace(/\/+$/, '')}/webhook/${cleanKey}`;
+  if (isHomolog) {
+    return fallbackEndpoint;
+  }
+  const raw = String(candidate || process.env.BB_WEBHOOKS_URL || '').trim();
+  if (
+    !raw ||
+    raw.includes('webhooks.com.br') ||
+    raw.includes('global-exchange-zecy.onrender.com') ||
+    raw.includes('.hm.bb.com.br')
+  ) {
+    return fallbackEndpoint;
+  }
+  let normalized = normalizeUrl(raw);
+  try {
+    const parsed = new URL(normalized);
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    // Evita enviar para raiz (https://api.bb.com.br / https://bb.com.br) ou legado api.bb.com.br/pix/v2/webhook que geram HTTP 404
+    if (!cleanPath || cleanPath === '/') {
+      return fallbackEndpoint;
+    }
+    if (parsed.hostname.toLowerCase() === 'api.bb.com.br' && /^\/pix\/v2(\/webhook)?$/i.test(cleanPath)) {
+      return fallbackEndpoint;
+    }
+    if (/\/webhook\/(\{chave\}|%7Bchave%7D|:chave)$/i.test(cleanPath)) {
+      parsed.pathname = cleanPath.replace(/\/(\{chave\}|%7Bchave%7D|:chave)$/i, `/${cleanKey}`);
+      return parsed.toString().replace(/\/+$/, '');
+    }
+    if (/\/pix\/v2$/i.test(cleanPath)) {
+      parsed.pathname = `${cleanPath}/webhook/${cleanKey}`;
+      return parsed.toString().replace(/\/+$/, '');
+    }
+    if (/\/webhook$/i.test(cleanPath)) {
+      parsed.pathname = `${cleanPath}/${cleanKey}`;
+      return parsed.toString().replace(/\/+$/, '');
+    }
+    return parsed.toString().replace(/\/+$/, '');
+  } catch {
+    return fallbackEndpoint;
+  }
 }
 
 function getCanonicalWebhookCallbackUrl() {
@@ -389,9 +452,7 @@ function getBBConfig() {
   let ipUrl = normalizeUrl(
     isHomolog ? BB_HM_API_URL : (process.env.BB_IP_API_URL || apiUrl || BB_PROD_API_URL)
   );
-  let pagamentosApiUrl = normalizeUrl(
-    isHomolog ? BB_HM_PIX_API_URL : (process.env.BB_PIX_API_URL || process.env.BB_PAGAMENTOS_API_URL || `${apiUrl}/pix/v2`)
-  );
+  let pagamentosApiUrl = resolvePixBaseUrl(isHomolog);
   let oauthUrl = normalizeUrl(
     isHomolog ? BB_HM_OAUTH_URL : (process.env.BB_OAUTH_URL || BB_PROD_OAUTH_URL)
   );
@@ -408,13 +469,8 @@ function getBBConfig() {
 
   const webhookCallbackUrl = sanitizeWebhookCallbackUrl(rawCallbackCandidate);
 
-  // BB_WEBHOOKS_URL mantida estritamente como endpoint de consumo da API do Banco do Brasil
-  const rawBankWebhooksUrl = (process.env.BB_WEBHOOKS_URL || `${pagamentosApiUrl}/webhook`).trim();
-  const isInvalidBankWebhookUrl =
-    !rawBankWebhooksUrl ||
-    rawBankWebhooksUrl.includes('webhooks.com.br') ||
-    rawBankWebhooksUrl.includes('global-exchange-zecy.onrender.com');
-  let webhooksUrl = normalizeUrl(isHomolog ? `${BB_HM_PIX_API_URL}/webhook` : (isInvalidBankWebhookUrl ? `${pagamentosApiUrl}/webhook` : rawBankWebhooksUrl));
+  // BB_WEBHOOKS_URL mantida estritamente como endpoint de consumo oficial Pix V2 do Banco do Brasil
+  let webhooksUrl = resolveBBWebhooksEndpoint(isHomolog, process.env.BB_WEBHOOKS_URL, pagamentosApiUrl, pixKey);
 
   const baseConfig = {
     clientId,
@@ -444,6 +500,7 @@ function getBBConfig() {
     scope,
     apiUrl,
     ipUrl,
+    pixBaseUrl: pagamentosApiUrl,
     pagamentosApiUrl,
     oauthUrl,
     webhooksUrl,
@@ -596,13 +653,13 @@ function updateRuntimeBBConfig(newCfg = {}) {
           ? newCfg.ipUrl
           : (current.ipUrl && !String(current.ipUrl).includes('.hm.bb.com.br') ? current.ipUrl : BB_PROD_API_URL))
   );
-  let pagamentosApiUrl = normalizeUrl(
-    isHomolog
-      ? BB_HM_PIX_API_URL
+  const rawPixBaseCandidate =
+    newCfg.pixBaseUrl !== undefined
+      ? newCfg.pixBaseUrl
       : (newCfg.pagamentosApiUrl !== undefined && !String(newCfg.pagamentosApiUrl).includes('.hm.bb.com.br')
           ? newCfg.pagamentosApiUrl
-          : (current.pagamentosApiUrl && !String(current.pagamentosApiUrl).includes('.hm.bb.com.br') ? current.pagamentosApiUrl : `${apiUrl}/pix/v2`))
-  );
+          : (current.pixBaseUrl || current.pagamentosApiUrl));
+  let pagamentosApiUrl = resolvePixBaseUrl(isHomolog, rawPixBaseCandidate);
   let oauthUrl = normalizeUrl(
     isHomolog
       ? BB_HM_OAUTH_URL
@@ -614,14 +671,8 @@ function updateRuntimeBBConfig(newCfg = {}) {
   const rawCallbackCandidate = String(newCfg.webhookCallbackUrl !== undefined ? newCfg.webhookCallbackUrl : (process.env.BB_WEBHOOK_CALLBACK_URL || current.webhookCallbackUrl || getCanonicalWebhookCallbackUrl())).trim();
   const webhookCallbackUrl = sanitizeWebhookCallbackUrl(rawCallbackCandidate);
 
-  const rawBankWebhooks = String(newCfg.webhooksUrl !== undefined ? newCfg.webhooksUrl : (process.env.BB_WEBHOOKS_URL || current.webhooksUrl || `${pagamentosApiUrl}/webhook`)).trim();
-  let webhooksUrl = normalizeUrl(
-    isHomolog
-      ? `${BB_HM_PIX_API_URL}/webhook`
-      : (!rawBankWebhooks || rawBankWebhooks.includes('webhooks.com.br') || rawBankWebhooks.includes('global-exchange-zecy.onrender.com') || rawBankWebhooks.includes('.hm.bb.com.br')
-          ? `${pagamentosApiUrl}/webhook`
-          : rawBankWebhooks)
-  );
+  const rawBankWebhooks = newCfg.webhooksUrl !== undefined ? newCfg.webhooksUrl : (process.env.BB_WEBHOOKS_URL || current.webhooksUrl);
+  let webhooksUrl = resolveBBWebhooksEndpoint(isHomolog, rawBankWebhooks, pagamentosApiUrl, pixKey);
 
   let targetScope = newCfg.scope !== undefined
     ? String(newCfg.scope).trim()
@@ -659,6 +710,7 @@ function updateRuntimeBBConfig(newCfg = {}) {
     scope: targetScope,
     apiUrl,
     ipUrl,
+    pixBaseUrl: pagamentosApiUrl,
     pagamentosApiUrl,
     oauthUrl,
     webhooksUrl,
@@ -689,6 +741,7 @@ function updateRuntimeBBConfig(newCfg = {}) {
   process.env.BB_WEBHOOK_CALLBACK_URL = webhookCallbackUrl;
   process.env.BB_API_URL = apiUrl;
   process.env.BB_IP_API_URL = ipUrl;
+  process.env.BB_PIX_BASE_URL = pagamentosApiUrl;
   process.env.BB_PIX_API_URL = pagamentosApiUrl;
   process.env.BB_PAGAMENTOS_API_URL = pagamentosApiUrl;
   process.env.BB_OAUTH_URL = oauthUrl;
@@ -729,6 +782,7 @@ function updateRuntimeBBConfig(newCfg = {}) {
       BB_WEBHOOK_CALLBACK_URL: sanitizeEnvValue(webhookCallbackUrl),
       BB_API_URL: sanitizeEnvValue(apiUrl),
       BB_IP_API_URL: sanitizeEnvValue(ipUrl),
+      BB_PIX_BASE_URL: sanitizeEnvValue(pagamentosApiUrl),
       BB_PIX_API_URL: sanitizeEnvValue(pagamentosApiUrl),
       BB_PAGAMENTOS_API_URL: sanitizeEnvValue(pagamentosApiUrl),
       BB_OAUTH_URL: sanitizeEnvValue(oauthUrl),
@@ -1803,16 +1857,19 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
   const environment = normalizeBBEnvironment(options?.environment || options?.env || config.env || 'production');
   const isHomolog = environment === 'homologation';
   const oauthEndpoint = isHomolog ? BB_HM_OAUTH_URL : normalizeUrl(config.oauthUrl || BB_PROD_OAUTH_URL);
-  const pixApiEndpoint = isHomolog ? BB_HM_PIX_API_URL : normalizeUrl(config.pagamentosApiUrl || BB_PROD_PIX_API_URL);
+  const pixApiEndpoint = resolvePixBaseUrl(isHomolog, config.pixBaseUrl || config.pagamentosApiUrl);
+  const gwAppKey = sanitizeGwAppKey(process.env.BB_GW_APP_KEY || config.gwAppKey, true);
 
   const tokenResult = await requestBBOAuthTokenDetailed(undefined, { environment });
   if (!tokenResult.success || !tokenResult.access_token) {
     const err = new Error(tokenResult.message || `Falha OAuth BB (HTTP ${tokenResult.httpStatus || 401})`);
     err.statusCode = tokenResult.httpStatus || 401;
+    err.httpStatus = tokenResult.httpStatus || 401;
     err.bbResponse = tokenResult.bbResponse;
     err.environment = environment;
     err.oauthUrl = oauthEndpoint;
     err.pixApiUrl = pixApiEndpoint;
+    err.pixBaseUrl = pixApiEndpoint;
     err.mtlsUsed = !isHomolog;
     throw err;
   }
@@ -1841,35 +1898,25 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
 
   const EXCLUSIVE_BB_WEBHOOK_URL = cleanCandidate;
 
+  // Corpo oficial exigido pelo endpoint PUT /pix/v2/webhook/{chave}
   const payload = {
     webhookUrl: EXCLUSIVE_BB_WEBHOOK_URL,
-    url: EXCLUSIVE_BB_WEBHOOK_URL,
-    chave: config.pixKey,
-    chavePix: config.pixKey,
-    identificador: contractStr,
-    webhookIdentificador: contractStr,
-    numeroContrato: contractNum,
-    numeroContratoPagamento: contractNum,
-    contrato: contractStr,
-    bbContractId: contractStr,
-    applicationId: config.applicationId || '306878',
-    gxApplicationId: config.applicationId || '306878',
-    tipoEvento: 'PIX',
-    evento: 'PIX',
   };
   const postData = JSON.stringify(payload);
 
-  // Endpoint de consumo oficial da API do Banco do Brasil (Homologação vs Produção)
-  const bankWebhookEndpoint = isHomolog
-    ? `${BB_HM_PIX_API_URL}/webhook`
-    : (config.webhooksUrl && !config.webhooksUrl.includes('global-exchange-zecy.onrender.com') && !config.webhooksUrl.includes('.hm.bb.com.br')
-        ? config.webhooksUrl
-        : `${pixApiEndpoint}/webhook`);
+  // Endpoint oficial Pix V2 de consumo da API do Banco do Brasil (BB_WEBHOOKS_URL com fallback oficial api-pix.bb.com.br/pix/v2/webhook/{chave})
+  const bankWebhookEndpoint = resolveBBWebhooksEndpoint(
+    isHomolog,
+    process.env.BB_WEBHOOKS_URL || config.webhooksUrl,
+    pixApiEndpoint,
+    config.pixKey
+  );
 
   const TIMEOUT_MS = 15000;
   try {
     const parsedUrl = new URL(bankWebhookEndpoint);
-    const requestPath = `${parsedUrl.pathname}?gw-dev-app-key=${encodeURIComponent(config.gwAppKey)}&numeroContrato=${encodeURIComponent(contractStr)}&numeroContratoPagamento=${encodeURIComponent(contractStr)}`;
+    parsedUrl.searchParams.set('gw-dev-app-key', gwAppKey);
+    const requestPath = `${parsedUrl.pathname}${parsedUrl.search}`;
 
     const res = await new Promise((resolve, reject) => {
       let settled = false;
@@ -1879,6 +1926,10 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
         settled = true;
         const timeoutErr = new Error('Tempo limite de 15s excedido ao registrar webhook no Banco do Brasil.');
         timeoutErr.statusCode = 504;
+        timeoutErr.httpStatus = 504;
+        timeoutErr.endpoint = bankWebhookEndpoint;
+        timeoutErr.pixApiUrl = pixApiEndpoint;
+        timeoutErr.pixBaseUrl = pixApiEndpoint;
         timeoutErr.bbResponse = { error: 'ETIMEDOUT', message: timeoutErr.message };
         try { req?.destroy(timeoutErr); } catch {}
         reject(timeoutErr);
@@ -1908,11 +1959,7 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
             Authorization: `Bearer ${token}`,
             'Content-Type': 'application/json',
             'Content-Length': Buffer.byteLength(postData),
-            'gw-dev-app-key': config.gwAppKey,
-            'X-Numero-Contrato': contractStr,
-            'X-Numero-Contrato-Pagamento': contractStr,
-            'numero-contrato': contractStr,
-            'numero-contrato-pagamento': contractStr,
+            Accept: 'application/json',
           },
         },
         (r) => {
@@ -1921,19 +1968,26 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
           r.on('end', () => {
             let parsedJson = null;
             try { parsedJson = body ? JSON.parse(body) : null; } catch {}
-            if (r.statusCode >= 200 && r.statusCode < 300) {
+            const statusCode = Number(r.statusCode) || 500;
+            const exactBbResponse =
+              parsedJson !== null
+                ? parsedJson
+                : (body ? { httpStatus: statusCode, raw: body } : { httpStatus: statusCode, status: statusCode === 201 ? 'Created' : statusCode === 204 ? 'No Content' : 'OK' });
+
+            if (statusCode >= 200 && statusCode < 300) {
               doneResolve({
                 success: true,
-                statusCode: r.statusCode,
-                httpStatus: r.statusCode,
+                statusCode,
+                httpStatus: statusCode,
                 environment,
                 oauthUrl: oauthEndpoint,
                 pixApiUrl: pixApiEndpoint,
+                pixBaseUrl: pixApiEndpoint,
                 mtlsUsed: !isHomolog,
                 endpoint: bankWebhookEndpoint,
                 callbackUrl: maskWebhookSecretInUrl(EXCLUSIVE_BB_WEBHOOK_URL),
                 tokenAttached: Boolean(webhookSecret),
-                bbResponse: parsedJson || body || { statusCode: r.statusCode },
+                bbResponse: exactBbResponse,
                 body,
                 numeroContrato: contractStr,
                 numeroContratoPagamento: contractNum,
@@ -1945,12 +1999,15 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
                 gxApplicationId: config.applicationId || '306878',
               });
             } else {
-              const err = new Error(`HTTP ${r.statusCode} no endpoint ${bankWebhookEndpoint}: ${formatBBErrorMessage(r.statusCode, body)}`);
-              err.statusCode = r.statusCode;
-              err.bbResponse = parsedJson || (body ? { httpStatus: r.statusCode, raw: body } : { httpStatus: r.statusCode });
+              const err = new Error(`HTTP ${statusCode} no endpoint ${bankWebhookEndpoint}: ${formatBBErrorMessage(statusCode, body)}`);
+              err.statusCode = statusCode;
+              err.httpStatus = statusCode;
+              err.endpoint = bankWebhookEndpoint;
+              err.bbResponse = parsedJson !== null ? parsedJson : (body ? { httpStatus: statusCode, raw: body } : { httpStatus: statusCode });
               err.environment = environment;
               err.oauthUrl = oauthEndpoint;
               err.pixApiUrl = pixApiEndpoint;
+              err.pixBaseUrl = pixApiEndpoint;
               err.mtlsUsed = !isHomolog;
               doneReject(err);
             }
@@ -1960,12 +2017,20 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
       req.setTimeout(TIMEOUT_MS, () => {
         const timeoutErr = new Error('Tempo limite de 15s excedido ao registrar webhook no Banco do Brasil.');
         timeoutErr.statusCode = 504;
+        timeoutErr.httpStatus = 504;
+        timeoutErr.endpoint = bankWebhookEndpoint;
+        timeoutErr.pixApiUrl = pixApiEndpoint;
+        timeoutErr.pixBaseUrl = pixApiEndpoint;
         timeoutErr.bbResponse = { error: 'ETIMEDOUT', message: timeoutErr.message };
         try { req.destroy(timeoutErr); } catch {}
         doneReject(timeoutErr);
       });
       req.on('error', (err) => {
         err.statusCode = err.statusCode || 502;
+        err.httpStatus = err.statusCode;
+        err.endpoint = bankWebhookEndpoint;
+        err.pixApiUrl = pixApiEndpoint;
+        err.pixBaseUrl = pixApiEndpoint;
         err.bbResponse = err.bbResponse || { error: err.code || 'network_error', message: err.message };
         doneReject(err);
       });
@@ -1978,6 +2043,8 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
     if (!e.environment) e.environment = environment;
     if (!e.oauthUrl) e.oauthUrl = oauthEndpoint;
     if (!e.pixApiUrl) e.pixApiUrl = pixApiEndpoint;
+    if (!e.pixBaseUrl) e.pixBaseUrl = pixApiEndpoint;
+    if (!e.endpoint) e.endpoint = bankWebhookEndpoint;
     if (e.mtlsUsed === undefined) e.mtlsUsed = !isHomolog;
     throw e;
   }
@@ -2613,6 +2680,8 @@ module.exports = {
   executeBBPixTransfer,
   retryBBPixTransfer,
   normalizeUrl,
+  resolvePixBaseUrl,
+  resolveBBWebhooksEndpoint,
   sanitizeGwAppKey,
   sanitizeWebhookCallbackUrl,
   maskWebhookSecretInUrl,

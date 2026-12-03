@@ -116,6 +116,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // Mensagens e feedbacks
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
   const [testBbResult, setTestBbResult] = useState<BBTestConnectionResult | null>(null);
+  const [webhookRegisterResult, setWebhookRegisterResult] = useState<BBTestConnectionResult | null>(null);
   const isLoadingDataRef = useRef<boolean>(false);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [isRefreshingPanel, setIsRefreshingPanel] = useState<boolean>(false);
@@ -163,7 +164,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [webhookUrlInput, setWebhookUrlInput] = useState<string>('https://global-exchange-zecy.onrender.com/api/webhook/pix');
   const [bbApiUrl, setBbApiUrl] = useState<string>('https://api.bb.com.br');
   const [bbIpUrl, setBbIpUrl] = useState<string>('https://api.bb.com.br');
-  const [bbWebhooksUrl, setBbWebhooksUrl] = useState<string>('https://api.bb.com.br/pix/v2/webhook');
+  const [bbPixBaseUrl, setBbPixBaseUrl] = useState<string>('https://api-pix.bb.com.br/pix/v2');
+  const [bbWebhooksUrl, setBbWebhooksUrl] = useState<string>('https://api-pix.bb.com.br/pix/v2/webhook/05368602000110');
   const [bbMtlsCert, setBbMtlsCert] = useState<string>('');
   const [bbMtlsKey, setBbMtlsKey] = useState<string>('');
   const [showMtlsSection, setShowMtlsSection] = useState<boolean>(false);
@@ -282,14 +284,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handleSelectBBEnvironment = async (env: 'production' | 'homologation') => {
     setBbEnvironment(env);
     setTestBbResult(null);
+    setWebhookRegisterResult(null);
     if (env === 'homologation') {
       setBbApiUrl('https://api.hm.bb.com.br');
       setBbIpUrl('https://api.hm.bb.com.br');
-      setBbWebhooksUrl('https://api.hm.bb.com.br/pix/v2/webhook');
+      setBbPixBaseUrl('https://api.hm.bb.com.br/pix/v2');
+      setBbWebhooksUrl('https://api.hm.bb.com.br/pix/v2/webhook/05368602000110');
     } else {
       setBbApiUrl('https://api.bb.com.br');
       setBbIpUrl('https://api.bb.com.br');
-      setBbWebhooksUrl('https://api.bb.com.br/pix/v2/webhook');
+      setBbPixBaseUrl('https://api-pix.bb.com.br/pix/v2');
+      setBbWebhooksUrl('https://api-pix.bb.com.br/pix/v2/webhook/05368602000110');
     }
 
     setIsSwitchingBBEnv(true);
@@ -298,12 +303,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const diag = await fetchPixDiagnosticsAPI().catch(() => null);
       if (diag) {
         setPixDiag(diag);
+        if (diag.endpoints?.pixBaseUrl || diag.endpoints?.bbPixBaseUrl || diag.endpoints?.pixApiUrl) {
+          setBbPixBaseUrl(diag.endpoints.pixBaseUrl || diag.endpoints.bbPixBaseUrl || diag.endpoints.pixApiUrl || 'https://api-pix.bb.com.br/pix/v2');
+        }
+        if (diag.endpoints?.webhooksUrl && !diag.endpoints.webhooksUrl.includes('global-exchange-zecy.onrender.com')) {
+          setBbWebhooksUrl(diag.endpoints.webhooksUrl);
+        }
       }
       showFeedback(
         'info',
         env === 'homologation'
           ? 'Ambiente alterado para HOMOLOGAÇÃO / TESTES (oauth.hm.bb.com.br / api.hm.bb.com.br, certificado e-CNPJ A1 ignorado).'
-          : 'Ambiente alterado para PRODUÇÃO ATIVA (oauth.bb.com.br / api.bb.com.br, com mTLS e-CNPJ A1).'
+          : 'Ambiente alterado para PRODUÇÃO ATIVA (oauth.bb.com.br / api-pix.bb.com.br, com mTLS e-CNPJ A1).'
       );
     } catch (e: any) {
       showFeedback('error', 'Falha ao sincronizar ambiente no servidor: ' + (e?.message || 'Erro de conexão'));
@@ -344,6 +355,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       const effectiveApiUrl = bbEnvironment === 'homologation' ? 'https://api.hm.bb.com.br' : bbApiUrl.trim();
       const effectiveIpUrl = bbEnvironment === 'homologation' ? 'https://api.hm.bb.com.br' : bbIpUrl.trim();
+      const effectivePixBaseUrl =
+        bbEnvironment === 'homologation'
+          ? 'https://api.hm.bb.com.br/pix/v2'
+          : (bbPixBaseUrl.trim() || 'https://api-pix.bb.com.br/pix/v2');
       const effectiveOauthUrl =
         bbEnvironment === 'homologation' ? 'https://oauth.hm.bb.com.br/oauth/token' : 'https://oauth.bb.com.br/oauth/token';
 
@@ -353,10 +368,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         ipUrl: effectiveIpUrl,
         oauthUrl: effectiveOauthUrl,
         webhooksUrl: bbEnvironment === 'homologation'
-          ? 'https://api.hm.bb.com.br/pix/v2/webhook'
-          : (bbWebhooksUrl.trim() || `${effectiveApiUrl.replace(/\/+$/, '')}/pix/v2/webhook`),
+          ? 'https://api.hm.bb.com.br/pix/v2/webhook/05368602000110'
+          : (bbWebhooksUrl.trim() || `${effectivePixBaseUrl.replace(/\/+$/, '')}/webhook/05368602000110`),
         webhookCallbackUrl: cleanWebhookCallback,
-        pagamentosApiUrl: `${effectiveApiUrl.replace(/\/+$/, '')}/pix/v2`,
+        pixBaseUrl: effectivePixBaseUrl,
+        pagamentosApiUrl: effectivePixBaseUrl,
         numeroContrato: cleanContract,
         contrato: cleanContract,
         bbContractId: cleanContract,
@@ -378,6 +394,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setBbScope(res.scope || cleanScope);
       if (res.environment === 'homologation' || res.environment === 'production') {
         setBbEnvironment(res.environment);
+      }
+      if (res.endpoints?.pixBaseUrl || res.endpoints?.pixApiUrl || res.endpoints?.pagamentosApiUrl) {
+        setBbPixBaseUrl(res.endpoints.pixBaseUrl || res.endpoints.pixApiUrl || res.endpoints.pagamentosApiUrl || effectivePixBaseUrl);
+      }
+      if (res.endpoints?.webhooksUrl && !res.endpoints.webhooksUrl.includes('global-exchange-zecy.onrender.com')) {
+        setBbWebhooksUrl(res.endpoints.webhooksUrl);
       }
       if (res.webhookCallbackUrl) setWebhookUrlInput(res.webhookCallbackUrl);
       if (bbMtlsCert.trim() || bbMtlsKey.trim()) {
@@ -471,6 +493,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         }
         if (diag.endpoints?.apiUrl) setBbApiUrl(diag.endpoints.apiUrl);
         if (diag.endpoints?.ipUrl) setBbIpUrl(diag.endpoints.ipUrl);
+        if (diag.endpoints?.pixBaseUrl || diag.endpoints?.bbPixBaseUrl || diag.endpoints?.pixApiUrl) {
+          setBbPixBaseUrl(diag.endpoints.pixBaseUrl || diag.endpoints.bbPixBaseUrl || diag.endpoints.pixApiUrl || 'https://api-pix.bb.com.br/pix/v2');
+        }
         if (diag.endpoints?.webhooksUrl && !diag.endpoints.webhooksUrl.includes('global-exchange-zecy.onrender.com')) {
           setBbWebhooksUrl(diag.endpoints.webhooksUrl);
         }
@@ -517,6 +542,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         }
         if (diag.endpoints?.apiUrl) setBbApiUrl(diag.endpoints.apiUrl);
         if (diag.endpoints?.ipUrl) setBbIpUrl(diag.endpoints.ipUrl);
+        if (diag.endpoints?.pixBaseUrl || diag.endpoints?.bbPixBaseUrl || diag.endpoints?.pixApiUrl) {
+          setBbPixBaseUrl(diag.endpoints.pixBaseUrl || diag.endpoints.bbPixBaseUrl || diag.endpoints.pixApiUrl || 'https://api-pix.bb.com.br/pix/v2');
+        }
         if (diag.endpoints?.webhooksUrl && !diag.endpoints.webhooksUrl.includes('global-exchange-zecy.onrender.com')) {
           setBbWebhooksUrl(diag.endpoints.webhooksUrl);
         }
@@ -1162,7 +1190,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return;
     }
     setIsRegisteringWebhook(true);
-    setTestBbResult(null);
+    setWebhookRegisterResult(null);
     try {
       const cleanContract = normalizeBBContractNumber(bbContractNumber || '99069');
       const cleanAppId = bbApplicationId.trim() || '306878';
@@ -1172,14 +1200,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         cleanAppId,
         bbEnvironment
       );
-      setTestBbResult({
+      setWebhookRegisterResult({
         success: res.success,
+        actionType: 'webhook',
         httpStatus: res.httpStatus ?? res.statusCode,
         statusCode: res.statusCode ?? res.httpStatus,
         environment: res.environment || bbEnvironment,
         mtlsUsed: res.mtlsUsed !== undefined ? res.mtlsUsed : bbEnvironment !== 'homologation',
         oauthUrl: res.oauthUrl,
         pixApiUrl: res.pixApiUrl,
+        pixBaseUrl: res.pixBaseUrl || res.pixApiUrl,
+        endpoint: res.endpoint,
         message: res.message || `Webhook registrado no Banco do Brasil (Contrato ${cleanContract} · Aplicação ${cleanAppId})!`,
         bbResponse: res.bbResponse ?? res,
         applicationId: cleanAppId,
@@ -1197,9 +1228,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setWebhookEvents(evs);
     } catch (e: any) {
       const msg = 'Erro ao registrar webhook: ' + (e?.message || 'Erro de conexão');
-      setTestBbResult({
+      setWebhookRegisterResult({
         success: false,
+        actionType: 'webhook',
         httpStatus: 500,
+        statusCode: 500,
         environment: bbEnvironment,
         mtlsUsed: bbEnvironment !== 'homologation',
         message: msg,
@@ -2266,7 +2299,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 const activePixUrl =
                   activeEnv === 'homologation'
                     ? 'https://api.hm.bb.com.br/pix/v2'
-                    : (pixDiag?.endpoints?.pixApiUrl || 'https://api.bb.com.br/pix/v2');
+                    : (pixDiag?.endpoints?.pixBaseUrl ||
+                        pixDiag?.endpoints?.bbPixBaseUrl ||
+                        pixDiag?.endpoints?.pixApiUrl ||
+                        bbPixBaseUrl ||
+                        'https://api-pix.bb.com.br/pix/v2');
 
                 return (
                   <div className="p-3.5 bg-[#0b0e11] border border-[#2f343b] rounded-lg space-y-2.5 text-xs">
@@ -2291,7 +2328,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         <span className="text-[#38bdf8]">{activeOauthUrl}</span>
                       </div>
                       <div className="truncate" title={activePixUrl}>
-                        <span className="text-[#848e9c]">Pix V2: </span>
+                        <span className="text-[#848e9c]">Pix V2 (BB_PIX_BASE_URL): </span>
                         <span className="text-[#38bdf8]">{activePixUrl}</span>
                       </div>
                     </div>
@@ -3027,6 +3064,93 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <p className="text-[10px] text-[#848e9c] leading-tight">
                 Esta URL de retorno (Callback · BB_WEBHOOK_CALLBACK_URL) recebe notificações do Banco do Brasil sob o Contrato ENGECEMA {normalizeBBContractNumber(bbContractNumber)} (Aplicação {bbApplicationId || '306878'}).
               </p>
+
+              {webhookRegisterResult && (
+                <div
+                  className={`mt-2 p-3 rounded-lg border text-xs space-y-2 transition-all animate-fadeIn ${
+                    webhookRegisterResult.success
+                      ? 'bg-[#02c076]/10 border-[#02c076]/40 text-[#eaecef]'
+                      : 'bg-[#1e2329] border-[#cf304a]/40 text-[#eaecef]'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
+                    <div className="flex items-center gap-2">
+                      {webhookRegisterResult.success ? (
+                        <CheckCircle2 className="w-4 h-4 text-[#02c076] flex-shrink-0" />
+                      ) : (
+                        <AlertCircle className="w-4 h-4 text-[#cf304a] flex-shrink-0" />
+                      )}
+                      <span className={webhookRegisterResult.success ? 'text-[#02c076]' : 'text-[#cf304a]'}>
+                        {webhookRegisterResult.success
+                          ? 'Webhook Pix V2 Registrado no Banco do Brasil!'
+                          : 'Retorno do Registro de Webhook Pix V2 (BB)'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {(webhookRegisterResult.httpStatus || webhookRegisterResult.statusCode) && (
+                        <span
+                          className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold border ${
+                            webhookRegisterResult.success
+                              ? 'bg-[#02c076]/20 text-[#02c076] border-[#02c076]/40'
+                              : 'bg-[#cf304a]/20 text-[#cf304a] border-[#cf304a]/40'
+                          }`}
+                        >
+                          HTTP {webhookRegisterResult.httpStatus || webhookRegisterResult.statusCode}
+                        </span>
+                      )}
+                      <span
+                        className={`px-2 py-0.5 rounded font-mono text-[10px] font-bold border ${
+                          webhookRegisterResult.environment === 'homologation'
+                            ? 'bg-[#38bdf8]/15 text-[#38bdf8] border-[#38bdf8]/30'
+                            : 'bg-[#f0b90b]/15 text-[#f0b90b] border-[#f0b90b]/30'
+                        }`}
+                      >
+                        {webhookRegisterResult.environment === 'homologation' ? 'HOMOLOGAÇÃO' : 'PRODUÇÃO (mTLS)'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setWebhookRegisterResult(null)}
+                        className="text-[#848e9c] hover:text-[#eaecef] p-1 rounded hover:bg-[#2b3139] cursor-pointer transition"
+                        title="Fechar resultado"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <p className={`text-[11px] leading-relaxed ${webhookRegisterResult.success ? 'text-[#02c076]' : 'text-[#eaecef]'}`}>
+                    {webhookRegisterResult.message}
+                  </p>
+
+                  {(webhookRegisterResult.endpoint || webhookRegisterResult.pixBaseUrl || webhookRegisterResult.pixApiUrl) && (
+                    <div className="p-2 bg-[#0b0e11] border border-[#2f343b] rounded text-[10px] font-mono text-[#848e9c] space-y-0.5">
+                      {webhookRegisterResult.endpoint && (
+                        <div className="break-all">
+                          PUT Endpoint (BB_WEBHOOKS_URL): <span className="text-[#38bdf8]">{webhookRegisterResult.endpoint}</span>
+                        </div>
+                      )}
+                      {(webhookRegisterResult.pixBaseUrl || webhookRegisterResult.pixApiUrl) && (
+                        <div className="break-all">
+                          Pix V2 Base (BB_PIX_BASE_URL): <span className="text-[#38bdf8]">{webhookRegisterResult.pixBaseUrl || webhookRegisterResult.pixApiUrl}</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {webhookRegisterResult.bbResponse !== undefined && (
+                    <div className="space-y-1">
+                      <span className="text-[10px] font-semibold text-[#848e9c] uppercase tracking-wider block">
+                        Resposta Exata do Banco do Brasil (HTTP {webhookRegisterResult.httpStatus || webhookRegisterResult.statusCode || '—'} · JSON):
+                      </span>
+                      <pre className="p-2.5 bg-[#0b0e11] border border-[#2f343b] rounded-lg text-[10px] font-mono text-[#eaecef] overflow-x-auto max-h-48 overflow-y-auto whitespace-pre-wrap break-all">
+                        {typeof webhookRegisterResult.bbResponse === 'string'
+                          ? webhookRegisterResult.bbResponse
+                          : JSON.stringify(webhookRegisterResult.bbResponse, null, 2)}
+                      </pre>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 

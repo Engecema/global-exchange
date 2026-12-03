@@ -8,7 +8,7 @@
  *   - Subtítulo / Descrição: APP PIX 28 intent 99069
  *   - Gateway BB: https://api.bb.com.br
  *   - OAuth 2.0: https://oauth.bb.com.br/oauth/token
- *   - Pix (V2): https://api.bb.com.br/pix/v2
+ *   - Pix (V2): https://api-pix.bb.com.br/pix/v2
  *   - Webhook Pix (V2): https://global-exchange-zecy.onrender.com/api/webhook/pix (Evento: PIX)
  */
 
@@ -61,8 +61,8 @@ export const PIX_BB_CONFIG: PixBBConfig = {
   mtlsCertName: "Certificado mTLS X.509 (BB_MTLS_CERT / BB_MTLS_KEY)",
   oauthEndpoint: "https://oauth.bb.com.br/oauth/token",
   apiEndpoint: "https://api.bb.com.br",
-  pagamentosEndpoint: "https://api.bb.com.br/pix/v2",
-  webhooksEndpoint: "https://api.bb.com.br/pix/v2/webhook",
+  pagamentosEndpoint: "https://api-pix.bb.com.br/pix/v2",
+  webhooksEndpoint: "https://api-pix.bb.com.br/pix/v2/webhook/05368602000110",
   webhookCallbackUrl: "https://global-exchange-zecy.onrender.com/api/webhook/pix",
   scope: "cob.write cob.read pix.write pix.read",
   applicationId: "306878",
@@ -135,6 +135,8 @@ export interface PixDiagnostics {
   endpoints?: {
     apiUrl?: string;
     ipUrl?: string;
+    pixBaseUrl?: string;
+    bbPixBaseUrl?: string;
     pixApiUrl?: string;
     pagamentosApiUrl?: string;
     oauthUrl?: string;
@@ -494,6 +496,7 @@ export async function fetchPixDiagnosticsAPI(): Promise<PixDiagnostics> {
 
 export interface BBTestConnectionResult {
   success: boolean;
+  actionType?: 'oauth' | 'webhook';
   message: string;
   httpStatus?: number;
   statusCode?: number;
@@ -512,6 +515,8 @@ export interface BBTestConnectionResult {
   oauthUrl?: string;
   apiUrl?: string;
   pixApiUrl?: string;
+  pixBaseUrl?: string;
+  endpoint?: string;
   mtlsUsed?: boolean;
 }
 
@@ -832,6 +837,8 @@ export async function registerBBWebhookAPI(
   mtlsUsed?: boolean;
   oauthUrl?: string;
   pixApiUrl?: string;
+  pixBaseUrl?: string;
+  endpoint?: string;
   numeroContrato?: string;
   webhookIdentificador?: string;
   applicationId?: string;
@@ -1255,6 +1262,7 @@ export async function updateBBCredentialsAPI(params: {
   oauthUrl?: string;
   webhooksUrl?: string;
   webhookCallbackUrl?: string;
+  pixBaseUrl?: string;
   pagamentosApiUrl?: string;
   scope?: string;
   mtlsCert?: string;
@@ -1286,6 +1294,9 @@ export async function updateBBCredentialsAPI(params: {
   endpoints?: {
     apiUrl?: string;
     ipUrl?: string;
+    pixBaseUrl?: string;
+    bbPixBaseUrl?: string;
+    pixApiUrl?: string;
     pagamentosApiUrl?: string;
     oauthUrl?: string;
     webhooksUrl?: string;
@@ -1332,8 +1343,11 @@ export async function setBBEnvironmentAPI(environment: 'production' | 'homologat
     oauthUrl: isHomolog ? 'https://oauth.hm.bb.com.br/oauth/token' : 'https://oauth.bb.com.br/oauth/token',
     apiUrl: isHomolog ? 'https://api.hm.bb.com.br' : 'https://api.bb.com.br',
     ipUrl: isHomolog ? 'https://api.hm.bb.com.br' : 'https://api.bb.com.br',
-    pagamentosApiUrl: isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api.bb.com.br/pix/v2',
-    webhooksUrl: isHomolog ? 'https://api.hm.bb.com.br/pix/v2/webhook' : 'https://api.bb.com.br/pix/v2/webhook',
+    pixBaseUrl: isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2',
+    pagamentosApiUrl: isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2',
+    webhooksUrl: isHomolog
+      ? 'https://api.hm.bb.com.br/pix/v2/webhook/05368602000110'
+      : 'https://api-pix.bb.com.br/pix/v2/webhook/05368602000110',
   });
 }
 

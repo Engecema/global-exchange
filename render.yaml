@@ -54,12 +54,14 @@ services:
         value: "PIX"
       - key: BB_WEBHOOK_IDENTIFICADOR
         value: "99069"
+      - key: BB_PIX_BASE_URL
+        value: "https://api-pix.bb.com.br/pix/v2"
       - key: BB_PIX_API_URL
-        value: "https://api.bb.com.br/pix/v2"
+        value: "https://api-pix.bb.com.br/pix/v2"
       - key: BB_PAGAMENTOS_API_URL
-        value: "https://api.bb.com.br/pix/v2"
+        value: "https://api-pix.bb.com.br/pix/v2"
       - key: BB_WEBHOOKS_URL
-        value: "https://api.bb.com.br/pix/v2/webhook"
+        value: "https://api-pix.bb.com.br/pix/v2/webhook/05368602000110"
       - key: BB_WEBHOOK_CALLBACK_URL
         value: "https://global-exchange-zecy.onrender.com/api/webhook/pix"
       - key: BB_WEBHOOK_SECRET

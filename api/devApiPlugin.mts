@@ -2742,7 +2742,15 @@ export function pixApiDevPlugin(): Plugin {
             eCnpjA1Status: mtlsDiag?.eCnpjA1Status || (isHomolog ? 'IGNORED_IN_HOMOLOGATION' : 'MISSING'),
             endpoints: {
               apiUrl: config?.apiUrl || (isHomolog ? 'https://api.hm.bb.com.br' : 'https://api.bb.com.br'),
-              pixApiUrl: config?.pagamentosApiUrl || (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api.bb.com.br/pix/v2'),
+              pixBaseUrl: pixService?.resolvePixBaseUrl
+                ? pixService.resolvePixBaseUrl(isHomolog, config?.pixBaseUrl || config?.pagamentosApiUrl)
+                : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : (process.env.BB_PIX_BASE_URL || config?.pixBaseUrl || config?.pagamentosApiUrl || 'https://api-pix.bb.com.br/pix/v2')),
+              bbPixBaseUrl: pixService?.resolvePixBaseUrl
+                ? pixService.resolvePixBaseUrl(isHomolog, config?.pixBaseUrl || config?.pagamentosApiUrl)
+                : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : (process.env.BB_PIX_BASE_URL || config?.pixBaseUrl || config?.pagamentosApiUrl || 'https://api-pix.bb.com.br/pix/v2')),
+              pixApiUrl: pixService?.resolvePixBaseUrl
+                ? pixService.resolvePixBaseUrl(isHomolog, config?.pixBaseUrl || config?.pagamentosApiUrl)
+                : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : (process.env.BB_PIX_BASE_URL || config?.pixBaseUrl || config?.pagamentosApiUrl || 'https://api-pix.bb.com.br/pix/v2')),
               oauthUrl: config?.oauthUrl || (isHomolog ? 'https://oauth.hm.bb.com.br/oauth/token' : 'https://oauth.bb.com.br/oauth/token'),
             },
             credentials: {
@@ -2796,8 +2804,12 @@ export function pixApiDevPlugin(): Plugin {
           const rawIdent = String(config?.webhookIdentificador || contractStr || '99069').trim();
           const webhookIdentificador = !rawIdent || rawIdent === '306878' ? contractStr : rawIdent;
           const webhookCallbackUrl = config?.webhookCallbackUrl || process.env.BB_WEBHOOK_CALLBACK_URL || 'https://global-exchange-zecy.onrender.com/api/webhook/pix';
-          const defaultPixBase = isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api.bb.com.br/pix/v2';
-          const bankWebhooksUrl = config?.webhooksUrl || process.env.BB_WEBHOOKS_URL || `${config?.pagamentosApiUrl || defaultPixBase}/webhook`;
+          const resolvedPixBase = pixService?.resolvePixBaseUrl
+            ? pixService.resolvePixBaseUrl(isHomolog, config?.pixBaseUrl || config?.pagamentosApiUrl)
+            : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : (process.env.BB_PIX_BASE_URL || 'https://api-pix.bb.com.br/pix/v2'));
+          const bankWebhooksUrl = pixService?.resolveBBWebhooksEndpoint
+            ? pixService.resolveBBWebhooksEndpoint(isHomolog, process.env.BB_WEBHOOKS_URL || config?.webhooksUrl, resolvedPixBase, config?.pixKey)
+            : (process.env.BB_WEBHOOKS_URL || config?.webhooksUrl || `${resolvedPixBase}/webhook/${String(config?.pixKey || '05368602000110').replace(/\D/g, '') || '05368602000110'}`);
           const webhookSecretConfigured = Boolean(
             (process.env.BB_WEBHOOK_SECRET && process.env.BB_WEBHOOK_SECRET.trim()) ||
             (process.env['BB-WEBHOOK-SECRET'] && process.env['BB-WEBHOOK-SECRET'].trim()) ||
@@ -2845,8 +2857,10 @@ export function pixApiDevPlugin(): Plugin {
             endpoints: {
               apiUrl: config?.apiUrl || (isHomolog ? 'https://api.hm.bb.com.br' : 'https://api.bb.com.br'),
               ipUrl: config?.ipUrl || (isHomolog ? 'https://api.hm.bb.com.br' : 'https://api.bb.com.br'),
-              pixApiUrl: config?.pagamentosApiUrl || defaultPixBase,
-              pagamentosApiUrl: config?.pagamentosApiUrl || defaultPixBase,
+              pixBaseUrl: resolvedPixBase,
+              bbPixBaseUrl: resolvedPixBase,
+              pixApiUrl: resolvedPixBase,
+              pagamentosApiUrl: resolvedPixBase,
               oauthUrl: config?.oauthUrl || (isHomolog ? 'https://oauth.hm.bb.com.br/oauth/token' : 'https://oauth.bb.com.br/oauth/token'),
               webhooksUrl: bankWebhooksUrl,
               webhookCallbackUrl,
@@ -2945,9 +2959,11 @@ export function pixApiDevPlugin(): Plugin {
             const expectedOauthUrl = isHomolog
               ? (pixService?.BB_HM_OAUTH_URL || 'https://oauth.hm.bb.com.br/oauth/token')
               : (config?.oauthUrl || 'https://oauth.bb.com.br/oauth/token');
-            const expectedPixUrl = isHomolog
-              ? (pixService?.BB_HM_PIX_API_URL || 'https://api.hm.bb.com.br/pix/v2')
-              : (config?.pagamentosApiUrl || 'https://api.bb.com.br/pix/v2');
+            const expectedPixUrl = pixService?.resolvePixBaseUrl
+              ? pixService.resolvePixBaseUrl(isHomolog, config?.pixBaseUrl || config?.pagamentosApiUrl)
+              : (isHomolog
+                  ? (pixService?.BB_HM_PIX_API_URL || 'https://api.hm.bb.com.br/pix/v2')
+                  : (process.env.BB_PIX_BASE_URL || config?.pixBaseUrl || config?.pagamentosApiUrl || 'https://api-pix.bb.com.br/pix/v2'));
 
             if (targetClientId.includes('@')) {
               const errMsg = `O Client ID fornecido ('${targetClientId}') é um endereço de e-mail inserido pelo preenchimento automático do navegador! O Client ID do Banco do Brasil deve ser a credencial gerada no Portal Developers do BB.`;
@@ -3276,7 +3292,9 @@ export function pixApiDevPlugin(): Plugin {
             const postData = JSON.stringify(payload);
             const subPath = pathname.endsWith('/cob') ? '/cob' : pathname.endsWith('/webhook') ? '/webhook' : '/pix';
             const hmPixBase = pixService?.BB_HM_PIX_API_URL || 'https://api.hm.bb.com.br/pix/v2';
-            const rawPagBase = isHomolog ? hmPixBase : (config.pagamentosApiUrl || 'https://api.bb.com.br/pix/v2');
+            const rawPagBase = pixService?.resolvePixBaseUrl
+              ? pixService.resolvePixBaseUrl(isHomolog, config?.pixBaseUrl || config?.pagamentosApiUrl)
+              : (isHomolog ? hmPixBase : (process.env.BB_PIX_BASE_URL || config?.pagamentosApiUrl || 'https://api-pix.bb.com.br/pix/v2'));
             const pagamentosBaseUrl = pixService?.normalizeUrl ? pixService.normalizeUrl(rawPagBase) : rawPagBase;
             const parsedUrl = new URL(`${pagamentosBaseUrl}${subPath}`);
             const requestPath = `${parsedUrl.pathname}?gw-dev-app-key=${encodeURIComponent(gwAppKey)}&numeroContratoPagamento=${contrato}&numeroContrato=${contrato}`;
@@ -3506,7 +3524,8 @@ export function pixApiDevPlugin(): Plugin {
                 ? pixService.maskWebhookSecretInUrl(resBB?.callbackUrl || webhookUrl)
                 : maskedWebhookUrl;
               const httpStatus = Number(resBB?.httpStatus || resBB?.statusCode) || 200;
-              return sendJson(httpStatus, {
+              const outerStatus = httpStatus === 204 ? 200 : httpStatus;
+              return sendJson(outerStatus, {
                 success: true,
                 httpStatus,
                 statusCode: httpStatus,
@@ -3514,7 +3533,9 @@ export function pixApiDevPlugin(): Plugin {
                 mtlsUsed: !isHomolog,
                 oauthUrl: resBB?.oauthUrl,
                 pixApiUrl: resBB?.pixApiUrl,
-                message: `Webhook registrado com sucesso no Banco do Brasil (Contrato ENGECEMA ${cleanContract} / Aplicação ${appId}) com URL ${effectiveMaskedUrl}!`,
+                pixBaseUrl: resBB?.pixBaseUrl || resBB?.pixApiUrl,
+                endpoint: resBB?.endpoint,
+                message: `Webhook registrado com sucesso no Banco do Brasil (HTTP ${httpStatus} · Contrato ENGECEMA ${cleanContract} / Aplicação ${appId}) com URL ${effectiveMaskedUrl}!`,
                 numeroContrato: cleanContract,
                 numeroContratoPagamento: parseInt(cleanContract, 10),
                 contrato: cleanContract,
@@ -3526,7 +3547,7 @@ export function pixApiDevPlugin(): Plugin {
                 webhookEvento: config?.webhookEvento || 'PIX',
                 webhookCallbackUrl: effectiveMaskedUrl,
                 tokenAttached: Boolean(resBB?.tokenAttached || pixService?.getBBWebhookSecret?.()),
-                bbResponse: resBB?.bbResponse || resBB,
+                bbResponse: resBB?.bbResponse ?? resBB,
                 details: resBB,
               });
             }
@@ -3541,7 +3562,7 @@ export function pixApiDevPlugin(): Plugin {
                 'Para registrar a URL no Banco do Brasil, configure BB_CLIENT_ID, BB_CLIENT_SECRET e BB_GW_APP_KEY.',
             });
           } catch (err: any) {
-            const errStatus = Number(err?.statusCode) || 502;
+            const errStatus = Number(err?.httpStatus || err?.statusCode) || 502;
             const errMsg = err?.message || 'Credenciais ausentes ou erro de comunicação';
             return sendJson(errStatus, {
               success: false,
@@ -3551,8 +3572,10 @@ export function pixApiDevPlugin(): Plugin {
               mtlsUsed: err?.mtlsUsed !== undefined ? err.mtlsUsed : true,
               oauthUrl: err?.oauthUrl,
               pixApiUrl: err?.pixApiUrl,
-              message: 'Erro ao registrar webhook no BB: ' + errMsg,
-              bbResponse: err?.bbResponse || { httpStatus: errStatus, error: errMsg },
+              pixBaseUrl: err?.pixBaseUrl || err?.pixApiUrl,
+              endpoint: err?.endpoint,
+              message: `Erro ao registrar webhook no BB (HTTP ${errStatus}): ${errMsg}`,
+              bbResponse: err?.bbResponse ?? { httpStatus: errStatus, error: errMsg },
             });
           }
         }
@@ -3755,6 +3778,9 @@ export function pixApiDevPlugin(): Plugin {
                 endpoints: {
                   apiUrl: updated.apiUrl,
                   ipUrl: updated.ipUrl,
+                  pixBaseUrl: updated.pixBaseUrl || updated.pagamentosApiUrl,
+                  bbPixBaseUrl: updated.pixBaseUrl || updated.pagamentosApiUrl,
+                  pixApiUrl: updated.pixBaseUrl || updated.pagamentosApiUrl,
                   pagamentosApiUrl: updated.pagamentosApiUrl,
                   oauthUrl: updated.oauthUrl,
                   webhooksUrl: updated.webhooksUrl,
