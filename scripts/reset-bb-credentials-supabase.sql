@@ -98,10 +98,15 @@ CREATE TABLE IF NOT EXISTS public.configuracoes_api (
     pix_key TEXT DEFAULT '05368602000110',
     scope TEXT DEFAULT 'cob.write cob.read pix.write pix.read',
     api_url TEXT DEFAULT 'https://api.bb.com.br',
+    pix_base_url TEXT DEFAULT 'https://api-pix.bb.com.br/pix/v2',
+    webhooks_url TEXT DEFAULT 'https://api-pix.bb.com.br/pix/v2/webhook/05368602000110',
     oauth_url TEXT DEFAULT 'https://oauth.bb.com.br/oauth/token',
     webhook_url TEXT DEFAULT 'https://global-exchange-zecy.onrender.com/api/webhook/pix',
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.configuracoes_api ADD COLUMN IF NOT EXISTS pix_base_url TEXT DEFAULT 'https://api-pix.bb.com.br/pix/v2';
+ALTER TABLE public.configuracoes_api ADD COLUMN IF NOT EXISTS webhooks_url TEXT DEFAULT 'https://api-pix.bb.com.br/pix/v2/webhook/05368602000110';
 
 -- Habilita RLS e permite acesso à tabela de credenciais somente ao backend privilegiado
 ALTER TABLE public.configuracoes_api ENABLE ROW LEVEL SECURITY;
@@ -128,7 +133,7 @@ CREATE POLICY "service_role_full_configuracoes_api"
     USING (true)
     WITH CHECK (true);
 
--- 3. Força o Reset Absoluto (valores vazios/NULL) para a aplicação 306878 (Contrato 99069)
+-- 3. Força o Reset Absoluto (valores vazios/NULL) e restaura URLs oficiais Pix V2 para a aplicação 306878 (Contrato 99069)
 INSERT INTO public.configuracoes_api (
     id,
     contrato,
@@ -141,6 +146,8 @@ INSERT INTO public.configuracoes_api (
     bb_gw_app_key,
     pix_key,
     scope,
+    pix_base_url,
+    webhooks_url,
     updated_at
 ) VALUES (
     'config_bb_engecema',
@@ -154,6 +161,8 @@ INSERT INTO public.configuracoes_api (
     NULL,
     '05368602000110',
     'cob.write cob.read pix.write pix.read',
+    'https://api-pix.bb.com.br/pix/v2',
+    'https://api-pix.bb.com.br/pix/v2/webhook/05368602000110',
     NOW()
 )
 ON CONFLICT (id) DO UPDATE SET
@@ -165,6 +174,8 @@ ON CONFLICT (id) DO UPDATE SET
     id_aplicacao = '306878',
     application_id = '306878',
     application_name = 'GX PIX28 I99069',
+    pix_base_url = 'https://api-pix.bb.com.br/pix/v2',
+    webhooks_url = 'https://api-pix.bb.com.br/pix/v2/webhook/05368602000110',
     updated_at = NOW();
 
 -- 4. Notifica o PostgREST para recarregar o schema cache imediatamente

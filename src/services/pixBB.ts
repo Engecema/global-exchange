@@ -50,6 +50,20 @@ export function sanitizeBBGwAppKey(rawKey?: string | null): string {
   return clean.toLowerCase();
 }
 
+export function resolveOfficialPixBaseUrl(environment: 'production' | 'homologation' = 'production'): string {
+  return environment === 'homologation'
+    ? 'https://api.hm.bb.com.br/pix/v2'
+    : 'https://api-pix.bb.com.br/pix/v2';
+}
+
+export function resolveOfficialBBWebhooksUrl(
+  environment: 'production' | 'homologation' = 'production',
+  pixKey = '05368602000110'
+): string {
+  const cleanKey = String(pixKey || '05368602000110').replace(/\D/g, '') || '05368602000110';
+  return `${resolveOfficialPixBaseUrl(environment)}/webhook/${cleanKey}`;
+}
+
 export const PIX_BB_CONFIG: PixBBConfig = {
   corporateName: "ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA",
   companyCnpj: "05368602000110",
@@ -1312,8 +1326,15 @@ export async function updateBBCredentialsAPI(params: {
       ensureAdminSessionToken().catch(() => undefined),
       new Promise<void>((resolve) => setTimeout(resolve, 3000)),
     ]);
+    const targetEnv: 'production' | 'homologation' = params.environment === 'homologation' ? 'homologation' : 'production';
+    const officialPixBase = resolveOfficialPixBaseUrl(targetEnv);
+    const officialWebhooks = resolveOfficialBBWebhooksUrl(targetEnv);
     const sanitizedParams = {
       ...params,
+      environment: targetEnv,
+      pixBaseUrl: officialPixBase,
+      pagamentosApiUrl: officialPixBase,
+      webhooksUrl: officialWebhooks,
       gwAppKey: params.gwAppKey !== undefined ? sanitizeBBGwAppKey(params.gwAppKey) : undefined,
     };
     const res = await fetch('/api/pix/update-credentials', {
@@ -1338,16 +1359,16 @@ export async function updateBBCredentialsAPI(params: {
  */
 export async function setBBEnvironmentAPI(environment: 'production' | 'homologation') {
   const isHomolog = environment === 'homologation';
+  const officialPixBase = resolveOfficialPixBaseUrl(environment);
+  const officialWebhooks = resolveOfficialBBWebhooksUrl(environment);
   return updateBBCredentialsAPI({
     environment,
     oauthUrl: isHomolog ? 'https://oauth.hm.bb.com.br/oauth/token' : 'https://oauth.bb.com.br/oauth/token',
     apiUrl: isHomolog ? 'https://api.hm.bb.com.br' : 'https://api.bb.com.br',
     ipUrl: isHomolog ? 'https://api.hm.bb.com.br' : 'https://api.bb.com.br',
-    pixBaseUrl: isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2',
-    pagamentosApiUrl: isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2',
-    webhooksUrl: isHomolog
-      ? 'https://api.hm.bb.com.br/pix/v2/webhook/05368602000110'
-      : 'https://api-pix.bb.com.br/pix/v2/webhook/05368602000110',
+    pixBaseUrl: officialPixBase,
+    pagamentosApiUrl: officialPixBase,
+    webhooksUrl: officialWebhooks,
   });
 }
 

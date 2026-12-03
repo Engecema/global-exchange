@@ -3203,12 +3203,14 @@ app.post('/api/pix/update-credentials', (req, res) => {
       endpoints: {
         apiUrl: updated.apiUrl,
         ipUrl: updated.ipUrl,
-        pixBaseUrl: updated.pixBaseUrl || updated.pagamentosApiUrl,
-        bbPixBaseUrl: updated.pixBaseUrl || updated.pagamentosApiUrl,
-        pixApiUrl: updated.pixBaseUrl || updated.pagamentosApiUrl,
-        pagamentosApiUrl: updated.pagamentosApiUrl,
+        pixBaseUrl: pixService.resolvePixBaseUrl ? pixService.resolvePixBaseUrl(isHomolog) : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2'),
+        bbPixBaseUrl: pixService.resolvePixBaseUrl ? pixService.resolvePixBaseUrl(isHomolog) : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2'),
+        pixApiUrl: pixService.resolvePixBaseUrl ? pixService.resolvePixBaseUrl(isHomolog) : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2'),
+        pagamentosApiUrl: pixService.resolvePixBaseUrl ? pixService.resolvePixBaseUrl(isHomolog) : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2'),
         oauthUrl: updated.oauthUrl,
-        webhooksUrl: updated.webhooksUrl,
+        webhooksUrl: pixService.resolveBBWebhooksEndpoint
+          ? pixService.resolveBBWebhooksEndpoint(isHomolog, process.env.BB_WEBHOOKS_URL, undefined, updated.pixKey)
+          : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2/webhook/05368602000110' : 'https://api-pix.bb.com.br/pix/v2/webhook/05368602000110'),
         webhookCallbackUrl: updated.webhookCallbackUrl || 'https://global-exchange-zecy.onrender.com/api/webhook/pix',
       },
     });
@@ -3383,14 +3385,14 @@ app.get('/api/pix/status', (_req, res) => {
     endpoints: {
       apiUrl: config.apiUrl || (isHomolog ? 'https://api.hm.bb.com.br' : 'https://api.bb.com.br'),
       pixBaseUrl: pixService.resolvePixBaseUrl
-        ? pixService.resolvePixBaseUrl(isHomolog, config.pixBaseUrl || config.pagamentosApiUrl)
-        : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : (process.env.BB_PIX_BASE_URL || config.pixBaseUrl || config.pagamentosApiUrl || 'https://api-pix.bb.com.br/pix/v2')),
+        ? pixService.resolvePixBaseUrl(isHomolog)
+        : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2'),
       bbPixBaseUrl: pixService.resolvePixBaseUrl
-        ? pixService.resolvePixBaseUrl(isHomolog, config.pixBaseUrl || config.pagamentosApiUrl)
-        : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : (process.env.BB_PIX_BASE_URL || config.pixBaseUrl || config.pagamentosApiUrl || 'https://api-pix.bb.com.br/pix/v2')),
+        ? pixService.resolvePixBaseUrl(isHomolog)
+        : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2'),
       pixApiUrl: pixService.resolvePixBaseUrl
-        ? pixService.resolvePixBaseUrl(isHomolog, config.pixBaseUrl || config.pagamentosApiUrl)
-        : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : (process.env.BB_PIX_BASE_URL || config.pixBaseUrl || config.pagamentosApiUrl || 'https://api-pix.bb.com.br/pix/v2')),
+        ? pixService.resolvePixBaseUrl(isHomolog)
+        : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2'),
       oauthUrl: config.oauthUrl || (isHomolog ? 'https://oauth.hm.bb.com.br/oauth/token' : 'https://oauth.bb.com.br/oauth/token'),
     },
     credentials: {
@@ -3434,11 +3436,12 @@ app.get('/api/pix/diagnostics', async (_req, res) => {
   const webhookIdentificador = !rawIdent || rawIdent === '306878' ? contractStr : rawIdent;
   const webhookCallbackUrl = config.webhookCallbackUrl || process.env.BB_WEBHOOK_CALLBACK_URL || 'https://global-exchange-zecy.onrender.com/api/webhook/pix';
   const resolvedPixBase = pixService.resolvePixBaseUrl
-    ? pixService.resolvePixBaseUrl(isHomolog, config.pixBaseUrl || config.pagamentosApiUrl)
-    : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : (process.env.BB_PIX_BASE_URL || 'https://api-pix.bb.com.br/pix/v2'));
+    ? pixService.resolvePixBaseUrl(isHomolog)
+    : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2');
+  const cleanPixKey = String(config.pixKey || '05368602000110').replace(/\D/g, '') || '05368602000110';
   const bankWebhooksUrl = pixService.resolveBBWebhooksEndpoint
-    ? pixService.resolveBBWebhooksEndpoint(isHomolog, process.env.BB_WEBHOOKS_URL || config.webhooksUrl, resolvedPixBase, config.pixKey)
-    : (process.env.BB_WEBHOOKS_URL || config.webhooksUrl || `${resolvedPixBase}/webhook/${String(config.pixKey || '05368602000110').replace(/\D/g, '') || '05368602000110'}`);
+    ? pixService.resolveBBWebhooksEndpoint(isHomolog, process.env.BB_WEBHOOKS_URL, resolvedPixBase, cleanPixKey)
+    : `${resolvedPixBase}/webhook/${cleanPixKey}`;
   const webhookSecretConfigured = Boolean(
     (process.env.BB_WEBHOOK_SECRET && process.env.BB_WEBHOOK_SECRET.trim()) ||
     (process.env['BB-WEBHOOK-SECRET'] && process.env['BB-WEBHOOK-SECRET'].trim()) ||
@@ -3578,10 +3581,10 @@ app.post(['/api/pix/test-connection', '/api/pix/test-homologation', '/api/bb/tes
       ? (pixSvc.BB_HM_OAUTH_URL || 'https://oauth.hm.bb.com.br/oauth/token')
       : (config?.oauthUrl || 'https://oauth.bb.com.br/oauth/token');
     const expectedPixUrl = pixSvc.resolvePixBaseUrl
-      ? pixSvc.resolvePixBaseUrl(isHomolog, config?.pixBaseUrl || config?.pagamentosApiUrl)
+      ? pixSvc.resolvePixBaseUrl(isHomolog)
       : (isHomolog
           ? (pixSvc.BB_HM_PIX_API_URL || 'https://api.hm.bb.com.br/pix/v2')
-          : (process.env.BB_PIX_BASE_URL || config?.pixBaseUrl || config?.pagamentosApiUrl || 'https://api-pix.bb.com.br/pix/v2'));
+          : 'https://api-pix.bb.com.br/pix/v2');
 
     if (targetClientId.includes('@')) {
       const errMsg = `O Client ID fornecido ('${targetClientId}') é um endereço de e-mail inserido pelo preenchimento automático do navegador! O Client ID do Banco do Brasil deve ser a credencial gerada no Portal Developers do BB.`;
@@ -3907,11 +3910,9 @@ app.post(
       const postData = JSON.stringify(payload);
       const subPath = req.path.endsWith('/cob') ? '/cob' : req.path.endsWith('/webhook') ? '/webhook' : '/pix';
       const hmPixBase = pixService.BB_HM_PIX_API_URL || 'https://api.hm.bb.com.br/pix/v2';
-      const pagamentosBaseUrl = normalizeUrl(
-        pixService.resolvePixBaseUrl
-          ? pixService.resolvePixBaseUrl(isHomolog, config.pixBaseUrl || config.pagamentosApiUrl)
-          : (isHomolog ? hmPixBase : (process.env.BB_PIX_BASE_URL || config.pagamentosApiUrl || 'https://api-pix.bb.com.br/pix/v2'))
-      );
+      const pagamentosBaseUrl = pixService.resolvePixBaseUrl
+        ? pixService.resolvePixBaseUrl(isHomolog)
+        : (isHomolog ? hmPixBase : 'https://api-pix.bb.com.br/pix/v2');
       const parsedUrl = new URL(`${pagamentosBaseUrl}${subPath}`);
       const requestPath = `${parsedUrl.pathname}?gw-dev-app-key=${encodeURIComponent(gwAppKey)}&numeroContratoPagamento=${contrato}&numeroContrato=${contrato}`;
 
@@ -4030,6 +4031,13 @@ app.post('/api/pix/register-webhook', async (req, res) => {
     const cleanContract = !rawContract || rawContract === '306878' ? '99069' : rawContract;
     const appId = String(req.body?.applicationId || config.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '306878').trim() || '306878';
 
+    const forcedPixBaseUrl = pixService.resolvePixBaseUrl
+      ? pixService.resolvePixBaseUrl(isHomolog)
+      : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2');
+    const forcedWebhookEndpoint = pixService.resolveBBWebhooksEndpoint
+      ? pixService.resolveBBWebhooksEndpoint(isHomolog, process.env.BB_WEBHOOKS_URL, forcedPixBaseUrl, config.pixKey)
+      : `${forcedPixBaseUrl}/webhook/${String(config.pixKey || '05368602000110').replace(/\D/g, '') || '05368602000110'}`;
+
     const result = await Promise.race([
       registerBBWebhookUrl(webhookUrl, cleanContract, { environment }),
       new Promise((_, reject) =>
@@ -4050,9 +4058,9 @@ app.post('/api/pix/register-webhook', async (req, res) => {
       environment,
       mtlsUsed: !isHomolog,
       oauthUrl: result?.oauthUrl,
-      pixApiUrl: result?.pixApiUrl,
-      pixBaseUrl: result?.pixBaseUrl || result?.pixApiUrl,
-      endpoint: result?.endpoint,
+      pixApiUrl: forcedPixBaseUrl,
+      pixBaseUrl: forcedPixBaseUrl,
+      endpoint: result?.endpoint || forcedWebhookEndpoint,
       message: `Webhook registrado com sucesso no Banco do Brasil (HTTP ${httpStatus} · Contrato ENGECEMA ${cleanContract} / Aplicação ${appId}) com URL ${effectiveMaskedUrl} para a chave ${config.pixKey}`,
       numeroContrato: cleanContract,
       numeroContratoPagamento: parseInt(cleanContract, 10),
@@ -4070,6 +4078,10 @@ app.post('/api/pix/register-webhook', async (req, res) => {
     });
   } catch (err) {
     const errStatus = Number(err?.httpStatus || err?.statusCode) || 502;
+    const errIsHomolog = err?.environment === 'homologation';
+    const fallbackPixBase = pixService.resolvePixBaseUrl
+      ? pixService.resolvePixBaseUrl(errIsHomolog)
+      : (errIsHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2');
     return res.status(errStatus).json({
       success: false,
       httpStatus: errStatus,
@@ -4077,9 +4089,9 @@ app.post('/api/pix/register-webhook', async (req, res) => {
       environment: err?.environment || 'production',
       mtlsUsed: err?.mtlsUsed !== undefined ? err.mtlsUsed : true,
       oauthUrl: err?.oauthUrl,
-      pixApiUrl: err?.pixApiUrl,
-      pixBaseUrl: err?.pixBaseUrl || err?.pixApiUrl,
-      endpoint: err?.endpoint,
+      pixApiUrl: err?.pixApiUrl || fallbackPixBase,
+      pixBaseUrl: err?.pixBaseUrl || err?.pixApiUrl || fallbackPixBase,
+      endpoint: err?.endpoint || `${fallbackPixBase}/webhook/05368602000110`,
       message: `Erro ao registrar webhook no Banco do Brasil (HTTP ${errStatus}): ${err.message}`,
       bbResponse: err?.bbResponse ?? { httpStatus: errStatus, error: err.message },
     });

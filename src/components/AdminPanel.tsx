@@ -33,6 +33,8 @@ import {
   updateBBCredentialsAPI,
   clearBBCredentialsAPI,
   setBBEnvironmentAPI,
+  resolveOfficialPixBaseUrl,
+  resolveOfficialBBWebhooksUrl,
   normalizeBBContractNumber,
   normalizeBBApplicationName,
   BBTestConnectionResult,
@@ -303,12 +305,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const diag = await fetchPixDiagnosticsAPI().catch(() => null);
       if (diag) {
         setPixDiag(diag);
-        if (diag.endpoints?.pixBaseUrl || diag.endpoints?.bbPixBaseUrl || diag.endpoints?.pixApiUrl) {
-          setBbPixBaseUrl(diag.endpoints.pixBaseUrl || diag.endpoints.bbPixBaseUrl || diag.endpoints.pixApiUrl || 'https://api-pix.bb.com.br/pix/v2');
-        }
-        if (diag.endpoints?.webhooksUrl && !diag.endpoints.webhooksUrl.includes('global-exchange-zecy.onrender.com')) {
-          setBbWebhooksUrl(diag.endpoints.webhooksUrl);
-        }
+        const effEnv: 'production' | 'homologation' = diag.environment === 'homologation' ? 'homologation' : env;
+        setBbPixBaseUrl(resolveOfficialPixBaseUrl(effEnv));
+        setBbWebhooksUrl(resolveOfficialBBWebhooksUrl(effEnv));
       }
       showFeedback(
         'info',
@@ -355,10 +354,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
       const effectiveApiUrl = bbEnvironment === 'homologation' ? 'https://api.hm.bb.com.br' : bbApiUrl.trim();
       const effectiveIpUrl = bbEnvironment === 'homologation' ? 'https://api.hm.bb.com.br' : bbIpUrl.trim();
-      const effectivePixBaseUrl =
-        bbEnvironment === 'homologation'
-          ? 'https://api.hm.bb.com.br/pix/v2'
-          : (bbPixBaseUrl.trim() || 'https://api-pix.bb.com.br/pix/v2');
+      const effectivePixBaseUrl = resolveOfficialPixBaseUrl(bbEnvironment);
+      const effectiveWebhooksUrl = resolveOfficialBBWebhooksUrl(bbEnvironment);
       const effectiveOauthUrl =
         bbEnvironment === 'homologation' ? 'https://oauth.hm.bb.com.br/oauth/token' : 'https://oauth.bb.com.br/oauth/token';
 
@@ -367,9 +364,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         apiUrl: effectiveApiUrl,
         ipUrl: effectiveIpUrl,
         oauthUrl: effectiveOauthUrl,
-        webhooksUrl: bbEnvironment === 'homologation'
-          ? 'https://api.hm.bb.com.br/pix/v2/webhook/05368602000110'
-          : (bbWebhooksUrl.trim() || `${effectivePixBaseUrl.replace(/\/+$/, '')}/webhook/05368602000110`),
+        webhooksUrl: effectiveWebhooksUrl,
         webhookCallbackUrl: cleanWebhookCallback,
         pixBaseUrl: effectivePixBaseUrl,
         pagamentosApiUrl: effectivePixBaseUrl,
@@ -392,15 +387,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setBbApplicationId(res.applicationId || cleanAppId);
       setBbApplicationName(res.applicationName || cleanAppName);
       setBbScope(res.scope || cleanScope);
+      const resolvedResEnv: 'production' | 'homologation' =
+        res.environment === 'homologation' ? 'homologation' : 'production';
       if (res.environment === 'homologation' || res.environment === 'production') {
-        setBbEnvironment(res.environment);
+        setBbEnvironment(resolvedResEnv);
       }
-      if (res.endpoints?.pixBaseUrl || res.endpoints?.pixApiUrl || res.endpoints?.pagamentosApiUrl) {
-        setBbPixBaseUrl(res.endpoints.pixBaseUrl || res.endpoints.pixApiUrl || res.endpoints.pagamentosApiUrl || effectivePixBaseUrl);
-      }
-      if (res.endpoints?.webhooksUrl && !res.endpoints.webhooksUrl.includes('global-exchange-zecy.onrender.com')) {
-        setBbWebhooksUrl(res.endpoints.webhooksUrl);
-      }
+      setBbPixBaseUrl(resolveOfficialPixBaseUrl(resolvedResEnv));
+      setBbWebhooksUrl(resolveOfficialBBWebhooksUrl(resolvedResEnv));
       if (res.webhookCallbackUrl) setWebhookUrlInput(res.webhookCallbackUrl);
       if (bbMtlsCert.trim() || bbMtlsKey.trim()) {
         setBbMtlsCert('');
@@ -488,17 +481,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           setBbApplicationName(normalizeBBApplicationName(diag.applicationName));
         }
         if (diag.scope) setBbScope(diag.scope);
-        if (diag.environment === 'homologation' || diag.environment === 'production') {
-          setBbEnvironment(diag.environment);
-        }
+        const diagEnv: 'production' | 'homologation' = diag.environment === 'homologation' ? 'homologation' : 'production';
+        setBbEnvironment(diagEnv);
         if (diag.endpoints?.apiUrl) setBbApiUrl(diag.endpoints.apiUrl);
         if (diag.endpoints?.ipUrl) setBbIpUrl(diag.endpoints.ipUrl);
-        if (diag.endpoints?.pixBaseUrl || diag.endpoints?.bbPixBaseUrl || diag.endpoints?.pixApiUrl) {
-          setBbPixBaseUrl(diag.endpoints.pixBaseUrl || diag.endpoints.bbPixBaseUrl || diag.endpoints.pixApiUrl || 'https://api-pix.bb.com.br/pix/v2');
-        }
-        if (diag.endpoints?.webhooksUrl && !diag.endpoints.webhooksUrl.includes('global-exchange-zecy.onrender.com')) {
-          setBbWebhooksUrl(diag.endpoints.webhooksUrl);
-        }
+        setBbPixBaseUrl(resolveOfficialPixBaseUrl(diagEnv));
+        setBbWebhooksUrl(resolveOfficialBBWebhooksUrl(diagEnv));
       }
       if (events) setWebhookEvents(events.slice(0, 10));
       loadData();
@@ -537,17 +525,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         if (diag.scope) {
           setBbScope(diag.scope);
         }
-        if (diag.environment === 'homologation') {
-          setBbEnvironment('homologation');
-        }
+        const diagEnv: 'production' | 'homologation' = diag.environment === 'homologation' ? 'homologation' : 'production';
+        setBbEnvironment(diagEnv);
         if (diag.endpoints?.apiUrl) setBbApiUrl(diag.endpoints.apiUrl);
         if (diag.endpoints?.ipUrl) setBbIpUrl(diag.endpoints.ipUrl);
-        if (diag.endpoints?.pixBaseUrl || diag.endpoints?.bbPixBaseUrl || diag.endpoints?.pixApiUrl) {
-          setBbPixBaseUrl(diag.endpoints.pixBaseUrl || diag.endpoints.bbPixBaseUrl || diag.endpoints.pixApiUrl || 'https://api-pix.bb.com.br/pix/v2');
-        }
-        if (diag.endpoints?.webhooksUrl && !diag.endpoints.webhooksUrl.includes('global-exchange-zecy.onrender.com')) {
-          setBbWebhooksUrl(diag.endpoints.webhooksUrl);
-        }
+        setBbPixBaseUrl(resolveOfficialPixBaseUrl(diagEnv));
+        setBbWebhooksUrl(resolveOfficialBBWebhooksUrl(diagEnv));
         if (diag.webhookCallbackUrl || diag.endpoints?.webhookCallbackUrl || diag.webhook?.webhookCallbackUrl) {
           setWebhookUrlInput(
             diag.webhookCallbackUrl ||
@@ -2296,14 +2279,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   activeEnv === 'homologation'
                     ? 'https://oauth.hm.bb.com.br/oauth/token'
                     : (pixDiag?.endpoints?.oauthUrl || 'https://oauth.bb.com.br/oauth/token');
-                const activePixUrl =
-                  activeEnv === 'homologation'
-                    ? 'https://api.hm.bb.com.br/pix/v2'
-                    : (pixDiag?.endpoints?.pixBaseUrl ||
-                        pixDiag?.endpoints?.bbPixBaseUrl ||
-                        pixDiag?.endpoints?.pixApiUrl ||
-                        bbPixBaseUrl ||
-                        'https://api-pix.bb.com.br/pix/v2');
+                const activePixUrl = resolveOfficialPixBaseUrl(activeEnv === 'homologation' ? 'homologation' : 'production');
 
                 return (
                   <div className="p-3.5 bg-[#0b0e11] border border-[#2f343b] rounded-lg space-y-2.5 text-xs">
@@ -2553,8 +2529,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     Copiar
                   </button>
                 </div>
-                <p className="text-[10px] text-[#848e9c] font-mono">
-                  Endpoint de consumo na API do Banco (BB_WEBHOOKS_URL): <span className="text-[#eaecef]">{bbWebhooksUrl}</span>
+                <p className="text-[10px] text-[#848e9c] font-mono break-all">
+                  Base Pix V2 (BB_PIX_BASE_URL): <span className="text-[#38bdf8]">{resolveOfficialPixBaseUrl(bbEnvironment)}</span>
+                </p>
+                <p className="text-[10px] text-[#848e9c] font-mono break-all">
+                  Endpoint PUT Webhook (BB_WEBHOOKS_URL): <span className="text-[#eaecef]">{resolveOfficialBBWebhooksUrl(bbEnvironment)}</span>
                 </p>
               </div>
 

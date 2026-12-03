@@ -22,7 +22,8 @@ const BB_CERT_PATH = path.join(BB_SANATIZED_CERTS_DIR, 'bb.com.br.pem');
 // Endpoints oficiais Banco do Brasil (Produção vs Homologação / Ambiente de Testes)
 const BB_PROD_OAUTH_URL = 'https://oauth.bb.com.br/oauth/token';
 const BB_PROD_API_URL = 'https://api.bb.com.br';
-const BB_PROD_PIX_API_URL = 'https://api-pix.bb.com.br/pix/v2';
+const BB_PROD_PIX_BASE_URL = 'https://api-pix.bb.com.br/pix/v2';
+const BB_PROD_PIX_API_URL = BB_PROD_PIX_BASE_URL;
 const BB_HM_OAUTH_URL = 'https://oauth.hm.bb.com.br/oauth/token';
 const BB_HM_API_URL = 'https://api.hm.bb.com.br';
 const BB_HM_PIX_API_URL = 'https://api.hm.bb.com.br/pix/v2';
@@ -131,66 +132,49 @@ function normalizeUrl(url, defaultPrefix = 'https://') {
   return `https://${parsed.host}${cleanPath}${parsed.search}`.replace(/\/+$/, '');
 }
 
-function resolvePixBaseUrl(isHomolog, candidate) {
+function resolvePixBaseUrl(isHomolog) {
+  // Em Homologação retorna o endpoint de testes; em Produção força SEMPRE a URL oficial da API Pix V2,
+  // ignorando qualquer URL antiga (api.bb.com.br ou bb.com.br) vinda de banco de dados, runtime ou .env legado.
   if (isHomolog) return BB_HM_PIX_API_URL;
-  const envBase = (process.env.BB_PIX_BASE_URL || '').trim();
-  if (envBase) {
-    return normalizeUrl(envBase);
-  }
-  const raw = String(
-    candidate ||
-    process.env.BB_PIX_API_URL ||
-    process.env.BB_PAGAMENTOS_API_URL ||
-    ''
-  ).trim();
-  if (!raw || /^https?:\/\/(www\.)?(api\.)?bb\.com\.br(\/pix\/v2)?\/?$/i.test(raw)) {
-    return BB_PROD_PIX_API_URL;
-  }
-  return normalizeUrl(raw);
+  return BB_PROD_PIX_BASE_URL;
 }
 
-function resolveBBWebhooksEndpoint(isHomolog, candidate, pixBaseUrl, pixKey) {
+function resolveBBWebhooksEndpoint(isHomolog, candidate, _pixBaseUrl, pixKey) {
   const cleanKey = String(pixKey || '05368602000110').replace(/\D/g, '') || '05368602000110';
-  const effectivePixBase = isHomolog ? BB_HM_PIX_API_URL : (pixBaseUrl || BB_PROD_PIX_API_URL);
-  const fallbackEndpoint = `${effectivePixBase.replace(/\/+$/, '')}/webhook/${cleanKey}`;
   if (isHomolog) {
-    return fallbackEndpoint;
+    return `${BB_HM_PIX_API_URL}/webhook/${cleanKey}`;
   }
-  const raw = String(candidate || process.env.BB_WEBHOOKS_URL || '').trim();
-  if (
-    !raw ||
-    raw.includes('webhooks.com.br') ||
-    raw.includes('global-exchange-zecy.onrender.com') ||
-    raw.includes('.hm.bb.com.br')
-  ) {
-    return fallbackEndpoint;
+
+  const officialEndpoint = `${BB_PROD_PIX_BASE_URL}/webhook/${cleanKey}`;
+
+  // Em Produção, ignora qualquer configuração antiga de banco de dados/runtime que aponte para api.bb.com.br, bb.com.br, etc.
+  // Aceita apenas um candidate/env explícito cujo host já seja exatamente api-pix.bb.com.br sob /pix/v2/webhook.
+  const raw = String(candidate || '').trim();
+  if (!raw) {
+    return officialEndpoint;
   }
-  let normalized = normalizeUrl(raw);
+
   try {
-    const parsed = new URL(normalized);
+    const cleanedRaw = raw
+      .replace(/^(https?:\/\/)+/i, 'https://')
+      .replace(/^:?\/\/+/i, 'https://');
+    const parsed = new URL(/^https?:\/\//i.test(cleanedRaw) ? cleanedRaw : `https://${cleanedRaw}`);
+    const host = parsed.hostname.toLowerCase();
     const cleanPath = parsed.pathname.replace(/\/+$/, '');
-    // Evita enviar para raiz (https://api.bb.com.br / https://bb.com.br) ou legado api.bb.com.br/pix/v2/webhook que geram HTTP 404
-    if (!cleanPath || cleanPath === '/') {
-      return fallbackEndpoint;
-    }
-    if (parsed.hostname.toLowerCase() === 'api.bb.com.br' && /^\/pix\/v2(\/webhook)?$/i.test(cleanPath)) {
-      return fallbackEndpoint;
+
+    if (host !== 'api-pix.bb.com.br') {
+      return officialEndpoint;
     }
     if (/\/webhook\/(\{chave\}|%7Bchave%7D|:chave)$/i.test(cleanPath)) {
       parsed.pathname = cleanPath.replace(/\/(\{chave\}|%7Bchave%7D|:chave)$/i, `/${cleanKey}`);
-      return parsed.toString().replace(/\/+$/, '');
+      return `https://api-pix.bb.com.br${parsed.pathname}`.replace(/\/+$/, '');
     }
-    if (/\/pix\/v2$/i.test(cleanPath)) {
-      parsed.pathname = `${cleanPath}/webhook/${cleanKey}`;
-      return parsed.toString().replace(/\/+$/, '');
+    if (/^\/pix\/v2\/webhook\/[a-z0-9._-]+$/i.test(cleanPath)) {
+      return `https://api-pix.bb.com.br${cleanPath}`;
     }
-    if (/\/webhook$/i.test(cleanPath)) {
-      parsed.pathname = `${cleanPath}/${cleanKey}`;
-      return parsed.toString().replace(/\/+$/, '');
-    }
-    return parsed.toString().replace(/\/+$/, '');
+    return officialEndpoint;
   } catch {
-    return fallbackEndpoint;
+    return officialEndpoint;
   }
 }
 
@@ -469,7 +453,7 @@ function getBBConfig() {
 
   const webhookCallbackUrl = sanitizeWebhookCallbackUrl(rawCallbackCandidate);
 
-  // BB_WEBHOOKS_URL mantida estritamente como endpoint de consumo oficial Pix V2 do Banco do Brasil
+  // BB_WEBHOOKS_URL mantida estritamente como endpoint PUT oficial Pix V2 do Banco do Brasil (nunca sobrescrito por api.bb.com.br ou bb.com.br)
   let webhooksUrl = resolveBBWebhooksEndpoint(isHomolog, process.env.BB_WEBHOOKS_URL, pagamentosApiUrl, pixKey);
 
   const baseConfig = {
@@ -510,9 +494,17 @@ function getBBConfig() {
   };
 
   if (runtimeConfig && !runtimeConfig.__cleared) {
+    const effEnv = normalizeBBEnvironment(runtimeConfig.env || targetEnv);
+    const effHomolog = effEnv === 'homologation';
+    const effPixKey = runtimeConfig.pixKey || baseConfig.pixKey;
+    const forcedPixBase = resolvePixBaseUrl(effHomolog);
+    const forcedWebhooks = resolveBBWebhooksEndpoint(effHomolog, process.env.BB_WEBHOOKS_URL, forcedPixBase, effPixKey);
     return {
       ...baseConfig,
       ...runtimeConfig,
+      pixBaseUrl: forcedPixBase,
+      pagamentosApiUrl: forcedPixBase,
+      webhooksUrl: forcedWebhooks,
       clientId: runtimeConfig.clientId || baseConfig.clientId,
       clientSecret: runtimeConfig.clientSecret || baseConfig.clientSecret,
       gwAppKey: runtimeConfig.gwAppKey || baseConfig.gwAppKey,
@@ -521,7 +513,17 @@ function getBBConfig() {
     };
   }
   if (runtimeConfig && runtimeConfig.__cleared) {
-    return runtimeConfig;
+    const effEnv = normalizeBBEnvironment(runtimeConfig.env || targetEnv);
+    const effHomolog = effEnv === 'homologation';
+    const effPixKey = runtimeConfig.pixKey || baseConfig.pixKey;
+    const forcedPixBase = resolvePixBaseUrl(effHomolog);
+    const forcedWebhooks = resolveBBWebhooksEndpoint(effHomolog, process.env.BB_WEBHOOKS_URL, forcedPixBase, effPixKey);
+    return {
+      ...runtimeConfig,
+      pixBaseUrl: forcedPixBase,
+      pagamentosApiUrl: forcedPixBase,
+      webhooksUrl: forcedWebhooks,
+    };
   }
   return baseConfig;
 }
@@ -653,13 +655,7 @@ function updateRuntimeBBConfig(newCfg = {}) {
           ? newCfg.ipUrl
           : (current.ipUrl && !String(current.ipUrl).includes('.hm.bb.com.br') ? current.ipUrl : BB_PROD_API_URL))
   );
-  const rawPixBaseCandidate =
-    newCfg.pixBaseUrl !== undefined
-      ? newCfg.pixBaseUrl
-      : (newCfg.pagamentosApiUrl !== undefined && !String(newCfg.pagamentosApiUrl).includes('.hm.bb.com.br')
-          ? newCfg.pagamentosApiUrl
-          : (current.pixBaseUrl || current.pagamentosApiUrl));
-  let pagamentosApiUrl = resolvePixBaseUrl(isHomolog, rawPixBaseCandidate);
+  let pagamentosApiUrl = resolvePixBaseUrl(isHomolog);
   let oauthUrl = normalizeUrl(
     isHomolog
       ? BB_HM_OAUTH_URL
@@ -671,8 +667,7 @@ function updateRuntimeBBConfig(newCfg = {}) {
   const rawCallbackCandidate = String(newCfg.webhookCallbackUrl !== undefined ? newCfg.webhookCallbackUrl : (process.env.BB_WEBHOOK_CALLBACK_URL || current.webhookCallbackUrl || getCanonicalWebhookCallbackUrl())).trim();
   const webhookCallbackUrl = sanitizeWebhookCallbackUrl(rawCallbackCandidate);
 
-  const rawBankWebhooks = newCfg.webhooksUrl !== undefined ? newCfg.webhooksUrl : (process.env.BB_WEBHOOKS_URL || current.webhooksUrl);
-  let webhooksUrl = resolveBBWebhooksEndpoint(isHomolog, rawBankWebhooks, pagamentosApiUrl, pixKey);
+  let webhooksUrl = resolveBBWebhooksEndpoint(isHomolog, process.env.BB_WEBHOOKS_URL, pagamentosApiUrl, pixKey);
 
   let targetScope = newCfg.scope !== undefined
     ? String(newCfg.scope).trim()
@@ -1438,7 +1433,7 @@ async function requestBBOAuthTokenDetailed(customScope, customCredentials = {}) 
   const isHomolog = environment === 'homologation';
   const oauthEndpoint = isHomolog ? BB_HM_OAUTH_URL : normalizeUrl(config.oauthUrl || BB_PROD_OAUTH_URL);
   const apiEndpoint = isHomolog ? BB_HM_API_URL : normalizeUrl(config.apiUrl || BB_PROD_API_URL);
-  const pixApiEndpoint = isHomolog ? BB_HM_PIX_API_URL : normalizeUrl(config.pagamentosApiUrl || BB_PROD_PIX_API_URL);
+  const pixApiEndpoint = resolvePixBaseUrl(isHomolog);
 
   let clientId = String(customCredentials.clientId !== undefined ? customCredentials.clientId : (config.clientId || process.env.BB_CLIENT_ID || ''))
     .trim()
@@ -1831,7 +1826,7 @@ async function diagnoseBBOAuthScopes(customCredentials = {}) {
     successfulToken,
     environment,
     oauthUrl: isHomolog ? BB_HM_OAUTH_URL : normalizeUrl(config.oauthUrl || BB_PROD_OAUTH_URL),
-    pixApiUrl: isHomolog ? BB_HM_PIX_API_URL : normalizeUrl(config.pagamentosApiUrl || BB_PROD_PIX_API_URL),
+    pixApiUrl: resolvePixBaseUrl(isHomolog),
     mtlsUsed: !isHomolog,
     mtls: getMtlsDiagnostics(),
   };
@@ -1857,7 +1852,7 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
   const environment = normalizeBBEnvironment(options?.environment || options?.env || config.env || 'production');
   const isHomolog = environment === 'homologation';
   const oauthEndpoint = isHomolog ? BB_HM_OAUTH_URL : normalizeUrl(config.oauthUrl || BB_PROD_OAUTH_URL);
-  const pixApiEndpoint = resolvePixBaseUrl(isHomolog, config.pixBaseUrl || config.pagamentosApiUrl);
+  const pixApiEndpoint = resolvePixBaseUrl(isHomolog);
   const gwAppKey = sanitizeGwAppKey(process.env.BB_GW_APP_KEY || config.gwAppKey, true);
 
   const tokenResult = await requestBBOAuthTokenDetailed(undefined, { environment });
@@ -1904,10 +1899,10 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
   };
   const postData = JSON.stringify(payload);
 
-  // Endpoint oficial Pix V2 de consumo da API do Banco do Brasil (BB_WEBHOOKS_URL com fallback oficial api-pix.bb.com.br/pix/v2/webhook/{chave})
+  // Endpoint oficial Pix V2 de consumo da API do Banco do Brasil (ignora qualquer URL legada api.bb.com.br ou bb.com.br salva em banco/runtime)
   const bankWebhookEndpoint = resolveBBWebhooksEndpoint(
     isHomolog,
-    process.env.BB_WEBHOOKS_URL || config.webhooksUrl,
+    process.env.BB_WEBHOOKS_URL,
     pixApiEndpoint,
     config.pixKey
   );
@@ -2345,7 +2340,7 @@ async function executeBBPixTransfer({
   // Se credenciais do Banco do Brasil estiverem configuradas, executa no barramento Pix do BB (Produção com mTLS ou Homologação sem mTLS)
   const environment = normalizeBBEnvironment(config.env || 'production');
   const isHomolog = environment === 'homologation';
-  const activePixBase = isHomolog ? BB_HM_PIX_API_URL : normalizeUrl(config.pagamentosApiUrl || BB_PROD_PIX_API_URL);
+  const activePixBase = resolvePixBaseUrl(isHomolog);
 
   if (config.clientId && config.clientSecret && config.gwAppKey) {
     try {
@@ -2697,6 +2692,7 @@ module.exports = {
   BB_CERT_PATH,
   BB_PROD_OAUTH_URL,
   BB_PROD_API_URL,
+  BB_PROD_PIX_BASE_URL,
   BB_PROD_PIX_API_URL,
   BB_HM_OAUTH_URL,
   BB_HM_API_URL,
