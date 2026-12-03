@@ -1424,7 +1424,9 @@ export interface PagamentosStatusResult {
   applicationName: string;
   apiName: string;
   scope: string;
-  convenio: string;
+  contrato: string;
+  numeroContratoPagamento?: number;
+  companyCnpj: string;
   oauthUrl: string;
   transferEndpoint: string;
   tipoPagamento: number;
@@ -1452,7 +1454,9 @@ export interface PagamentosTransferResult {
   stage?: string;
   applicationId?: string;
   applicationName?: string;
-  convenio?: string;
+  contrato?: string;
+  numeroContratoPagamento?: number;
+  companyCnpj?: string;
   oauthUrl?: string;
   endpoint?: string;
   scope?: string;
@@ -1462,6 +1466,7 @@ export interface PagamentosTransferResult {
     formattedAgency?: string;
     account: string;
     accountDigit?: string;
+    cnpj?: string;
   };
   requestPayload?: any;
   txid?: string;
@@ -1506,6 +1511,8 @@ export async function testPagamentosOAuthAPI(): Promise<PagamentosTransferResult
       statusCode: httpStatus,
       applicationId: data?.applicationId || '300132',
       applicationName: data?.applicationName || 'GX PAGAMENTOS',
+      contrato: data?.contrato || '29076',
+      companyCnpj: data?.companyCnpj || '05368602000110',
       oauthUrl: data?.oauthUrl,
       scope: data?.scope || 'pagamentos-lote.requisicao',
       hasAccessToken: Boolean(data?.hasAccessToken),
@@ -1547,16 +1554,20 @@ export async function executePagamentosPixTransferAPI(params: {
     const exactBbResponse = data?.bbResponse !== undefined ? data.bbResponse : (data || { httpStatus });
     const ok = Boolean(res.ok && data?.success);
 
+    const rawContratoResp = String(data?.contrato || '').replace(/\D/g, '');
+    const resolvedContrato = rawContratoResp && !/^3906\d{3}$/.test(rawContratoResp) ? rawContratoResp : '29076';
+    const resolvedCnpj = String(data?.companyCnpj || data?.debitAccount?.cnpj || '05368602000110');
+
     if (ok && params.txid) {
       StorageService.confirmWithdrawalSettlement({
         txid: params.txid,
         officialEndToEndId: data?.endToEndId || undefined,
         bbPagamentosHttpStatus: httpStatus,
         bbPagamentosResponse: exactBbResponse,
-        bbPagamentosConvenio: data?.convenio || '3906685',
+        bbPagamentosContrato: resolvedContrato,
         bbPagamentosProtocol: data?.protocolo || undefined,
         operatorEmail: params.operatorEmail,
-        notes: `Liquidado via GX PAGAMENTOS (App 300132 · Convênio ${data?.convenio || '3906685'} · Req ${data?.protocolo || '—'} · HTTP ${httpStatus})`,
+        notes: `Liquidado via GX PAGAMENTOS (App 300132 · Contrato ${resolvedContrato} · CNPJ ${resolvedCnpj} · Req ${data?.protocolo || '—'} · HTTP ${httpStatus})`,
       });
     }
 
@@ -1567,7 +1578,9 @@ export async function executePagamentosPixTransferAPI(params: {
       stage: data?.stage,
       applicationId: data?.applicationId || '300132',
       applicationName: data?.applicationName || 'GX PAGAMENTOS',
-      convenio: data?.convenio || '3906685',
+      contrato: resolvedContrato,
+      numeroContratoPagamento: data?.numeroContratoPagamento || Number(resolvedContrato) || 29076,
+      companyCnpj: resolvedCnpj,
       oauthUrl: data?.oauthUrl,
       endpoint: data?.endpoint,
       debitAccount: data?.debitAccount,

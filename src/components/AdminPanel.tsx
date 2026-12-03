@@ -876,12 +876,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setSecurityDialog({
       type: 'confirm_withdrawal',
       title: 'Aprovar e Liquidar Saque via BB (Pagamentos em Lote V1)',
-      description: `Envia POST oficial para a API Pagamentos em Lote V1 (GX PAGAMENTOS · App 300132 · Convênio ${pagamentosStatus?.convenio || '3906685'} · Conta Debitada Ag 1640-3 / CC 92599) no valor de R$ ${m.value.toFixed(2)} para ${m.clientName}.`,
+      description: `Envia POST oficial para a API Pagamentos em Lote V1 (GX PAGAMENTOS · App 300132 · Contrato ${pagamentosStatus?.contrato || '29076'} · CNPJ ${pagamentosStatus?.companyCnpj || '05368602000110'} · Conta Debitada Ag 1640-3 / CC 92599) no valor de R$ ${m.value.toFixed(2)} para ${m.clientName}.`,
       targetMovement: m,
       inputValue1: m.pixKey || '',
       inputLabel1: 'Chave Pix do Favorecido (CPF, CNPJ, E-mail, Telefone ou EVP):',
       inputValue2: pagamentosStatus?.debitAccount?.accountDigit || '',
-      inputLabel2: 'Dígito Verificador da Conta Debitada (opcional, se exigido pelo convênio):',
+      inputLabel2: 'Dígito Verificador da Conta Debitada (opcional, se exigido pelo contrato):',
       confirmText: 'Enviar Transferência BB (Lote V1)',
       confirmVariant: 'primary',
     });
@@ -2079,7 +2079,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="font-bold text-[#eaecef] flex items-center gap-2">
                 <Building2 className="w-4 h-4 text-[#f0b90b]" />
-                <span>GX PAGAMENTOS · App {pagamentosStatus?.applicationId || '300132'} · Convênio {pagamentosStatus?.convenio || '3906685'}</span>
+                <span>GX PAGAMENTOS · App {pagamentosStatus?.applicationId || '300132'} · Contrato {pagamentosStatus?.contrato || '29076'}</span>
               </div>
               <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
                 <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasClientId ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
@@ -2099,7 +2099,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] font-mono text-[#848e9c]">
               <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
-                <span className="block text-[10px] text-[#848e9c]">Conta Debitada Engecema:</span>
+                <span className="block text-[10px] text-[#848e9c]">
+                  Engecema CNPJ {pagamentosStatus?.companyCnpj || pagamentosStatus?.debitAccount?.cnpj || '05368602000110'} · Contrato {pagamentosStatus?.contrato || '29076'}:
+                </span>
                 <strong className="text-[#eaecef]">
                   Ag {pagamentosStatus?.debitAccount?.formattedAgency || '1640-3'} · Conta {pagamentosStatus?.debitAccount?.formattedAccount || '92599'}
                 </strong>
@@ -2154,10 +2156,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
               <div className="text-[11px] text-[#eaecef]">{pagamentosResult.message}</div>
 
-              {(pagamentosResult.endpoint || pagamentosResult.protocolo) && (
+              {(pagamentosResult.endpoint || pagamentosResult.protocolo || pagamentosResult.contrato) && (
                 <div className="flex flex-wrap gap-3 text-[11px] font-mono text-[#848e9c]">
                   {pagamentosResult.endpoint && <span>Endpoint: <strong className="text-[#eaecef]">{pagamentosResult.endpoint}</strong></span>}
-                  {pagamentosResult.convenio && <span>Convênio: <strong className="text-[#f0b90b]">{pagamentosResult.convenio}</strong></span>}
+                  {pagamentosResult.contrato && <span>Contrato: <strong className="text-[#f0b90b]">{pagamentosResult.contrato}</strong></span>}
+                  {pagamentosResult.companyCnpj && <span>CNPJ Engecema: <strong className="text-[#eaecef]">{pagamentosResult.companyCnpj}</strong></span>}
                   {pagamentosResult.protocolo && <span>Protocolo/Req: <strong className="text-[#02c076]">{pagamentosResult.protocolo}</strong></span>}
                 </div>
               )}

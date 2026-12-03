@@ -4004,12 +4004,15 @@ export function pixApiDevPlugin(): Plugin {
             const safeBody = pagamentosService.sanitizeOAuthResponseForClient
               ? pagamentosService.sanitizeOAuthResponseForClient(oauthRes.bbResponse)
               : oauthRes.bbResponse;
+            const pagCfg = pagamentosService.getPagamentosConfig ? pagamentosService.getPagamentosConfig() : null;
             return sendJson(oauthRes.httpStatus || (oauthRes.success ? 200 : 400), {
               success: Boolean(oauthRes.success),
               httpStatus: oauthRes.httpStatus,
               statusCode: oauthRes.statusCode,
               applicationId: pagamentosService.BB_PAG_APPLICATION_ID,
               applicationName: pagamentosService.BB_PAG_APPLICATION_NAME,
+              contrato: pagCfg?.contrato || '29076',
+              companyCnpj: pagCfg?.companyCnpj || '05368602000110',
               oauthUrl: oauthRes.oauthUrl,
               scope: oauthRes.scope,
               hasAccessToken: Boolean(oauthRes.access_token),

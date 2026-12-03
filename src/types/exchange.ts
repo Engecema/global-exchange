@@ -88,6 +88,7 @@ export interface Movement {
   errorDetail?: string;
   bbPagamentosHttpStatus?: number;
   bbPagamentosResponse?: any;
+  bbPagamentosContrato?: string;
   bbPagamentosConvenio?: string;
   bbPagamentosProtocol?: string;
 }

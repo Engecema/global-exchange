@@ -3384,12 +3384,15 @@ app.post('/api/pagamentos/oauth-test', async (req, res) => {
   try {
     const oauthRes = await pagamentosService.requestPagamentosOAuthToken();
     const safeBody = pagamentosService.sanitizeOAuthResponseForClient(oauthRes.bbResponse);
+    const pagCfg = pagamentosService.getPagamentosConfig ? pagamentosService.getPagamentosConfig() : null;
     return res.status(oauthRes.httpStatus || (oauthRes.success ? 200 : 400)).json({
       success: Boolean(oauthRes.success),
       httpStatus: oauthRes.httpStatus,
       statusCode: oauthRes.statusCode,
       applicationId: pagamentosService.BB_PAG_APPLICATION_ID,
       applicationName: pagamentosService.BB_PAG_APPLICATION_NAME,
+      contrato: pagCfg?.contrato || '29076',
+      companyCnpj: pagCfg?.companyCnpj || '05368602000110',
       oauthUrl: oauthRes.oauthUrl,
       scope: oauthRes.scope,
       hasAccessToken: Boolean(oauthRes.access_token),

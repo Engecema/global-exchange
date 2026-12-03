@@ -98,8 +98,8 @@ services:
         sync: false
       - key: BB_PAG_GW_APP_KEY
         sync: false
-      - key: BB_PAG_CONVENIO
-        value: "3906685"
+      - key: BB_PAG_CONTRATO
+        value: "29076"
       - key: BB_PAG_AGENCIA
         value: "1640"
       - key: BB_PAG_AGENCIA_DV

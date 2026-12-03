@@ -16,7 +16,8 @@ const { createBBAgent, getMtlsDiagnostics, sanitizeGwAppKey, withGxDataLock } = 
 
 const BB_PAG_APPLICATION_ID = '300132';
 const BB_PAG_APPLICATION_NAME = 'GX PAGAMENTOS';
-const BB_PAG_DEFAULT_CONVENIO = '3906685';
+const BB_PAG_DEFAULT_CONTRATO = '29076';
+const BB_PAG_DEFAULT_COMPANY_CNPJ = '05368602000110';
 const BB_PAG_OFFICIAL_SCOPE = 'pagamentos-lote.requisicao';
 const BB_PAG_PROD_OAUTH_URL = 'https://oauth.bb.com.br/oauth/token';
 const BB_PAG_PROD_TRANSFER_ENDPOINT = 'https://api-ip.bb.com.br/pagamentos-lote/v1/lotes-transferencias-pix';
@@ -91,8 +92,13 @@ function getPagamentosConfig() {
   const clientSecret = cleanEnvString(process.env.BB_PAG_CLIENT_SECRET);
   const gwAppKey = sanitizeGwAppKey(process.env.BB_PAG_GW_APP_KEY, true);
 
-  const rawConvenio = cleanEnvString(process.env.BB_PAG_CONVENIO || BB_PAG_DEFAULT_CONVENIO).replace(/\D/g, '');
-  const convenio = rawConvenio || BB_PAG_DEFAULT_CONVENIO;
+  const rawContrato = cleanEnvString(
+    process.env.BB_PAG_CONTRATO ||
+    process.env.BB_NUMERO_CONTRATO_PAGAMENTO ||
+    BB_PAG_DEFAULT_CONTRATO
+  ).replace(/\D/g, '');
+  // Garante uso exclusivo do contrato oficial de 5 dígitos (29076) e ignora qualquer antigo número de cobrança
+  const contrato = !rawContrato || /^3906\d{3}$/.test(rawContrato) ? BB_PAG_DEFAULT_CONTRATO : rawContrato;
 
   const rawAgency = cleanEnvString(process.env.BB_PAG_AGENCIA || '1640').replace(/\D/g, '') || '1640';
   const rawAgencyDv = cleanEnvString(process.env.BB_PAG_AGENCIA_DV || '3').slice(0, 2) || '3';
@@ -102,7 +108,7 @@ function getPagamentosConfig() {
   const tipoPagamentoNum = parseInt(cleanEnvString(process.env.BB_PAG_TIPO_PAGAMENTO || '128'), 10);
   const tipoPagamento = Number.isFinite(tipoPagamentoNum) && tipoPagamentoNum > 0 ? tipoPagamentoNum : 128;
 
-  const companyCnpj = cleanEnvString(process.env.COMPANY_CNPJ || '05368602000110').replace(/\D/g, '') || '05368602000110';
+  const companyCnpj = cleanEnvString(process.env.COMPANY_CNPJ || BB_PAG_DEFAULT_COMPANY_CNPJ).replace(/\D/g, '') || BB_PAG_DEFAULT_COMPANY_CNPJ;
   const oauthUrl = resolvePagamentosOAuthUrl();
   const transferEndpoint = resolvePagamentosTransferEndpoint();
   const mtlsDiag = getMtlsDiagnostics ? getMtlsDiagnostics({ environment: 'production' }) : null;
@@ -112,7 +118,9 @@ function getPagamentosConfig() {
     applicationName: BB_PAG_APPLICATION_NAME,
     apiName: 'API Pagamentos em Lote V1',
     scope: BB_PAG_OFFICIAL_SCOPE,
-    convenio,
+    contrato,
+    numeroContratoPagamento: parseInt(contrato, 10) || 29076,
+    companyCnpj,
     clientId,
     clientSecret,
     gwAppKey,
@@ -145,7 +153,9 @@ function getPublicPagamentosStatus() {
     applicationName: cfg.applicationName,
     apiName: cfg.apiName,
     scope: cfg.scope,
-    convenio: cfg.convenio,
+    contrato: cfg.contrato,
+    numeroContratoPagamento: cfg.numeroContratoPagamento,
+    companyCnpj: cfg.companyCnpj,
     oauthUrl: cfg.oauthUrl,
     transferEndpoint: cfg.transferEndpoint,
     tipoPagamento: cfg.tipoPagamento,
@@ -339,7 +349,10 @@ function buildPixBatchTransferPayload(params = {}, config = getPagamentosConfig(
     return { valid: false, error: keyInfo.error };
   }
 
-  const convenioInt = parseInt(String(config.convenio || BB_PAG_DEFAULT_CONVENIO).replace(/\D/g, ''), 10) || 3906685;
+  const rawContratoDigits = String(config.contrato || BB_PAG_DEFAULT_CONTRATO).replace(/\D/g, '');
+  const contratoStr = !rawContratoDigits || /^3906\d{3}$/.test(rawContratoDigits) ? BB_PAG_DEFAULT_CONTRATO : rawContratoDigits;
+  const contratoInt = parseInt(contratoStr, 10) || 29076;
+  const companyCnpj = String(config.companyCnpj || config.debitAccount?.cnpj || BB_PAG_DEFAULT_COMPANY_CNPJ).replace(/\D/g, '') || BB_PAG_DEFAULT_COMPANY_CNPJ;
   const agenciaInt = parseInt(String(config.debitAccount.agency || '1640').replace(/\D/g, ''), 10) || 1640;
   const contaInt = parseInt(String(config.debitAccount.account || '92599').replace(/\D/g, ''), 10) || 92599;
 
@@ -376,7 +389,7 @@ function buildPixBatchTransferPayload(params = {}, config = getPagamentosConfig(
 
   const payload = {
     numeroRequisicao,
-    numeroContratoPagamento: convenioInt,
+    numeroContratoPagamento: contratoInt,
     agenciaDebito: agenciaInt,
     contaCorrenteDebito: contaInt,
     ...(customDv ? { digitoVerificadorContaCorrente: customDv } : {}),
@@ -389,13 +402,16 @@ function buildPixBatchTransferPayload(params = {}, config = getPagamentosConfig(
     payload,
     keyInfo,
     numeroRequisicao,
-    convenio: String(convenioInt),
+    contrato: String(contratoInt),
+    numeroContratoPagamento: contratoInt,
+    companyCnpj,
     debitAccountSummary: {
       agency: String(agenciaInt),
       agencyDigit: config.debitAccount.agencyDigit || '3',
       formattedAgency: config.debitAccount.formattedAgency,
       account: String(contaInt),
       accountDigit: customDv || undefined,
+      cnpj: companyCnpj,
     },
   };
 }
@@ -616,7 +632,8 @@ async function executePagamentosPixBatchTransfer(params = {}) {
           statusCode: 409,
           httpStatus: 409,
           applicationId: BB_PAG_APPLICATION_ID,
-          convenio: config.convenio,
+          contrato: config.contrato,
+          companyCnpj: config.companyCnpj,
           endpoint: config.transferEndpoint,
           bbResponse: { error: 'already_settled', message: 'Saque já liquidado no Banco do Brasil; envio bloqueado para evitar duplicidade.' },
           message: 'Saque já liquidado no Banco do Brasil; envio bloqueado para evitar duplicidade.',
@@ -628,7 +645,8 @@ async function executePagamentosPixBatchTransfer(params = {}) {
           statusCode: 409,
           httpStatus: 409,
           applicationId: BB_PAG_APPLICATION_ID,
-          convenio: config.convenio,
+          contrato: config.contrato,
+          companyCnpj: config.companyCnpj,
           endpoint: config.transferEndpoint,
           bbResponse: { error: 'already_refunded', message: 'Saque já estornado para a custódia; transferência cancelada.' },
           message: 'Saque já estornado para a custódia; transferência cancelada.',
@@ -663,7 +681,8 @@ async function executePagamentosPixBatchTransfer(params = {}) {
       statusCode: 400,
       httpStatus: 400,
       applicationId: BB_PAG_APPLICATION_ID,
-      convenio: config.convenio,
+      contrato: config.contrato,
+      companyCnpj: config.companyCnpj,
       endpoint: config.transferEndpoint,
       bbResponse: { error: 'invalid_transfer_payload', message: built.error },
       message: built.error,
@@ -680,7 +699,8 @@ async function executePagamentosPixBatchTransfer(params = {}) {
       httpStatus: oauthResult.httpStatus,
       applicationId: BB_PAG_APPLICATION_ID,
       applicationName: BB_PAG_APPLICATION_NAME,
-      convenio: config.convenio,
+      contrato: config.contrato,
+      companyCnpj: config.companyCnpj,
       oauthUrl: oauthResult.oauthUrl,
       endpoint: config.transferEndpoint,
       scope: config.scope,
@@ -753,7 +773,7 @@ async function executePagamentosPixBatchTransfer(params = {}) {
           if (mov) {
             mov.bbPagamentosHttpStatus = httpStatus;
             mov.bbPagamentosResponse = exactBbJson;
-            mov.bbPagamentosConvenio = built.convenio;
+            mov.bbPagamentosContrato = built.contrato;
             mov.bbPagamentosProtocol = protocolId;
             mov.updatedAt = new Date().toISOString();
 
@@ -763,7 +783,7 @@ async function executePagamentosPixBatchTransfer(params = {}) {
               if (officialE2E) mov.endToEndId = officialE2E;
               mov.settledAt = new Date().toISOString();
               mov.errorDetail = undefined;
-              mov.note = `Liquidado via GX PAGAMENTOS (App ${BB_PAG_APPLICATION_ID} · Convênio ${built.convenio} · Req ${protocolId} · HTTP ${httpStatus})`;
+              mov.note = `Liquidado via GX PAGAMENTOS (App ${BB_PAG_APPLICATION_ID} · Contrato ${built.contrato} · CNPJ ${built.companyCnpj} · Req ${protocolId} · HTTP ${httpStatus})`;
             } else {
               mov.errorDetail = `BB Pagamentos V1 HTTP ${httpStatus}`;
             }
@@ -788,7 +808,9 @@ async function executePagamentosPixBatchTransfer(params = {}) {
       httpStatus,
       applicationId: BB_PAG_APPLICATION_ID,
       applicationName: BB_PAG_APPLICATION_NAME,
-      convenio: built.convenio,
+      contrato: built.contrato,
+      numeroContratoPagamento: built.numeroContratoPagamento,
+      companyCnpj: built.companyCnpj,
       oauthUrl: oauthResult.oauthUrl,
       endpoint: sanitizedDisplayUrl,
       debitAccount: built.debitAccountSummary,
@@ -799,8 +821,8 @@ async function executePagamentosPixBatchTransfer(params = {}) {
       bbResponse: exactBbJson,
       raw: bbRes.raw,
       message: ok
-        ? `Transferência Pix enviada ao Banco do Brasil (App ${BB_PAG_APPLICATION_ID} · Convênio ${built.convenio}) com HTTP ${httpStatus}.`
-        : `Banco do Brasil retornou HTTP ${httpStatus} para a transferência Pix (App ${BB_PAG_APPLICATION_ID}).`,
+        ? `Transferência Pix enviada ao Banco do Brasil (App ${BB_PAG_APPLICATION_ID} · Contrato ${built.contrato} · CNPJ ${built.companyCnpj}) com HTTP ${httpStatus}.`
+        : `Banco do Brasil retornou HTTP ${httpStatus} para a transferência Pix (App ${BB_PAG_APPLICATION_ID} · Contrato ${built.contrato}).`,
     };
   } catch (err) {
     const statusCode = Number(err?.statusCode) || (err?.code === 'ETIMEDOUT' ? 504 : 502);
@@ -817,7 +839,9 @@ async function executePagamentosPixBatchTransfer(params = {}) {
       httpStatus: statusCode,
       applicationId: BB_PAG_APPLICATION_ID,
       applicationName: BB_PAG_APPLICATION_NAME,
-      convenio: built.convenio,
+      contrato: built.contrato,
+      numeroContratoPagamento: built.numeroContratoPagamento,
+      companyCnpj: built.companyCnpj,
       oauthUrl: oauthResult.oauthUrl,
       endpoint: sanitizedDisplayUrl,
       debitAccount: built.debitAccountSummary,
@@ -833,7 +857,8 @@ async function executePagamentosPixBatchTransfer(params = {}) {
 module.exports = {
   BB_PAG_APPLICATION_ID,
   BB_PAG_APPLICATION_NAME,
-  BB_PAG_DEFAULT_CONVENIO,
+  BB_PAG_DEFAULT_CONTRATO,
+  BB_PAG_DEFAULT_COMPANY_CNPJ,
   BB_PAG_OFFICIAL_SCOPE,
   BB_PAG_PROD_OAUTH_URL,
   BB_PAG_PROD_TRANSFER_ENDPOINT,

@@ -2571,6 +2571,7 @@ export const StorageService = {
     operatorEmail?: string;
     bbPagamentosHttpStatus?: number;
     bbPagamentosResponse?: any;
+    bbPagamentosContrato?: string;
     bbPagamentosConvenio?: string;
     bbPagamentosProtocol?: string;
   }): {
@@ -2598,6 +2599,9 @@ export const StorageService = {
       }
       if (params.bbPagamentosResponse !== undefined) {
         mov.bbPagamentosResponse = params.bbPagamentosResponse;
+      }
+      if (params.bbPagamentosContrato) {
+        mov.bbPagamentosContrato = params.bbPagamentosContrato;
       }
       if (params.bbPagamentosConvenio) {
         mov.bbPagamentosConvenio = params.bbPagamentosConvenio;

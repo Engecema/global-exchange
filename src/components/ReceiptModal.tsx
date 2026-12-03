@@ -131,7 +131,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             <div className="p-3 bg-[#0b0e11] border border-[#02c076]/30 rounded-lg space-y-1.5">
               <div className="flex items-center justify-between text-[11px]">
                 <span className="font-bold text-[#02c076]">
-                  Comprovante BB · GX PAGAMENTOS (App 300132 · Convênio {movement.bbPagamentosConvenio || '3906685'})
+                  Comprovante BB · GX PAGAMENTOS (App 300132 · Contrato {movement.bbPagamentosContrato || (movement.bbPagamentosConvenio && !/^3906\d{3}$/.test(movement.bbPagamentosConvenio) ? movement.bbPagamentosConvenio : '29076')} · CNPJ 05368602000110)
                 </span>
                 {movement.bbPagamentosHttpStatus !== undefined && (
                   <span className="px-1.5 py-0.5 rounded bg-[#02c076]/15 text-[#02c076] font-mono font-bold text-[10px]">
