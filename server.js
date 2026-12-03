@@ -3154,7 +3154,7 @@ app.post('/api/pix/withdraw', async (req, res) => {
 // 3.1.1. RETENTAR ENVIO VIA API OFICIAL GX PAGAMENTOS (APP 300132 · PAGAMENTOS EM LOTE V1)
 app.post('/api/pix/retry-withdrawal', async (req, res) => {
   try {
-    const { txid, amount, pixKey, pixKeyType, recipientName, description, contaCorrenteDV } = req.body || {};
+    const { txid, amount, pixKey, pixKeyType, recipientName, description } = req.body || {};
     if (!txid) {
       return res.status(400).json({ error: 'TXID da ordem é obrigatório.' });
     }
@@ -3166,7 +3166,6 @@ app.post('/api/pix/retry-withdrawal', async (req, res) => {
         pixKeyType,
         recipientName,
         description,
-        contaCorrenteDV,
       });
       return res.status(result.httpStatus || (result.success ? 200 : 400)).json(result);
     }
@@ -3327,7 +3326,7 @@ app.post('/api/pix/cancel-withdrawal', async (req, res) => {
 
 // 3.3. CONFIRMAÇÃO DE LIQUIDAÇÃO NO BANCO DO BRASIL (COM SUPORTE A PAGAMENTOS EM LOTE V1)
 app.post('/api/pix/confirm-withdrawal', async (req, res) => {
-  const { txid, officialEndToEndId, notes, executeBankTransfer, amount, pixKey, pixKeyType, recipientName, description, contaCorrenteDV } = req.body || {};
+  const { txid, officialEndToEndId, notes, executeBankTransfer, amount, pixKey, pixKeyType, recipientName, description } = req.body || {};
   if (!txid) {
     return res.status(400).json({ success: false, error: 'TXID da ordem é obrigatório.' });
   }
@@ -3340,7 +3339,6 @@ app.post('/api/pix/confirm-withdrawal', async (req, res) => {
         pixKeyType,
         recipientName,
         description: description || notes,
-        contaCorrenteDV,
       });
       return res.status(pagRes.httpStatus || (pagRes.success ? 200 : 400)).json(pagRes);
     } catch (err) {
@@ -3416,7 +3414,6 @@ app.post('/api/pagamentos/pix-transfer', async (req, res) => {
       pixKeyType: body.pixKeyType,
       recipientName: body.recipientName || body.clientName,
       description: body.description || body.notes,
-      contaCorrenteDV: body.contaCorrenteDV,
       numeroRequisicao: body.numeroRequisicao,
     });
     return res.status(result.httpStatus || (result.success ? 200 : 400)).json(result);

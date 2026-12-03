@@ -100,14 +100,6 @@ services:
         sync: false
       - key: BB_PAG_CONTRATO
         value: "29076"
-      - key: BB_PAG_AGENCIA
-        value: "1640"
-      - key: BB_PAG_AGENCIA_DV
-        value: "3"
-      - key: BB_PAG_CONTA
-        value: "92599"
-      - key: BB_PAG_CONTA_DV
-        sync: false
       - key: BB_PAG_OAUTH_URL
         value: "https://oauth.bb.com.br/oauth/token"
       - key: BB_PAG_API_URL

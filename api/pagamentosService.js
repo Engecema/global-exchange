@@ -87,23 +87,21 @@ function resolvePagamentosTransferEndpoint() {
   }
 }
 
+function normalizePagamentosContrato(rawValue) {
+  const digits = cleanEnvString(rawValue).replace(/\D/g, '');
+  if (!digits || ['99069', '29067', '300132', '306878'].includes(digits) || /^3906\d{3}$/.test(digits)) {
+    return BB_PAG_DEFAULT_CONTRATO;
+  }
+  return digits;
+}
+
 function getPagamentosConfig() {
   const clientId = cleanEnvString(process.env.BB_PAG_CLIENT_ID);
   const clientSecret = cleanEnvString(process.env.BB_PAG_CLIENT_SECRET);
   const gwAppKey = sanitizeGwAppKey(process.env.BB_PAG_GW_APP_KEY, true);
 
-  const rawContrato = cleanEnvString(
-    process.env.BB_PAG_CONTRATO ||
-    process.env.BB_NUMERO_CONTRATO_PAGAMENTO ||
-    BB_PAG_DEFAULT_CONTRATO
-  ).replace(/\D/g, '');
-  // Garante uso exclusivo do contrato oficial de 5 dígitos (29076) e ignora qualquer antigo número de cobrança
-  const contrato = !rawContrato || /^3906\d{3}$/.test(rawContrato) ? BB_PAG_DEFAULT_CONTRATO : rawContrato;
-
-  const rawAgency = cleanEnvString(process.env.BB_PAG_AGENCIA || '1640').replace(/\D/g, '') || '1640';
-  const rawAgencyDv = cleanEnvString(process.env.BB_PAG_AGENCIA_DV || '3').slice(0, 2) || '3';
-  const rawAccount = cleanEnvString(process.env.BB_PAG_CONTA || '92599').replace(/\D/g, '') || '92599';
-  const rawAccountDv = cleanEnvString(process.env.BB_PAG_CONTA_DV || '').toUpperCase().replace(/[^0-9X]/g, '').slice(0, 1);
+  // Contrato oficial exclusivo do GX PAGAMENTOS (App 300132): 29076 (ignora 99069, 29067 ou antigos de cobrança)
+  const contrato = normalizePagamentosContrato(process.env.BB_PAG_CONTRATO || BB_PAG_DEFAULT_CONTRATO);
 
   const tipoPagamentoNum = parseInt(cleanEnvString(process.env.BB_PAG_TIPO_PAGAMENTO || '128'), 10);
   const tipoPagamento = Number.isFinite(tipoPagamentoNum) && tipoPagamentoNum > 0 ? tipoPagamentoNum : 128;
@@ -129,15 +127,6 @@ function getPagamentosConfig() {
     hasGwAppKey: Boolean(gwAppKey),
     hasMtlsCert: Boolean(mtlsDiag?.hasMtlsCert || cleanEnvString(process.env.BB_MTLS_CERT)),
     hasMtlsKey: Boolean(mtlsDiag?.hasMtlsKey || cleanEnvString(process.env.BB_MTLS_KEY)),
-    debitAccount: {
-      agency: rawAgency,
-      agencyDigit: rawAgencyDv,
-      formattedAgency: rawAgencyDv ? `${rawAgency}-${rawAgencyDv}` : rawAgency,
-      account: rawAccount,
-      accountDigit: rawAccountDv,
-      formattedAccount: rawAccountDv ? `${rawAccount}-${rawAccountDv}` : rawAccount,
-      cnpj: companyCnpj,
-    },
     tipoPagamento,
     oauthUrl,
     transferEndpoint,
@@ -159,7 +148,6 @@ function getPublicPagamentosStatus() {
     oauthUrl: cfg.oauthUrl,
     transferEndpoint: cfg.transferEndpoint,
     tipoPagamento: cfg.tipoPagamento,
-    debitAccount: cfg.debitAccount,
     hasClientId: cfg.hasClientId,
     hasClientSecret: cfg.hasClientSecret,
     hasGwAppKey: cfg.hasGwAppKey,
@@ -349,17 +337,9 @@ function buildPixBatchTransferPayload(params = {}, config = getPagamentosConfig(
     return { valid: false, error: keyInfo.error };
   }
 
-  const rawContratoDigits = String(config.contrato || BB_PAG_DEFAULT_CONTRATO).replace(/\D/g, '');
-  const contratoStr = !rawContratoDigits || /^3906\d{3}$/.test(rawContratoDigits) ? BB_PAG_DEFAULT_CONTRATO : rawContratoDigits;
+  const contratoStr = normalizePagamentosContrato(config.contrato || BB_PAG_DEFAULT_CONTRATO);
   const contratoInt = parseInt(contratoStr, 10) || 29076;
-  const companyCnpj = String(config.companyCnpj || config.debitAccount?.cnpj || BB_PAG_DEFAULT_COMPANY_CNPJ).replace(/\D/g, '') || BB_PAG_DEFAULT_COMPANY_CNPJ;
-  const agenciaInt = parseInt(String(config.debitAccount.agency || '1640').replace(/\D/g, ''), 10) || 1640;
-  const contaInt = parseInt(String(config.debitAccount.account || '92599').replace(/\D/g, ''), 10) || 92599;
-
-  const customDv = cleanEnvString(params.contaCorrenteDV || config.debitAccount.accountDigit || '')
-    .toUpperCase()
-    .replace(/[^0-9X]/g, '')
-    .slice(0, 1);
+  const companyCnpj = String(config.companyCnpj || BB_PAG_DEFAULT_COMPANY_CNPJ).replace(/\D/g, '') || BB_PAG_DEFAULT_COMPANY_CNPJ;
 
   const rawNumReq = params.numeroRequisicao
     ? parseInt(String(params.numeroRequisicao).replace(/\D/g, ''), 10)
@@ -390,9 +370,6 @@ function buildPixBatchTransferPayload(params = {}, config = getPagamentosConfig(
   const payload = {
     numeroRequisicao,
     numeroContratoPagamento: contratoInt,
-    agenciaDebito: agenciaInt,
-    contaCorrenteDebito: contaInt,
-    ...(customDv ? { digitoVerificadorContaCorrente: customDv } : {}),
     tipoPagamento: config.tipoPagamento || 128,
     listaTransferencias: [transferItem],
   };
@@ -405,14 +382,6 @@ function buildPixBatchTransferPayload(params = {}, config = getPagamentosConfig(
     contrato: String(contratoInt),
     numeroContratoPagamento: contratoInt,
     companyCnpj,
-    debitAccountSummary: {
-      agency: String(agenciaInt),
-      agencyDigit: config.debitAccount.agencyDigit || '3',
-      formattedAgency: config.debitAccount.formattedAgency,
-      account: String(contaInt),
-      accountDigit: customDv || undefined,
-      cnpj: companyCnpj,
-    },
   };
 }
 
@@ -669,7 +638,6 @@ async function executePagamentosPixBatchTransfer(params = {}) {
       pixKeyType: effectivePixKeyType,
       recipientName: effectiveRecipientName,
       description: effectiveDescription,
-      contaCorrenteDV: params.contaCorrenteDV,
       numeroRequisicao: params.numeroRequisicao,
     },
     config
@@ -704,7 +672,6 @@ async function executePagamentosPixBatchTransfer(params = {}) {
       oauthUrl: oauthResult.oauthUrl,
       endpoint: config.transferEndpoint,
       scope: config.scope,
-      debitAccount: built.debitAccountSummary,
       requestPayload: built.payload,
       bbResponse: oauthResult.bbResponse,
       raw: oauthResult.raw,
@@ -813,7 +780,6 @@ async function executePagamentosPixBatchTransfer(params = {}) {
       companyCnpj: built.companyCnpj,
       oauthUrl: oauthResult.oauthUrl,
       endpoint: sanitizedDisplayUrl,
-      debitAccount: built.debitAccountSummary,
       requestPayload: built.payload,
       txid: cleanTxid || undefined,
       protocolo: protocolId,
@@ -844,7 +810,6 @@ async function executePagamentosPixBatchTransfer(params = {}) {
       companyCnpj: built.companyCnpj,
       oauthUrl: oauthResult.oauthUrl,
       endpoint: sanitizedDisplayUrl,
-      debitAccount: built.debitAccountSummary,
       requestPayload: built.payload,
       txid: cleanTxid || undefined,
       bbResponse: errPayload,
@@ -862,6 +827,7 @@ module.exports = {
   BB_PAG_OFFICIAL_SCOPE,
   BB_PAG_PROD_OAUTH_URL,
   BB_PAG_PROD_TRANSFER_ENDPOINT,
+  normalizePagamentosContrato,
   getPagamentosConfig,
   getPublicPagamentosStatus,
   inferPixKeyDescriptor,

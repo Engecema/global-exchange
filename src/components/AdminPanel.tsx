@@ -43,6 +43,7 @@ import {
   fetchPagamentosStatusAPI,
   testPagamentosOAuthAPI,
   executePagamentosPixTransferAPI,
+  normalizePagamentosContrato,
   PagamentosStatusResult,
   PagamentosTransferResult,
 } from '../services/pixBB';
@@ -873,15 +874,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleConfirmWithdrawal = (m: Movement) => {
+    const safeContrato = normalizePagamentosContrato(pagamentosStatus?.contrato);
+    const safeCnpj = pagamentosStatus?.companyCnpj || '05368602000110';
     setSecurityDialog({
       type: 'confirm_withdrawal',
       title: 'Aprovar e Liquidar Saque via BB (Pagamentos em Lote V1)',
-      description: `Envia POST oficial para a API Pagamentos em Lote V1 (GX PAGAMENTOS · App 300132 · Contrato ${pagamentosStatus?.contrato || '29076'} · CNPJ ${pagamentosStatus?.companyCnpj || '05368602000110'} · Conta Debitada Ag 1640-3 / CC 92599) no valor de R$ ${m.value.toFixed(2)} para ${m.clientName}.`,
+      description: `Envia POST oficial para a API Pagamentos em Lote V1 (GX PAGAMENTOS · App 300132 · Contrato ${safeContrato} · CNPJ ${safeCnpj}) no valor de R$ ${m.value.toFixed(2)} para ${m.clientName}.`,
       targetMovement: m,
       inputValue1: m.pixKey || '',
       inputLabel1: 'Chave Pix do Favorecido (CPF, CNPJ, E-mail, Telefone ou EVP):',
-      inputValue2: pagamentosStatus?.debitAccount?.accountDigit || '',
-      inputLabel2: 'Dígito Verificador da Conta Debitada (opcional, se exigido pelo contrato):',
       confirmText: 'Enviar Transferência BB (Lote V1)',
       confirmVariant: 'primary',
     });
@@ -964,7 +965,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       } else if (securityDialog.type === 'confirm_withdrawal' && securityDialog.targetMovement) {
         const m = securityDialog.targetMovement;
         const pixKeyToUse = (securityDialog.inputValue1 || m.pixKey || '').trim();
-        const contaDV = (securityDialog.inputValue2 || '').trim();
 
         const pagRes = await executePagamentosPixTransferAPI({
           txid: m.txid,
@@ -973,7 +973,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           pixKeyType: m.pixKeyType,
           recipientName: m.clientName,
           description: m.description,
-          contaCorrenteDV: contaDV || undefined,
           operatorEmail: currentUser.email,
         });
 
@@ -2079,7 +2078,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="font-bold text-[#eaecef] flex items-center gap-2">
                 <Building2 className="w-4 h-4 text-[#f0b90b]" />
-                <span>GX PAGAMENTOS · App {pagamentosStatus?.applicationId || '300132'} · Contrato {pagamentosStatus?.contrato || '29076'}</span>
+                <span>GX PAGAMENTOS · App {pagamentosStatus?.applicationId || '300132'} · Contrato {normalizePagamentosContrato(pagamentosStatus?.contrato)}</span>
               </div>
               <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
                 <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasClientId ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
@@ -2099,11 +2098,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] font-mono text-[#848e9c]">
               <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
-                <span className="block text-[10px] text-[#848e9c]">
-                  Engecema CNPJ {pagamentosStatus?.companyCnpj || pagamentosStatus?.debitAccount?.cnpj || '05368602000110'} · Contrato {pagamentosStatus?.contrato || '29076'}:
-                </span>
+                <span className="block text-[10px] text-[#848e9c]">Identificação Engecema (Pagamentos Lote V1):</span>
                 <strong className="text-[#eaecef]">
-                  Ag {pagamentosStatus?.debitAccount?.formattedAgency || '1640-3'} · Conta {pagamentosStatus?.debitAccount?.formattedAccount || '92599'}
+                  CNPJ {pagamentosStatus?.companyCnpj || '05368602000110'} · Contrato {normalizePagamentosContrato(pagamentosStatus?.contrato)}
                 </strong>
               </div>
               <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
@@ -2159,8 +2156,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               {(pagamentosResult.endpoint || pagamentosResult.protocolo || pagamentosResult.contrato) && (
                 <div className="flex flex-wrap gap-3 text-[11px] font-mono text-[#848e9c]">
                   {pagamentosResult.endpoint && <span>Endpoint: <strong className="text-[#eaecef]">{pagamentosResult.endpoint}</strong></span>}
-                  {pagamentosResult.contrato && <span>Contrato: <strong className="text-[#f0b90b]">{pagamentosResult.contrato}</strong></span>}
-                  {pagamentosResult.companyCnpj && <span>CNPJ Engecema: <strong className="text-[#eaecef]">{pagamentosResult.companyCnpj}</strong></span>}
+                  <span>Contrato: <strong className="text-[#f0b90b]">{normalizePagamentosContrato(pagamentosResult.contrato)}</strong></span>
+                  <span>CNPJ Engecema: <strong className="text-[#eaecef]">{pagamentosResult.companyCnpj || '05368602000110'}</strong></span>
                   {pagamentosResult.protocolo && <span>Protocolo/Req: <strong className="text-[#02c076]">{pagamentosResult.protocolo}</strong></span>}
                 </div>
               )}

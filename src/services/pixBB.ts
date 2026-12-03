@@ -1418,6 +1418,14 @@ export async function clearBBCredentialsAPI(applicationId?: string): Promise<{
 // Exclusivo para transferências Pix de saída (Saques Pix)
 // =========================================================================
 
+export function normalizePagamentosContrato(rawValue?: string | number | null): string {
+  const digits = String(rawValue ?? '').replace(/\D/g, '');
+  if (!digits || ['99069', '29067', '300132', '306878'].includes(digits) || /^3906\d{3}$/.test(digits)) {
+    return '29076';
+  }
+  return digits;
+}
+
 export interface PagamentosStatusResult {
   success: boolean;
   applicationId: string;
@@ -1430,15 +1438,6 @@ export interface PagamentosStatusResult {
   oauthUrl: string;
   transferEndpoint: string;
   tipoPagamento: number;
-  debitAccount: {
-    agency: string;
-    agencyDigit: string;
-    formattedAgency: string;
-    account: string;
-    accountDigit: string;
-    formattedAccount: string;
-    cnpj: string;
-  };
   hasClientId: boolean;
   hasClientSecret: boolean;
   hasGwAppKey: boolean;
@@ -1460,14 +1459,6 @@ export interface PagamentosTransferResult {
   oauthUrl?: string;
   endpoint?: string;
   scope?: string;
-  debitAccount?: {
-    agency: string;
-    agencyDigit?: string;
-    formattedAgency?: string;
-    account: string;
-    accountDigit?: string;
-    cnpj?: string;
-  };
   requestPayload?: any;
   txid?: string;
   protocolo?: string;
@@ -1488,7 +1479,15 @@ export async function fetchPagamentosStatusAPI(): Promise<PagamentosStatusResult
       headers: getAuthHeaders({ Accept: 'application/json' }),
     });
     if (!res.ok) return null;
-    return await parseSafeJson<PagamentosStatusResult>(res);
+    const data = await parseSafeJson<PagamentosStatusResult>(res);
+    if (!data) return null;
+    const normalizedContrato = normalizePagamentosContrato(data.contrato || data.numeroContratoPagamento);
+    return {
+      ...data,
+      contrato: normalizedContrato,
+      numeroContratoPagamento: parseInt(normalizedContrato, 10) || 29076,
+      companyCnpj: String(data.companyCnpj || '05368602000110').replace(/\D/g, '') || '05368602000110',
+    };
   } catch {
     return null;
   }
@@ -1511,8 +1510,8 @@ export async function testPagamentosOAuthAPI(): Promise<PagamentosTransferResult
       statusCode: httpStatus,
       applicationId: data?.applicationId || '300132',
       applicationName: data?.applicationName || 'GX PAGAMENTOS',
-      contrato: data?.contrato || '29076',
-      companyCnpj: data?.companyCnpj || '05368602000110',
+      contrato: normalizePagamentosContrato(data?.contrato),
+      companyCnpj: String(data?.companyCnpj || '05368602000110').replace(/\D/g, '') || '05368602000110',
       oauthUrl: data?.oauthUrl,
       scope: data?.scope || 'pagamentos-lote.requisicao',
       hasAccessToken: Boolean(data?.hasAccessToken),
@@ -1538,7 +1537,6 @@ export async function executePagamentosPixTransferAPI(params: {
   pixKeyType?: string;
   recipientName?: string;
   description?: string;
-  contaCorrenteDV?: string;
   operatorEmail?: string;
 }): Promise<PagamentosTransferResult> {
   try {
@@ -1554,9 +1552,8 @@ export async function executePagamentosPixTransferAPI(params: {
     const exactBbResponse = data?.bbResponse !== undefined ? data.bbResponse : (data || { httpStatus });
     const ok = Boolean(res.ok && data?.success);
 
-    const rawContratoResp = String(data?.contrato || '').replace(/\D/g, '');
-    const resolvedContrato = rawContratoResp && !/^3906\d{3}$/.test(rawContratoResp) ? rawContratoResp : '29076';
-    const resolvedCnpj = String(data?.companyCnpj || data?.debitAccount?.cnpj || '05368602000110');
+    const resolvedContrato = normalizePagamentosContrato(data?.contrato || data?.numeroContratoPagamento);
+    const resolvedCnpj = String(data?.companyCnpj || '05368602000110').replace(/\D/g, '') || '05368602000110';
 
     if (ok && params.txid) {
       StorageService.confirmWithdrawalSettlement({
@@ -1579,11 +1576,10 @@ export async function executePagamentosPixTransferAPI(params: {
       applicationId: data?.applicationId || '300132',
       applicationName: data?.applicationName || 'GX PAGAMENTOS',
       contrato: resolvedContrato,
-      numeroContratoPagamento: data?.numeroContratoPagamento || Number(resolvedContrato) || 29076,
+      numeroContratoPagamento: parseInt(resolvedContrato, 10) || 29076,
       companyCnpj: resolvedCnpj,
       oauthUrl: data?.oauthUrl,
       endpoint: data?.endpoint,
-      debitAccount: data?.debitAccount,
       requestPayload: data?.requestPayload,
       txid: params.txid,
       protocolo: data?.protocolo,

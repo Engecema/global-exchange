@@ -3743,7 +3743,7 @@ export function pixApiDevPlugin(): Plugin {
         // 8.1.1 Retentar envio via API oficial GX PAGAMENTOS (App 300132 · Pagamentos em Lote V1)
         if (pathname === '/api/pix/retry-withdrawal' && req.method === 'POST') {
           const body = await readJsonBody();
-          const { txid, amount, pixKey, pixKeyType, recipientName, description, contaCorrenteDV } = body || {};
+          const { txid, amount, pixKey, pixKeyType, recipientName, description } = body || {};
           if (!txid) {
             return sendJson(400, { error: 'TXID da ordem é obrigatório para retentar.' });
           }
@@ -3756,7 +3756,6 @@ export function pixApiDevPlugin(): Plugin {
                 pixKeyType,
                 recipientName,
                 description,
-                contaCorrenteDV,
               });
               return sendJson(res?.httpStatus || (res?.success ? 200 : 400), res);
             } catch (err: any) {
@@ -3934,7 +3933,7 @@ export function pixApiDevPlugin(): Plugin {
         // 8.3 Confirmação de Liquidação Bancária no BB (com suporte direto a Pagamentos em Lote V1)
         if (pathname === '/api/pix/confirm-withdrawal' && req.method === 'POST') {
           const body = await readJsonBody();
-          const { txid, officialEndToEndId, notes, executeBankTransfer, amount, pixKey, pixKeyType, recipientName, description, contaCorrenteDV } = body || {};
+          const { txid, officialEndToEndId, notes, executeBankTransfer, amount, pixKey, pixKeyType, recipientName, description } = body || {};
           if (!txid) {
             return sendJson(400, { success: false, error: 'TXID da ordem é obrigatório.' });
           }
@@ -3948,7 +3947,6 @@ export function pixApiDevPlugin(): Plugin {
                 pixKeyType,
                 recipientName,
                 description: description || notes,
-                contaCorrenteDV,
               });
               return sendJson(pagRes?.httpStatus || (pagRes?.success ? 200 : 400), pagRes);
             } catch (e: any) {
@@ -4039,7 +4037,6 @@ export function pixApiDevPlugin(): Plugin {
               pixKeyType: body?.pixKeyType,
               recipientName: body?.recipientName || body?.clientName,
               description: body?.description || body?.notes,
-              contaCorrenteDV: body?.contaCorrenteDV,
               numeroRequisicao: body?.numeroRequisicao,
             });
             return sendJson(result?.httpStatus || (result?.success ? 200 : 400), result);
