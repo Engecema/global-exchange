@@ -1,17 +1,17 @@
 -- ==============================================================================
 -- GLOBAL EXCHANGE / BANCO DO BRASIL - TABELA CONFIGURACOES_API NO SUPABASE
--- Aplicação: 300132 | Contrato: 29076
+-- Aplicação: 306878 | Contrato: 99069
 -- Administrador Geral: Geoni Clementino Cesar de Matos (geonimatos31@gmail.com)
 -- ==============================================================================
 
 -- 1. Cria a tabela oficial public.configuracoes_api se não existir
 CREATE TABLE IF NOT EXISTS public.configuracoes_api (
-    id TEXT PRIMARY KEY DEFAULT 'cfg_bb_engecema_300132',
-    contrato TEXT NOT NULL DEFAULT '29076',
-    numero_contrato TEXT NOT NULL DEFAULT '29076',
-    id_aplicacao TEXT NOT NULL DEFAULT '300132',
-    application_id TEXT NOT NULL DEFAULT '300132',
-    application_name TEXT NOT NULL DEFAULT 'GX PAGAMENTOS',
+    id TEXT PRIMARY KEY DEFAULT 'cfg_bb_engecema_306878',
+    contrato TEXT NOT NULL DEFAULT '99069',
+    numero_contrato TEXT NOT NULL DEFAULT '99069',
+    id_aplicacao TEXT NOT NULL DEFAULT '306878',
+    application_id TEXT NOT NULL DEFAULT '306878',
+    application_name TEXT NOT NULL DEFAULT 'GX PIX28 I99069',
     corporate_name TEXT NOT NULL DEFAULT 'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA',
     company_cnpj TEXT NOT NULL DEFAULT '05368602000110',
     admin_email TEXT NOT NULL DEFAULT 'geonimatos31@gmail.com',
@@ -26,12 +26,12 @@ CREATE TABLE IF NOT EXISTS public.configuracoes_api (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- 2. Garante todas as colunas necessárias para o Contrato 29076
-ALTER TABLE public.configuracoes_api ADD COLUMN IF NOT EXISTS contrato TEXT DEFAULT '29076';
-ALTER TABLE public.configuracoes_api ADD COLUMN IF NOT EXISTS numero_contrato TEXT DEFAULT '29076';
-ALTER TABLE public.configuracoes_api ADD COLUMN IF NOT EXISTS id_aplicacao TEXT DEFAULT '300132';
-ALTER TABLE public.configuracoes_api ADD COLUMN IF NOT EXISTS application_id TEXT DEFAULT '300132';
-ALTER TABLE public.configuracoes_api ADD COLUMN IF NOT EXISTS application_name TEXT DEFAULT 'GX PAGAMENTOS';
+-- 2. Garante todas as colunas necessárias para o Contrato 99069
+ALTER TABLE public.configuracoes_api ADD COLUMN IF NOT EXISTS contrato TEXT DEFAULT '99069';
+ALTER TABLE public.configuracoes_api ADD COLUMN IF NOT EXISTS numero_contrato TEXT DEFAULT '99069';
+ALTER TABLE public.configuracoes_api ADD COLUMN IF NOT EXISTS id_aplicacao TEXT DEFAULT '306878';
+ALTER TABLE public.configuracoes_api ADD COLUMN IF NOT EXISTS application_id TEXT DEFAULT '306878';
+ALTER TABLE public.configuracoes_api ADD COLUMN IF NOT EXISTS application_name TEXT DEFAULT 'GX PIX28 I99069';
 ALTER TABLE public.configuracoes_api ADD COLUMN IF NOT EXISTS corporate_name TEXT DEFAULT 'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA';
 ALTER TABLE public.configuracoes_api ADD COLUMN IF NOT EXISTS company_cnpj TEXT DEFAULT '05368602000110';
 ALTER TABLE public.configuracoes_api ADD COLUMN IF NOT EXISTS admin_email TEXT DEFAULT 'geonimatos31@gmail.com';
@@ -68,7 +68,7 @@ CREATE POLICY "service_role_full_configuracoes_api"
     USING (true)
     WITH CHECK (true);
 
--- 4. Insere ou atualiza o registro oficial soberano da aplicação 300132
+-- 4. Insere ou atualiza o registro oficial soberano da aplicação 306878
 INSERT INTO public.configuracoes_api (
     id,
     contrato,
@@ -85,12 +85,12 @@ INSERT INTO public.configuracoes_api (
     is_configured,
     updated_at
 ) VALUES (
-    'cfg_bb_engecema_300132',
-    '29076',
-    '29076',
-    '300132',
-    '300132',
-    'GX PAGAMENTOS',
+    'cfg_bb_engecema_306878',
+    '99069',
+    '99069',
+    '306878',
+    '306878',
+    'GX PIX28 I99069',
     'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA',
     '05368602000110',
     'geonimatos31@gmail.com',
@@ -101,10 +101,11 @@ INSERT INTO public.configuracoes_api (
     now()
 )
 ON CONFLICT (id) DO UPDATE SET
-    contrato = '29076',
-    numero_contrato = '29076',
-    id_aplicacao = '300132',
-    application_id = '300132',
+    contrato = '99069',
+    numero_contrato = '99069',
+    id_aplicacao = '306878',
+    application_id = '306878',
+    application_name = 'GX PIX28 I99069',
     admin_email = 'geonimatos31@gmail.com',
     admin_name = 'Geoni Clementino Cesar de Matos',
     admin_document = '70781338387',

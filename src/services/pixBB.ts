@@ -62,13 +62,13 @@ export const PIX_BB_CONFIG: PixBBConfig = {
   webhooksEndpoint: "https://api.bb.com.br/pagamentos-lote/v1/webhook",
   webhookCallbackUrl: "https://global-exchange-zecy.onrender.com/api/webhook/pix",
   scope: "pagamentos-lote.requisicao",
-  applicationId: "300132",
-  gxApplicationId: "300132",
-  applicationName: "GX PAGAMENTOS",
-  contractNumber: "29076",
-  numeroContrato: "29076",
-  bbContractId: "29076",
-  webhookIdentificador: "29076",
+  applicationId: "306878",
+  gxApplicationId: "306878",
+  applicationName: "GX PIX28 I99069",
+  contractNumber: "99069",
+  numeroContrato: "99069",
+  bbContractId: "99069",
+  webhookIdentificador: "99069",
   webhookEvento: "PAGAMENTOS-LOTE",
   gwAppKey: "",
 };
@@ -309,7 +309,7 @@ export async function createPixChargeAPI(data: {
   }
 
   // Padrão Soberano EMV Bacen (Chave Pix Engecema CNPJ 05.368.602/0001-10)
-  // A aplicação 300132 utiliza EXCLUSIVAMENTE a API Pagamentos em Lote (V1).
+  // A aplicação 306878 utiliza EXCLUSIVAMENTE a API Pagamentos em Lote (V1).
   const txid = `GX${Date.now().toString(36).toUpperCase()}`;
   return {
     success: true,
@@ -355,15 +355,15 @@ export async function fetchPixDiagnosticsAPI(): Promise<PixDiagnostics> {
     pixKey: PIX_BB_CONFIG.pixKey,
     beneficiary: 'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA',
     cnpj: PIX_BB_CONFIG.formattedCnpj,
-    applicationId: '300132',
-    gxApplicationId: '300132',
-    applicationName: 'GX PAGAMENTOS',
-    contractNumber: '29076',
-    numeroContrato: '29076',
-    contrato: '29076',
-    bbContractId: '29076',
-    identificador: '29076',
-    webhookIdentificador: '29076',
+    applicationId: '306878',
+    gxApplicationId: '306878',
+    applicationName: 'GX PIX28 I99069',
+    contractNumber: '99069',
+    numeroContrato: '99069',
+    contrato: '99069',
+    bbContractId: '99069',
+    identificador: '99069',
+    webhookIdentificador: '99069',
     webhookEvento: 'PAGAMENTOS-LOTE',
     webhookCallbackUrl: EXCLUSIVE_BB_WEBHOOK_URL,
     credentials: {
@@ -385,11 +385,11 @@ export async function fetchPixDiagnosticsAPI(): Promise<PixDiagnostics> {
       suggestedUrl: EXCLUSIVE_BB_WEBHOOK_URL,
       webhookCallbackUrl: EXCLUSIVE_BB_WEBHOOK_URL,
       totalEventsReceived: getLocalWebhookEvents().length,
-      numeroContrato: '29076',
-      bbContractId: '29076',
-      identificador: '29076',
-      webhookIdentificador: '29076',
-      applicationId: '300132',
+      numeroContrato: '99069',
+      bbContractId: '99069',
+      identificador: '99069',
+      webhookIdentificador: '99069',
+      applicationId: '306878',
     },
     activeCharges: 0,
   };
@@ -492,7 +492,7 @@ export async function testBBConnectionAPI(params?: {
       body: JSON.stringify({
         scope: params?.scope || 'pagamentos-lote.requisicao',
         application: params?.application || 'Pagamentos em Lote (V1)',
-        applicationId: params?.applicationId || '300132',
+        applicationId: params?.applicationId || '306878',
         numeroContrato: cleanContract,
         contrato: cleanContract,
         bbContractId: cleanContract,
@@ -538,7 +538,7 @@ export async function testBBConnectionAPI(params?: {
         return {
           success: false,
           message:
-            'Servidor respondeu com status HTTP 502 (Bad Gateway). O Render não conseguiu completar a comunicação mTLS com os servidores do Banco do Brasil. Verifique se: 1) Os certificados mTLS (BB_MTLS_CERT e BB_MTLS_KEY) foram preenchidos corretamente no Render; 2) O escopo "pagamentos-lote.requisicao" está ativo na aplicação 300132 do Portal Developers BB; 3) O IP do servidor não está restrito pelo WAF do Banco do Brasil.',
+            'Servidor respondeu com status HTTP 502 (Bad Gateway). O Render não conseguiu completar a comunicação mTLS com os servidores do Banco do Brasil. Verifique se: 1) Os certificados mTLS (BB_MTLS_CERT e BB_MTLS_KEY) foram preenchidos corretamente no Render; 2) O escopo "pagamentos-lote.requisicao" está ativo na aplicação 306878 do Portal Developers BB; 3) O IP do servidor não está restrito pelo WAF do Banco do Brasil.',
         };
       }
       return {
@@ -602,7 +602,7 @@ export async function diagnoseBBOAuthScopesAPI(customCredentials?: {
       body: JSON.stringify({
         ...(customCredentials || {}),
         scope: customCredentials?.scope || 'pagamentos-lote.requisicao',
-        applicationId: customCredentials?.applicationId || '300132',
+        applicationId: customCredentials?.applicationId || '306878',
         gwAppKey: sanitizeBBGwAppKey(customCredentials?.gwAppKey),
       }),
     });
@@ -627,22 +627,22 @@ export async function diagnoseBBOAuthScopesAPI(customCredentials?: {
 }
 
 /**
- * Normaliza número do contrato oficial BB ENGECEMA (29076), substituindo valor legado (300132) e zeros à esquerda
+ * Normaliza número do contrato oficial BB ENGECEMA (99069), substituindo ID da aplicação e zeros à esquerda
  */
 export function normalizeBBContractNumber(contract?: string | number): string {
-  if (contract === null || contract === undefined) return '29076';
+  if (contract === null || contract === undefined) return '99069';
   const str = String(contract).trim();
-  if (!str || str === '300132') return '29076';
+  if (!str || str === '306878' || str === '300132' || str === '29076') return '99069';
   const digits = str.replace(/\D/g, '');
   const unpadded = digits.replace(/^0+/, '');
-  if (unpadded === '300132') return '29076';
-  return unpadded || '29076';
+  if (unpadded === '306878' || unpadded === '300132' || unpadded === '29076') return '99069';
+  return unpadded || '99069';
 }
 
 export const EXCLUSIVE_BB_WEBHOOK_URL = 'https://global-exchange-zecy.onrender.com/api/webhook/pix';
 
 /**
- * API: Cadastra URL do Webhook no Banco do Brasil utilizando ID de aplicação 300132 (Contrato / Identificador: 29076)
+ * API: Cadastra URL do Webhook no Banco do Brasil utilizando ID de aplicação 306878 (Contrato / Identificador: 99069)
  */
 export async function registerBBWebhookAPI(
   webhookUrl?: string,
@@ -651,8 +651,8 @@ export async function registerBBWebhookAPI(
 ): Promise<{ success: boolean; message: string; numeroContrato?: string; webhookIdentificador?: string; applicationId?: string; webhookCallbackUrl?: string; tokenAttached?: boolean }> {
   try {
     await ensureAdminSessionToken();
-    const cleanContract = normalizeBBContractNumber(contractNumber || PIX_BB_CONFIG.numeroContrato || '29076');
-    const cleanAppId = (applicationId || PIX_BB_CONFIG.applicationId || '300132').trim() || '300132';
+    const cleanContract = normalizeBBContractNumber(contractNumber || PIX_BB_CONFIG.numeroContrato || '99069');
+    const cleanAppId = (applicationId || PIX_BB_CONFIG.applicationId || '306878').trim() || '306878';
     const webhookCallbackUrl = (webhookUrl && webhookUrl.trim()) || EXCLUSIVE_BB_WEBHOOK_URL;
     const res = await fetch('/api/pix/register-webhook', {
       method: 'POST',
@@ -689,7 +689,7 @@ export async function registerBBWebhookAPI(
 }
 
 /**
- * API: Gera / Simula evento de teste de Webhook oficial Developers BB (PAGAMENTOS-LOTE / Contrato 29076)
+ * API: Gera / Simula evento de teste de Webhook oficial Developers BB (PAGAMENTOS-LOTE / Contrato 99069)
  */
 export async function generateTestWebhookAPI(): Promise<{ success: boolean; message: string; event?: any; events?: WebhookEventRecord[] }> {
   try {
@@ -1025,6 +1025,7 @@ export async function updateBBCredentialsAPI(params: {
   scope?: string;
   applicationId?: string;
   gxApplicationId?: string;
+  applicationName?: string;
   numeroContrato?: string;
   contrato?: string;
   bbContractId?: string;
@@ -1078,14 +1079,14 @@ export async function clearBBCredentialsAPI(applicationId?: string): Promise<{
   } catch {}
 
   await ensureAdminSessionToken().catch(() => undefined);
-  const cleanAppId = (applicationId && applicationId.trim()) || '300132';
+  const cleanAppId = (applicationId && applicationId.trim()) || '306878';
   const res = await fetch('/api/pix/clear-credentials', {
     method: 'POST',
     credentials: 'include',
     headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
     body: JSON.stringify({
-      numeroContrato: '29076',
-      bbContractId: '29076',
+      numeroContrato: '99069',
+      bbContractId: '99069',
       applicationId: cleanAppId,
       gxApplicationId: cleanAppId,
     }),

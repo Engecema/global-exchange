@@ -2722,8 +2722,8 @@ export function pixApiDevPlugin(): Plugin {
 
           return sendJson(200, {
             status: 'ONLINE',
-            applicationId: '300132',
-            numeroContrato: '29076',
+            applicationId: '306878',
+            numeroContrato: '99069',
             hasClientId,
             hasClientSecret,
             hasGwAppKey,
@@ -2767,13 +2767,13 @@ export function pixApiDevPlugin(): Plugin {
           const mtlsCertExists = mtlsDiag ? Boolean(mtlsDiag.mtlsCertFound || (hasMtlsCert && !mtlsDiag.certExpired)) : hasMtlsCert;
           const rootCaExists = mtlsDiag ? Boolean(mtlsDiag.rootCaFound) : (pixService?.ROOT_CA_PATH ? fs.existsSync(pixService.ROOT_CA_PATH) : true);
           const hasCredentials = Boolean(hasClientId && hasClientSecret && hasGwAppKey);
-          const rawContract = String(config?.numeroContrato || '29076').trim();
-          const contractStr = !rawContract || rawContract === '300132' ? '29076' : rawContract;
-          const contractNum = parseInt(contractStr, 10) || 29076;
-          const appId = String(config?.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '300132').trim() || '300132';
-          const appName = String(config?.applicationName || process.env.BB_APPLICATION_NAME || 'GX PAGAMENTOS').trim();
-          const rawIdent = String(config?.webhookIdentificador || contractStr || '29076').trim();
-          const webhookIdentificador = !rawIdent || rawIdent === '300132' ? contractStr : rawIdent;
+          const rawContract = String(config?.numeroContrato || '99069').trim();
+          const contractStr = !rawContract || rawContract === '306878' || rawContract === '300132' ? '99069' : rawContract;
+          const contractNum = parseInt(contractStr, 10) || 99069;
+          const appId = String(config?.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '306878').trim() || '306878';
+          const appName = String(config?.applicationName || process.env.BB_APPLICATION_NAME || 'GX PIX28 I99069').trim();
+          const rawIdent = String(config?.webhookIdentificador || contractStr || '99069').trim();
+          const webhookIdentificador = !rawIdent || rawIdent === '306878' || rawIdent === '300132' ? contractStr : rawIdent;
           const webhookCallbackUrl = config?.webhookCallbackUrl || process.env.BB_WEBHOOK_CALLBACK_URL || 'https://global-exchange-zecy.onrender.com/api/webhook/pix';
           const bankWebhooksUrl = config?.webhooksUrl || process.env.BB_WEBHOOKS_URL || `${config?.pagamentosApiUrl || 'https://api.bb.com.br/pagamentos-lote/v1'}/webhook`;
           const webhookSecretConfigured = Boolean(
@@ -2873,9 +2873,9 @@ export function pixApiDevPlugin(): Plugin {
           };
 
           const targetScope = body.scope !== undefined ? String(body.scope).trim() : (process.env.BB_OAUTH_SCOPE || config.scope || 'pagamentos-lote.requisicao');
-          const rawTargetContrato = String(body.numeroContrato || body.contrato || config.numeroContrato || '29076').trim();
-          const targetContrato = !rawTargetContrato || rawTargetContrato === '300132' ? '29076' : rawTargetContrato;
-          const appId = String(body.applicationId || config.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '300132').trim() || '300132';
+          const rawTargetContrato = String(body.numeroContrato || body.contrato || config.numeroContrato || '99069').trim();
+          const targetContrato = !rawTargetContrato || rawTargetContrato === '306878' || rawTargetContrato === '300132' ? '99069' : rawTargetContrato;
+          const appId = String(body.applicationId || config.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '306878').trim() || '306878';
 
           let targetClientId = (body.clientId !== undefined ? body.clientId : (config.clientId || process.env.BB_CLIENT_ID || '')).trim().replace(/^["']|["']$/g, '').replace(/[\r\n\t\s]/g, '');
           let targetClientSecret = (body.clientSecret !== undefined ? body.clientSecret : (config.clientSecret || process.env.BB_CLIENT_SECRET || '')).trim().replace(/^["']|["']$/g, '').replace(/[\r\n\t\s]/g, '');
@@ -2887,7 +2887,7 @@ export function pixApiDevPlugin(): Plugin {
               message: `O Client ID fornecido ('${targetClientId}') é um endereço de e-mail inserido pelo preenchimento automático do navegador! O Client ID do Banco do Brasil deve ser a credencial gerada no Portal Developers do BB.`,
               scope: targetScope,
               numeroContrato: targetContrato,
-              numeroContratoPagamento: parseInt(targetContrato, 10) || 29076,
+              numeroContratoPagamento: parseInt(targetContrato, 10) || 99069,
               contrato: targetContrato,
               bbContractId: targetContrato,
               identificador: targetContrato,
@@ -2905,7 +2905,7 @@ export function pixApiDevPlugin(): Plugin {
                 'Credenciais do Banco do Brasil não configuradas no ambiente. Para autenticar com a API oficial do BB em produção, configure BB_CLIENT_ID, BB_CLIENT_SECRET e BB_GW_APP_KEY nas variáveis de ambiente do Render ou salve pelo painel.',
               scope: targetScope,
               numeroContrato: targetContrato,
-              numeroContratoPagamento: parseInt(targetContrato, 10) || 29076,
+              numeroContratoPagamento: parseInt(targetContrato, 10) || 99069,
               contrato: targetContrato,
               bbContractId: targetContrato,
               identificador: targetContrato,
@@ -2927,7 +2927,7 @@ export function pixApiDevPlugin(): Plugin {
               message: 'Conexão mTLS e autenticação OAuth 2.0 com o Banco do Brasil realizada com SUCESSO!',
               tokenSnippet: token ? `${token.slice(0, 10)}...${token.slice(-6)}` : 'OK',
               numeroContrato: targetContrato,
-              numeroContratoPagamento: parseInt(targetContrato, 10) || 29076,
+              numeroContratoPagamento: parseInt(targetContrato, 10) || 99069,
               contrato: targetContrato,
               bbContractId: targetContrato,
               identificador: targetContrato,
@@ -2955,7 +2955,7 @@ export function pixApiDevPlugin(): Plugin {
               message: 'Falha ao autenticar no Banco do Brasil: ' + errMsg + diagnosticTip,
               scope: targetScope,
               numeroContrato: targetContrato,
-              numeroContratoPagamento: parseInt(targetContrato, 10) || 29076,
+              numeroContratoPagamento: parseInt(targetContrato, 10) || 99069,
               contrato: targetContrato,
               bbContractId: targetContrato,
               identificador: targetContrato,
@@ -2982,17 +2982,17 @@ export function pixApiDevPlugin(): Plugin {
             gwAppKey: credsGwAppKey,
             scope: body.scope !== undefined ? String(body.scope).trim() : (config.scope || 'pagamentos-lote.requisicao'),
           };
-          const appId = String(body.applicationId || config.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '300132').trim() || '300132';
+          const appId = String(body.applicationId || config.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '306878').trim() || '306878';
 
           if (pixService?.diagnoseBBOAuthScopes) {
             const diagResult = await pixService.diagnoseBBOAuthScopes(creds);
-            const rawContract = String(config.numeroContrato || '29076').trim();
-            const contractStr = !rawContract || rawContract === '300132' ? '29076' : rawContract;
+            const rawContract = String(config.numeroContrato || '99069').trim();
+            const contractStr = !rawContract || rawContract === '306878' || rawContract === '300132' ? '99069' : rawContract;
             return sendJson(200, {
               success: diagResult.hasAnySuccess,
               ...diagResult,
               numeroContrato: contractStr,
-              numeroContratoPagamento: parseInt(contractStr, 10) || 29076,
+              numeroContratoPagamento: parseInt(contractStr, 10) || 99069,
               contrato: contractStr,
               bbContractId: contractStr,
               identificador: contractStr,
@@ -3084,15 +3084,15 @@ export function pixApiDevPlugin(): Plugin {
               r.end();
             });
 
-            const rawContract = String(config.numeroContrato || '29076').trim();
-            const contractStr = !rawContract || rawContract === '300132' ? '29076' : rawContract;
-            const appId = String(config.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '300132').trim() || '300132';
+            const rawContract = String(config.numeroContrato || '99069').trim();
+            const contractStr = !rawContract || rawContract === '306878' || rawContract === '300132' ? '99069' : rawContract;
+            const appId = String(config.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '306878').trim() || '306878';
             return sendJson(bbResponse.statusCode || 200, {
               success: bbResponse.statusCode >= 200 && bbResponse.statusCode < 300,
               statusCode: bbResponse.statusCode,
               data: bbResponse.data || bbResponse.raw,
               numeroContrato: contractStr,
-              numeroContratoPagamento: parseInt(contractStr, 10) || 29076,
+              numeroContratoPagamento: parseInt(contractStr, 10) || 99069,
               contrato: contractStr,
               bbContractId: contractStr,
               identificador: contractStr,
@@ -3131,9 +3131,9 @@ export function pixApiDevPlugin(): Plugin {
           if (!gwAppKey) {
             return sendJson(503, { error: 'Configure uma BB_GW_APP_KEY válida no ambiente do servidor.' });
           }
-          const rawContrato = String(config.numeroContrato || '29076').trim();
-          const contrato = !rawContrato || rawContrato === '300132' ? '29076' : rawContrato;
-          const appId = String(config.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '300132').trim() || '300132';
+          const rawContrato = String(config.numeroContrato || '99069').trim();
+          const contrato = !rawContrato || rawContrato === '306878' || rawContrato === '300132' ? '99069' : rawContrato;
+          const appId = String(config.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '306878').trim() || '306878';
 
           if (!token) {
             return sendJson(401, {
@@ -3231,8 +3231,8 @@ export function pixApiDevPlugin(): Plugin {
         if ((pathname === '/api/pix/webhook/generate-test' || pathname === '/api/webhook/generate-test') && req.method === 'POST') {
           const body = await readJsonBody();
           const cfg = pixService?.getBBConfig ? pixService.getBBConfig() : {};
-          const contractStr = String(cfg.numeroContrato || '29076').trim() || '29076';
-          const appId = String(cfg.applicationId || '300132').trim() || '300132';
+          const contractStr = String(cfg.numeroContrato || '99069').trim() || '99069';
+          const appId = String(cfg.applicationId || '306878').trim() || '306878';
           const webhookSecret = pixService?.getBBWebhookSecret
             ? pixService.getBBWebhookSecret()
             : (process.env.BB_WEBHOOK_SECRET || process.env['BB-WEBHOOK-SECRET'] || process.env.BB_WEBHOOK_TOKEN || '').trim();
@@ -3321,9 +3321,9 @@ export function pixApiDevPlugin(): Plugin {
           const rawWebhookUrl = body?.webhookCallbackUrl || body?.webhookUrl || config?.webhookCallbackUrl || process.env.BB_WEBHOOK_CALLBACK_URL;
           const webhookUrl = pixService?.sanitizeWebhookCallbackUrl ? pixService.sanitizeWebhookCallbackUrl(rawWebhookUrl) : String(rawWebhookUrl || 'https://global-exchange-zecy.onrender.com/api/webhook/pix').trim();
           const maskedWebhookUrl = pixService?.maskWebhookSecretInUrl ? pixService.maskWebhookSecretInUrl(webhookUrl) : webhookUrl.replace(/([?&](?:secret|token)=)[^&]+/gi, '$1***');
-          const rawContract = String(body?.numeroContrato || body?.contrato || config?.numeroContrato || '29076').trim();
-          const cleanContract = !rawContract || rawContract === '300132' ? '29076' : rawContract;
-          const appId = String(body?.applicationId || config?.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '300132').trim() || '300132';
+          const rawContract = String(body?.numeroContrato || body?.contrato || config?.numeroContrato || '99069').trim();
+          const cleanContract = !rawContract || rawContract === '306878' || rawContract === '300132' ? '99069' : rawContract;
+          const appId = String(body?.applicationId || config?.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '306878').trim() || '306878';
 
           try {
             if (pixService?.registerBBWebhookUrl) {
@@ -3524,9 +3524,9 @@ export function pixApiDevPlugin(): Plugin {
           if (pixService?.updateRuntimeBBConfig) {
             const updated = pixService.updateRuntimeBBConfig(body);
             const mtlsDiag = pixService?.getMtlsDiagnostics ? pixService.getMtlsDiagnostics() : null;
-            const contractStr = updated.numeroContrato && updated.numeroContrato !== '300132' ? updated.numeroContrato : '29076';
-            const identStr = updated.webhookIdentificador && updated.webhookIdentificador !== '300132' ? updated.webhookIdentificador : contractStr;
-            const appId = String(updated.applicationId || '300132').trim() || '300132';
+            const contractStr = updated.numeroContrato && updated.numeroContrato !== '306878' && updated.numeroContrato !== '300132' ? updated.numeroContrato : '99069';
+            const identStr = updated.webhookIdentificador && updated.webhookIdentificador !== '306878' && updated.webhookIdentificador !== '300132' ? updated.webhookIdentificador : contractStr;
+            const appId = String(updated.applicationId || '306878').trim() || '306878';
             return sendJson(200, {
               success: true,
               message: 'Credenciais e endpoints oficiais do Banco do Brasil atualizados em produção!',
@@ -3536,7 +3536,7 @@ export function pixApiDevPlugin(): Plugin {
               pixKey: updated.pixKey,
               scope: updated.scope,
               numeroContrato: contractStr,
-              numeroContratoPagamento: parseInt(contractStr, 10) || 29076,
+              numeroContratoPagamento: parseInt(contractStr, 10) || 99069,
               contrato: contractStr,
               bbContractId: contractStr,
               identificador: identStr,
@@ -3545,7 +3545,7 @@ export function pixApiDevPlugin(): Plugin {
               webhookCallbackUrl: updated.webhookCallbackUrl || 'https://global-exchange-zecy.onrender.com/api/webhook/pix',
               applicationId: appId,
               gxApplicationId: appId,
-              applicationName: updated.applicationName || 'GX PAGAMENTOS',
+              applicationName: updated.applicationName || 'GX PIX28 I99069',
               certificates: mtlsDiag || undefined,
               endpoints: {
                 apiUrl: updated.apiUrl,
@@ -3567,8 +3567,8 @@ export function pixApiDevPlugin(): Plugin {
           process.env.BB_CLIENT_SECRET = '';
           process.env.BB_GW_APP_KEY = '';
           process.env.GW_DEV_APP_KEY = '';
-          const appId = String(cfg?.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '300132').trim() || '300132';
-          const contractStr = String(cfg?.numeroContrato || '29076').trim() || '29076';
+          const appId = String(cfg?.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '306878').trim() || '306878';
+          const contractStr = String(cfg?.numeroContrato || '99069').trim() || '99069';
           return sendJson(200, {
             success: true,
             message: 'Credenciais BB (Client ID, Client Secret e Developer Key) foram totalmente zeradas e isoladas no backend!',
@@ -3576,7 +3576,7 @@ export function pixApiDevPlugin(): Plugin {
             hasClientSecret: false,
             hasGwAppKey: false,
             numeroContrato: contractStr,
-            numeroContratoPagamento: parseInt(contractStr, 10) || 29076,
+            numeroContratoPagamento: parseInt(contractStr, 10) || 99069,
             contrato: contractStr,
             bbContractId: contractStr,
             identificador: contractStr,
@@ -3695,7 +3695,7 @@ export function pixApiDevPlugin(): Plugin {
           }
         }
 
-        // 9. Endpoints Oficiais de Webhook (Pagamentos em Lote v1 - Contrato 29076 / Identificador 29076 / App 300132)
+        // 9. Endpoints Oficiais de Webhook (Pagamentos em Lote v1 - Contrato 99069 / Identificador 99069 / App 306878)
         if (
           pathname === '/api/webhook/pagamentos' ||
           pathname === '/api/webhook/pagamentos-lote' ||
@@ -3710,17 +3710,17 @@ export function pixApiDevPlugin(): Plugin {
           pathname === '/webhook'
         ) {
           const config = pixService?.getBBConfig ? pixService.getBBConfig() : null;
-          const rawContract = String(config?.numeroContrato || '29076').trim();
-          const contractStr = !rawContract || rawContract === '300132' ? '29076' : rawContract;
-          const contractNum = parseInt(contractStr, 10) || 29076;
+          const rawContract = String(config?.numeroContrato || '99069').trim();
+          const contractStr = !rawContract || rawContract === '306878' || rawContract === '300132' ? '99069' : rawContract;
+          const contractNum = parseInt(contractStr, 10) || 99069;
           const webhookEvento = 'PAGAMENTOS-LOTE';
-          const rawIdent = String(config?.webhookIdentificador || contractStr || '29076').trim();
-          const webhookIdentificador = !rawIdent || rawIdent === '300132' ? contractStr : rawIdent;
+          const rawIdent = String(config?.webhookIdentificador || contractStr || '99069').trim();
+          const webhookIdentificador = !rawIdent || rawIdent === '306878' || rawIdent === '300132' ? contractStr : rawIdent;
           const webhookCallbackUrl = config?.webhookCallbackUrl || process.env.BB_WEBHOOK_CALLBACK_URL || 'https://global-exchange-zecy.onrender.com/api/webhook/pix';
           const corporateName = String(config?.corporateName || 'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA').trim();
           const companyCnpj = String(config?.companyCnpj || '05368602000110').trim();
-          const applicationId = String(config?.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '300132').trim() || '300132';
-          const applicationName = String(config?.applicationName || process.env.BB_APPLICATION_NAME || 'GX PAGAMENTOS').trim();
+          const applicationId = String(config?.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '306878').trim() || '306878';
+          const applicationName = String(config?.applicationName || process.env.BB_APPLICATION_NAME || 'GX PIX28 I99069').trim();
           const envStatus = String(config?.envStatus || process.env.BB_ENV_STATUS || 'PRODUÇÃO ATIVA').trim();
 
           // Proteção contra Ataques de Negação de Serviço (DoS / Flooding) por IP
@@ -3768,7 +3768,7 @@ export function pixApiDevPlugin(): Plugin {
             const payload = await readJsonBody();
 
             // Verificação estrita se houver identificador no payload
-            if (payload && payload.identificador && !['29076', contractStr].includes(String(payload.identificador).trim())) {
+            if (payload && payload.identificador && !['99069', contractStr].includes(String(payload.identificador).trim())) {
               console.warn(`[Webhook BB] Identificador recebido (${payload.identificador}) difere do Contrato (${contractStr}).`);
             }
 
@@ -3997,7 +3997,7 @@ export function pixApiDevPlugin(): Plugin {
           }
         }
 
-        // 9.9. Status Soberano do Administrador Geral no Supabase (Contrato: 29076 | Aplicação: 300132)
+        // 9.9. Status Soberano do Administrador Geral no Supabase (Contrato: 99069 | Aplicação: 306878)
         if ((pathname === '/api/admin/master-status' || pathname === '/api/admin/check-master' || pathname === '/api/admin/check-status') && req.method === 'GET') {
           const supabaseUrl = (process.env.GX_SUPABASE_URL || 'https://odbbtgkxgiqlfhcepwuj.supabase.co').replace(/\/+$/, '');
           const pubKey = process.env.GX_SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_22fzrMlPYyCnPUceg1b04g_ChyHEv97';
@@ -4016,7 +4016,7 @@ export function pixApiDevPlugin(): Plugin {
                 ...(apiKey.startsWith('eyJ') ? { Authorization: `Bearer ${apiKey}` } : {}),
               };
               const sbRes = await fetch(
-                `${supabaseUrl}/rest/v1/configuracoes_api?or=(contrato.eq.29076,numero_contrato.eq.29076,id_aplicacao.eq.300132)&select=*`,
+                `${supabaseUrl}/rest/v1/configuracoes_api?or=(contrato.eq.99069,numero_contrato.eq.99069,id_aplicacao.eq.306878)&select=*`,
                 {
                   headers: masterHeaders,
                   signal: AbortSignal.timeout(3500),
@@ -4063,15 +4063,15 @@ export function pixApiDevPlugin(): Plugin {
             configured: true,
             exists: true,
             isRegistered: true,
-            contrato: '29076',
-            numeroContrato: '29076',
-            numeroContratoPagamento: 29076,
-            bbContractId: '29076',
-            identificador: '29076',
-            webhookIdentificador: '29076',
-            gxApplicationId: '300132',
-            applicationId: '300132',
-            applicationName: 'GX PAGAMENTOS',
+            contrato: '99069',
+            numeroContrato: '99069',
+            numeroContratoPagamento: 99069,
+            bbContractId: '99069',
+            identificador: '99069',
+            webhookIdentificador: '99069',
+            gxApplicationId: '306878',
+            applicationId: '306878',
+            applicationName: 'GX PIX28 I99069',
             admin: {
               email: maskEmail(configRow?.admin_email || 'geonimatos31@gmail.com'),
               name: configRow?.admin_name ? String(configRow.admin_name).split(' ')[0] + ' (Administrador)' : 'Administrador Geral',

@@ -159,7 +159,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [isDiagnosingScopes, setIsDiagnosingScopes] = useState<boolean>(false);
   const [scopeDiagResult, setScopeDiagResult] = useState<any>(null);
   const [bbScope, setBbScope] = useState<string>('pagamentos-lote.requisicao');
-  const [bbApplicationId, setBbApplicationId] = useState<string>('300132');
+  const [bbApplicationId, setBbApplicationId] = useState<string>('306878');
+  const [bbApplicationName, setBbApplicationName] = useState<string>('GX PIX28 I99069');
   const [webhookUrlInput, setWebhookUrlInput] = useState<string>('https://global-exchange-zecy.onrender.com/api/webhook/pix');
   const [bbApiUrl, setBbApiUrl] = useState<string>('https://api.bb.com.br');
   const [bbIpUrl, setBbIpUrl] = useState<string>('https://api.bb.com.br');
@@ -170,9 +171,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [bbContractNumber, setBbContractNumber] = useState<string>(() => {
     try {
       const stored = localStorage.getItem('gx_bb_contract_number');
-      if (!stored || stored === '300132') return '29076';
+      if (!stored || stored === '306878' || stored === '300132' || stored === '29076') return '99069';
       return stored;
-    } catch { return '29076'; }
+    } catch { return '99069'; }
   });
   const [bbClientId, setBbClientId] = useState<string>(() => {
     try {
@@ -236,7 +237,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setSecurityDialog({
       type: 'clear_all_credentials',
       title: 'Zerar Credenciais do Banco do Brasil',
-      description: `ATENÇÃO: Deseja realmente zerar e isolar todas as credenciais do Banco do Brasil (Client ID, Client Secret e Developer Key)? Esta ação limpará os campos da tela, o armazenamento local do navegador e enviará uma requisição ao backend e banco de dados para forçar o reset total para a aplicação ${bbApplicationId.trim() || '300132'} (Contrato ${normalizeBBContractNumber(bbContractNumber)}).`,
+      description: `ATENÇÃO: Deseja realmente zerar e isolar todas as credenciais do Banco do Brasil (Client ID, Client Secret e Developer Key)? Esta ação limpará os campos da tela, o armazenamento local do navegador e enviará uma requisição ao backend e banco de dados para forçar o reset total para a aplicação ${bbApplicationId.trim() || '306878'} (Contrato ${normalizeBBContractNumber(bbContractNumber)}).`,
       confirmText: 'Confirmar Reset Total',
       confirmVariant: 'danger',
     });
@@ -283,7 +284,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setIsSavingBBEndpoints(true);
     try {
       const cleanContract = normalizeBBContractNumber(bbContractNumber);
-      const cleanAppId = bbApplicationId.trim() || '300132';
+      const cleanAppId = bbApplicationId.trim() || '306878';
+      const cleanAppName = bbApplicationName.trim() || 'GX PIX28 I99069';
       const cleanScope = bbScope.trim() || 'pagamentos-lote.requisicao';
       const cleanWebhookCallback = webhookUrlInput.trim() || 'https://global-exchange-zecy.onrender.com/api/webhook/pix';
       let cleanClientId = bbClientId.trim().replace(/^["']|["']$/g, '');
@@ -322,6 +324,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         webhookIdentificador: cleanContract,
         applicationId: cleanAppId,
         gxApplicationId: cleanAppId,
+        applicationName: cleanAppName,
         scope: cleanScope,
         clientId: cleanClientId || undefined,
         clientSecret: cleanClientSecret || undefined,
@@ -331,6 +334,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       });
       setBbContractNumber(cleanContract);
       setBbApplicationId(res.applicationId || cleanAppId);
+      setBbApplicationName(res.applicationName || cleanAppName);
       setBbScope(res.scope || cleanScope);
       if (res.webhookCallbackUrl) setWebhookUrlInput(res.webhookCallbackUrl);
       if (bbMtlsCert.trim() || bbMtlsKey.trim()) {
@@ -442,7 +446,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       if (diag) {
         setPixDiag(diag);
         if (diag.applicationId || diag.gxApplicationId) {
-          setBbApplicationId(String(diag.applicationId || diag.gxApplicationId).trim() || '300132');
+          const rawAppId = String(diag.applicationId || diag.gxApplicationId).trim();
+          setBbApplicationId(!rawAppId || rawAppId === '300132' ? '306878' : rawAppId);
+        }
+        if (diag.applicationName) {
+          const rawAppName = String(diag.applicationName).trim();
+          setBbApplicationName(!rawAppName || rawAppName === 'GX PAGAMENTOS' ? 'GX PIX28 I99069' : rawAppName);
         }
         if (diag.scope) {
           setBbScope(diag.scope);
@@ -807,7 +816,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           sessionStorage.removeItem('gx_bb_gw_app_key');
         } catch {}
 
-        const res = await clearBBCredentialsAPI(bbApplicationId.trim() || '300132');
+        const res = await clearBBCredentialsAPI(bbApplicationId.trim() || '306878');
         showFeedback('success', res.message || 'Ambiente isolado: todas as credenciais foram limpas no frontend, backend e nuvem!');
         const diag = await fetchPixDiagnosticsAPI();
         if (diag) setPixDiag(diag);
@@ -920,7 +929,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setTestBbResult(null);
     try {
       const cleanContract = normalizeBBContractNumber(bbContractNumber);
-      const cleanAppId = bbApplicationId.trim() || '300132';
+      const cleanAppId = bbApplicationId.trim() || '306878';
       const cleanScope = bbScope.trim() || 'pagamentos-lote.requisicao';
       const appLabel = 'Pagamentos em Lote (V1)';
       let cleanClientId = bbClientId.trim();
@@ -947,9 +956,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
 
       const res = await testBBConnectionAPI({
-        numeroContrato: cleanContract || '29076',
-        contrato: cleanContract || '29076',
-        bbContractId: cleanContract || '29076',
+        numeroContrato: cleanContract || '99069',
+        contrato: cleanContract || '99069',
+        bbContractId: cleanContract || '99069',
         applicationId: cleanAppId,
         scope: cleanScope,
         application: appLabel,
@@ -976,7 +985,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setIsDiagnosingScopes(true);
     setScopeDiagResult(null);
     try {
-      const cleanAppId = bbApplicationId.trim() || '300132';
+      const cleanAppId = bbApplicationId.trim() || '306878';
       const cleanScope = bbScope.trim() || 'pagamentos-lote.requisicao';
       const safeGwAppKey = bbGwAppKey.trim().toLowerCase();
       const res = await diagnoseBBOAuthScopesAPI({
@@ -1006,8 +1015,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return;
     }
     try {
-      const cleanContract = normalizeBBContractNumber(bbContractNumber || '29076');
-      const cleanAppId = bbApplicationId.trim() || '300132';
+      const cleanContract = normalizeBBContractNumber(bbContractNumber || '99069');
+      const cleanAppId = bbApplicationId.trim() || '306878';
       const res = await registerBBWebhookAPI(webhookUrlInput.trim(), cleanContract, cleanAppId);
       showFeedback(
         res.success ? 'success' : 'error',
@@ -1999,7 +2008,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     Banco do Brasil Developers · BaaS Produção
                   </h3>
                   <p className="text-xs text-[#848e9c]">
-                    Aplicação Ativa: <span className="text-[#f0b90b] font-semibold">Pagamentos em Lote (V1) · App {bbApplicationId || '300132'}</span>
+                    Aplicação Ativa: <span className="text-[#f0b90b] font-semibold">Pagamentos em Lote (V1) · App {bbApplicationId || '306878'}</span>
                   </p>
                 </div>
                 <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#02c076]/10 text-[#02c076] border border-[#02c076]/30">
@@ -2018,7 +2027,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#848e9c]">Aplicação / Gateway BB:</span>
-                  <span className="font-semibold text-[#f0b90b]">{pixDiag?.applicationName || 'GX PAGAMENTOS'} (ID: {bbApplicationId || '300132'})</span>
+                  <span className="font-semibold text-[#f0b90b]">{bbApplicationName || pixDiag?.applicationName || 'GX PIX28 I99069'} (ID: {bbApplicationId || '306878'})</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#848e9c]">Escopo OAuth 2.0:</span>
@@ -2104,7 +2113,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   Parâmetros de Contrato e Aplicação BB (Pagamentos em Lote v1)
                 </span>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
                       <label className="text-[11px] text-[#848e9c] block font-medium">
@@ -2112,10 +2121,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </label>
                       <button
                         type="button"
-                        onClick={() => setBbContractNumber('29076')}
+                        onClick={() => setBbContractNumber('99069')}
                         className="text-[10px] text-[#02c076] font-mono hover:underline cursor-pointer"
                       >
-                        Padrão: 29076
+                        Padrão: 99069
                       </button>
                     </div>
                     <input
@@ -2133,10 +2142,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </label>
                       <button
                         type="button"
-                        onClick={() => setBbApplicationId('300132')}
+                        onClick={() => setBbApplicationId('306878')}
                         className="text-[10px] text-[#38bdf8] font-mono hover:underline cursor-pointer"
                       >
-                        Padrão: 300132
+                        Padrão: 306878
                       </button>
                     </div>
                     <input
@@ -2146,9 +2155,30 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       className="w-full px-3 py-1.5 bg-[#1e2329] border border-[#2f343b] rounded text-xs font-mono text-[#38bdf8] font-bold focus:outline-none focus:border-[#f0b90b]"
                     />
                   </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[11px] text-[#848e9c] block font-medium">
+                        Nome da Aplicação:
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setBbApplicationName('GX PIX28 I99069')}
+                        className="text-[10px] text-[#f0b90b] font-mono hover:underline cursor-pointer"
+                      >
+                        Padrão: GX PIX28 I99069
+                      </button>
+                    </div>
+                    <input
+                      type="text"
+                      value={bbApplicationName}
+                      onChange={(e) => setBbApplicationName(e.target.value)}
+                      className="w-full px-3 py-1.5 bg-[#1e2329] border border-[#2f343b] rounded text-xs font-mono text-[#f0b90b] font-bold focus:outline-none focus:border-[#f0b90b]"
+                    />
+                  </div>
                 </div>
                 <p className="text-[10px] text-[#848e9c] leading-relaxed">
-                  💡 Contrato vigente: <strong>{normalizeBBContractNumber(bbContractNumber)}</strong> · Evento Webhook: <strong>PAGAMENTOS-LOTE</strong> · Se você criou uma nova aplicação no Portal Developers BB para o contrato 29076, atualize também o <strong>BB_APPLICATION_ID</strong> acima se diferente de 300132.
+                  💡 Contrato vigente: <strong>{normalizeBBContractNumber(bbContractNumber)}</strong> · Evento Webhook: <strong>PAGAMENTOS-LOTE</strong> · Se você criou uma nova aplicação no Portal Developers BB para o contrato 99069, atualize também o <strong>BB_APPLICATION_ID</strong> acima se diferente de 306878.
                 </p>
 
               <div className="space-y-1">
@@ -2236,7 +2266,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </span>
                 </div>
                 <p className="text-[10px] text-[#848e9c] leading-relaxed">
-                  A aplicação <strong>GX PAGAMENTOS (ID: {bbApplicationId || '300132'})</strong> da ENGECEMA opera com a API <strong>Pagamentos em Lote (V1)</strong> (escopo padrão <code>pagamentos-lote.requisicao</code>). Ajuste o escopo acima se novas permissões forem habilitadas no Portal Developers BB.
+                  A aplicação <strong>{bbApplicationName || 'GX PIX28 I99069'} (ID: {bbApplicationId || '306878'})</strong> da ENGECEMA opera com a API <strong>Pagamentos em Lote (V1)</strong> (escopo padrão <code>pagamentos-lote.requisicao</code>). Ajuste o escopo acima se novas permissões forem habilitadas no Portal Developers BB.
                 </p>
               </div>
 
@@ -2244,7 +2274,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-[#f0b90b] flex items-center gap-1.5">
                     <Key className="w-3.5 h-3.5" />
-                    Credenciais Banco do Brasil (Aplicação {bbApplicationId || '300132'})
+                    Credenciais Banco do Brasil (Aplicação {bbApplicationId || '306878'})
                   </span>
                   <span className="text-[10px] text-[#848e9c]">Sincronização em tempo real</span>
                 </div>
@@ -2440,7 +2470,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   onClick={handleClearAllCredentials}
                   disabled={isSavingBBEndpoints || isClearingCredentials}
                   className="py-2 bg-[#cf304a]/20 hover:bg-[#cf304a]/30 border border-[#cf304a]/40 text-[#cf304a] text-xs font-bold rounded-lg transition flex items-center justify-center gap-1.5 cursor-pointer shadow"
-                  title={`Limpa visualmente e envia requisição ao backend e banco para resetar 100% das credenciais da aplicação ${bbApplicationId || '300132'} e contrato ${normalizeBBContractNumber(bbContractNumber)}`}
+                  title={`Limpa visualmente e envia requisição ao backend e banco para resetar 100% das credenciais da aplicação ${bbApplicationId || '306878'} e contrato ${normalizeBBContractNumber(bbContractNumber)}`}
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   {isClearingCredentials ? 'Zerando...' : 'Zerar Credenciais (Isolamento)'}
@@ -2506,7 +2536,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </p>
                   <div className="pl-6 pt-1 flex flex-wrap items-center justify-between gap-2 border-t border-[#2f343b]/60 text-[10px] text-[#848e9c] font-mono">
                     <div className="flex flex-wrap gap-x-4 gap-y-1">
-                      <span>Aplicação: <strong className="text-[#f0b90b]">{testBbResult.application || 'Pagamentos em Lote (V1)'} (ID: {testBbResult.applicationId || bbApplicationId || '300132'})</strong></span>
+                      <span>Aplicação: <strong className="text-[#f0b90b]">{testBbResult.application || 'Pagamentos em Lote (V1)'} (ID: {testBbResult.applicationId || bbApplicationId || '306878'})</strong></span>
                       <span>Escopo Exclusivo: <strong className="text-[#eaecef]">{testBbResult.scope || bbScope || 'pagamentos-lote.requisicao'}</strong></span>
                       <span>Contrato / Identificador: <strong className="text-[#02c076]">{testBbResult.numeroContrato || normalizeBBContractNumber(bbContractNumber)}</strong></span>
                     </div>
@@ -2526,7 +2556,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <div className="font-bold text-[#38bdf8] flex items-center justify-between">
                     <span>Relatório de Diagnóstico · API Pagamentos em Lote (V1):</span>
                     <div className="flex items-center gap-2">
-                      <span className="text-[10px] text-[#848e9c] font-mono">Aplicação {bbApplicationId || '300132'}</span>
+                      <span className="text-[10px] text-[#848e9c] font-mono">Aplicação {bbApplicationId || '306878'}</span>
                       <button
                         type="button"
                         onClick={() => setScopeDiagResult(null)}
@@ -2585,10 +2615,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             Acesse o menu: <strong>Segurança &gt; API Banco do Brasil &gt; Autorizar Aplicação</strong>.
                           </li>
                           <li>
-                            Localize a aplicação <strong>GX PAGAMENTOS (ID: {bbApplicationId || '300132'})</strong> vinculada ao Contrato <strong>{normalizeBBContractNumber(bbContractNumber)}</strong> e aprove a liberação de escopo em Produção.
+                            Localize a aplicação <strong>{bbApplicationName || 'GX PIX28 I99069'} (ID: {bbApplicationId || '306878'})</strong> vinculada ao Contrato <strong>{normalizeBBContractNumber(bbContractNumber)}</strong> e aprove a liberação de escopo em Produção.
                           </li>
                           <li>
-                            <strong>Portal Developers BB:</strong> Em <a href="https://developers.bb.com.br" target="_blank" rel="noreferrer" className="text-[#38bdf8] underline">developers.bb.com.br</a>, em <em>Minhas Aplicações &gt; GX PAGAMENTOS (ID: {bbApplicationId || '300132'})</em>, certifique-se de que a API única e exclusiva vinculada é <strong>Pagamentos em Lote (V1)</strong> com o escopo <code>{bbScope || 'pagamentos-lote.requisicao'}</code> em Produção.
+                            <strong>Portal Developers BB:</strong> Em <a href="https://developers.bb.com.br" target="_blank" rel="noreferrer" className="text-[#38bdf8] underline">developers.bb.com.br</a>, em <em>Minhas Aplicações &gt; {bbApplicationName || 'GX PIX28 I99069'} (ID: {bbApplicationId || '306878'})</em>, certifique-se de que a API única e exclusiva vinculada é <strong>Pagamentos em Lote (V1)</strong> com o escopo <code>{bbScope || 'pagamentos-lote.requisicao'}</code> em Produção.
                           </li>
                         </ol>
                       </div>
@@ -2623,7 +2653,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </button>
               </div>
               <p className="text-[10px] text-[#848e9c] leading-tight">
-                Esta URL de retorno (Callback · BB_WEBHOOK_CALLBACK_URL) recebe notificações do Banco do Brasil sob o Contrato ENGECEMA {normalizeBBContractNumber(bbContractNumber)} (Aplicação {bbApplicationId || '300132'}).
+                Esta URL de retorno (Callback · BB_WEBHOOK_CALLBACK_URL) recebe notificações do Banco do Brasil sob o Contrato ENGECEMA {normalizeBBContractNumber(bbContractNumber)} (Aplicação {bbApplicationId || '306878'}).
               </p>
             </div>
           </div>
@@ -2760,19 +2790,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <Key className="w-3.5 h-3.5" />
                     [Sistema & Gateway BB]
                   </span>
-                  <span className="text-[9px] font-mono text-[#38bdf8] bg-[#38bdf8]/10 px-1.5 py-0.5 rounded">App {bbApplicationId || '300132'}</span>
+                  <span className="text-[9px] font-mono text-[#38bdf8] bg-[#38bdf8]/10 px-1.5 py-0.5 rounded">App {bbApplicationId || '306878'}</span>
                 </div>
                 <div className="space-y-1.5 text-xs">
                   <div>
                     <span className="text-[10px] text-[#848e9c] block font-mono">BB_APPLICATION_ID:</span>
                     <span className="font-mono font-bold text-[#eaecef] text-[11px]">
-                      {bbApplicationId || '300132'}
+                      {bbApplicationId || '306878'}
                     </span>
                   </div>
                   <div>
                     <span className="text-[10px] text-[#848e9c] block font-mono">BB_APPLICATION_NAME:</span>
                     <span className="font-semibold text-[#38bdf8] text-[11px]">
-                      {pixDiag?.applicationName || 'GX PAGAMENTOS'}
+                      {bbApplicationName || pixDiag?.applicationName || 'GX PIX28 I99069'}
                     </span>
                   </div>
                   <div>
@@ -2854,7 +2884,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <span>Instruções para salvar no Portal Developers Banco do Brasil (developers.bb.com.br):</span>
               </div>
               <p className="text-[11px] leading-relaxed">
-                Ao cadastrar o Webhook no portal Developers BB na aplicação <strong>{bbApplicationId || '300132'} ({pixDiag?.applicationName || 'GX PAGAMENTOS'})</strong>:
+                Ao cadastrar o Webhook no portal Developers BB na aplicação <strong>{bbApplicationId || '306878'} ({bbApplicationName || pixDiag?.applicationName || 'GX PIX28 I99069'})</strong>:
               </p>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-2 font-mono text-[11px]">
                 <div className="p-2 bg-[#1e2329] rounded border border-[#2f343b]">
@@ -2894,7 +2924,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="px-3 py-1.5 bg-[#02c076] hover:bg-[#02a062] text-black font-bold text-xs rounded-lg transition flex items-center gap-1.5 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shadow"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isGeneratingWebhook ? 'animate-spin' : ''}`} />
-                  <span>{isGeneratingWebhook ? 'Gerando...' : 'Gerar / Salvar Evento de Teste (29076)'}</span>
+                  <span>{isGeneratingWebhook ? 'Gerando...' : 'Gerar / Salvar Evento de Teste (99069)'}</span>
                 </button>
 
                 <button
@@ -2928,7 +2958,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <div className="max-w-md mx-auto space-y-1">
                   <h4 className="text-sm font-bold text-[#eaecef]">Nenhum evento registrado no momento</h4>
                   <p className="text-xs text-[#848e9c]">
-                    O endpoint de Webhook está 100% ativo e pronto para receber handshakes (GET, PUT, OPTIONS) e notificações (POST) do Banco do Brasil sob o Contrato <strong>{normalizeBBContractNumber(bbContractNumber)}</strong> (Aplicação {bbApplicationId || '300132'} · Evento PAGAMENTOS-LOTE).
+                    O endpoint de Webhook está 100% ativo e pronto para receber handshakes (GET, PUT, OPTIONS) e notificações (POST) do Banco do Brasil sob o Contrato <strong>{normalizeBBContractNumber(bbContractNumber)}</strong> (Aplicação {bbApplicationId || '306878'} · Evento PAGAMENTOS-LOTE).
                   </p>
                 </div>
                 <div className="pt-2">
@@ -2962,16 +2992,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     {webhookEvents.map((ev: any, idx: number) => {
                       const dateStr = ev.receivedAt || ev.timestamp || new Date().toISOString();
                       const eventType = ev.eventType || ev.tipoEvento || ev.evento || 'PAGAMENTOS-LOTE';
-                      const ident = ev.identificador || '29076';
-                      const contract = ev.numeroContrato || ev.contrato || ev.bbContractId || '29076';
-                      const appId = ev.applicationId || '300132';
+                      const ident = ev.identificador || '99069';
+                      const contract = ev.numeroContrato || ev.contrato || ev.bbContractId || '99069';
+                      const appId = ev.applicationId || '306878';
                       const val = ev.valorPagamento !== undefined ? ev.valorPagamento : (ev.valor || ev.value || ev.amount || 0);
                       const status = ev.textoEstado || ev.status || 'PROCESSADO (HTTP 200)';
                       const reqNum = ev.numeroRequisicao || ev.numeroRequisicaoPagamento || '—';
                       const idPgto = ev.codigoIdentificadorPagamento || ev.identificacaoPagamento || ident;
                       const favorecido = ev.nomeDoFavorecido || ev.favorecido || ev.payerName || 'Banco do Brasil BaaS';
                       const tipoPgto = ev.descricaoTipoPagamento || ev.tipo || 'Pagamentos em Lote (V1)';
-                      const isValidationEvent = Boolean(ev.isTest || ev.source?.includes('Validação') || ev.source?.includes('App 300132') || reqNum === '147999');
+                      const isValidationEvent = Boolean(ev.isTest || ev.source?.includes('Validação') || ev.source?.includes('App 306878') || reqNum === '147999');
 
                       return (
                         <tr key={ev.id || idx} className="hover:bg-[#0b0e11]/60 transition">
@@ -2987,7 +3017,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               </span>
                               {isValidationEvent && (
                                 <span className="text-[9px] font-mono text-[#38bdf8] font-bold">
-                                  ● Validação BB (App 300132)
+                                  ● Validação BB (App 306878)
                                 </span>
                               )}
                             </div>
@@ -3081,7 +3111,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </div>
                     <div className="p-2 bg-[#0b0e11] rounded border border-[#2f343b]">
                       <span className="text-[10px] text-[#848e9c] block">Aplicação BB:</span>
-                      <span className="font-bold text-[#eaecef]">300132</span>
+                      <span className="font-bold text-[#eaecef]">{bbApplicationId || '306878'}</span>
                     </div>
                   </div>
 

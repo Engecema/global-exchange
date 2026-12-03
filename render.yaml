@@ -39,21 +39,21 @@ services:
       - key: COMPANY_CNPJ
         value: "05368602000110"
       - key: BB_APPLICATION_ID
-        value: "300132"
+        value: "306878"
       - key: GX_APPLICATION_ID
-        value: "300132"
+        value: "306878"
       - key: BB_CONTRACT_ID
-        value: "29076"
+        value: "99069"
       - key: BB_APPLICATION_NAME
-        value: "GX PAGAMENTOS"
+        value: "GX PIX28 I99069"
       - key: BB_ENV_STATUS
         value: "PRODUÇÃO ATIVA"
       - key: BB_NUMERO_CONTRATO
-        value: "29076"
+        value: "99069"
       - key: BB_WEBHOOK_EVENTO
         value: "PAGAMENTOS-LOTE"
       - key: BB_WEBHOOK_IDENTIFICADOR
-        value: "29076"
+        value: "99069"
       - key: BB_PAGAMENTOS_API_URL
         value: "https://api.bb.com.br/pagamentos-lote/v1"
       - key: BB_WEBHOOKS_URL

@@ -168,16 +168,16 @@ function formatBBErrorMessage(statusCode, rawBody) {
 
     if (msg) {
       if (msg.includes('invalid_scope') || msg.includes('Cliente nao possui autorizacao')) {
-        msg += ' [DIAGNÓSTICO BB]: O Banco do Brasil retornou invalid_scope. Verifique no Gerenciador Financeiro BB PJ (aapj.bb.com.br > Segurança > API Banco do Brasil > Autorizar Aplicação) se a aplicação atual está vinculada e autorizada em Produção para o contrato vigente (29076).';
+        msg += ' [DIAGNÓSTICO BB]: O Banco do Brasil retornou invalid_scope. Verifique no Gerenciador Financeiro BB PJ (aapj.bb.com.br > Segurança > API Banco do Brasil > Autorizar Aplicação) se a aplicação atual está vinculada e autorizada em Produção para o contrato vigente (99069).';
       } else if (msg.includes('invalid_client') || msg.includes('Bad credentials') || statusCode === 401) {
-        msg += ' [DIAGNÓSTICO BB]: Credenciais rejeitadas pelo OAuth BB (invalid_client). Confirme se BB_CLIENT_ID, BB_CLIENT_SECRET e BB_GW_APP_KEY correspondem à nova aplicação gerada para o Contrato 29076 no Developers BB.';
+        msg += ' [DIAGNÓSTICO BB]: Credenciais rejeitadas pelo OAuth BB (invalid_client). Confirme se BB_CLIENT_ID, BB_CLIENT_SECRET e BB_GW_APP_KEY correspondem à nova aplicação gerada para o Contrato 99069 no Developers BB.';
       }
       return msg;
     }
   } catch {}
   let result = str.length > 300 ? str.slice(0, 300) + '...' : str;
   if (result.includes('invalid_scope') || result.includes('Cliente nao possui autorizacao')) {
-    result += ' [DIAGNÓSTICO BB]: Autorize a aplicação no Gerenciador Financeiro BB PJ (aapj.bb.com.br > Segurança > API Banco do Brasil > Autorizar Aplicação) para o Contrato 29076.';
+    result += ' [DIAGNÓSTICO BB]: Autorize a aplicação no Gerenciador Financeiro BB PJ (aapj.bb.com.br > Segurança > API Banco do Brasil > Autorizar Aplicação) para o Contrato 99069.';
   }
   return result;
 }
@@ -244,13 +244,13 @@ function resolveCertOrKey(val) {
 }
 
 // Normalização dos identificadores oficiais Banco do Brasil (ENGECEMA)
-// Contrato: 29076 | Aplicação: 300132 | Webhook Identificador: 29076
-function normalizeBBContractNumber(val, fallback = '29076') {
+// Contrato: 99069 | Aplicação: 306878 | Webhook Identificador: 99069
+function normalizeBBContractNumber(val, fallback = '99069') {
   if (val === null || val === undefined) return fallback;
   const str = String(val).trim();
   const digits = str.replace(/\D/g, '');
   const unpadded = digits.replace(/^0+/, '');
-  if (!unpadded || unpadded === '300132') return fallback;
+  if (!unpadded || unpadded === '306878' || unpadded === '300132') return fallback;
   return unpadded || fallback;
 }
 
@@ -302,14 +302,14 @@ function getBBConfig() {
   ).trim().replace(/\D/g, '') || '05368602000110';
 
   // Amarração de Contratos e Canais de Transmissão Oficiais (ENGECEMA)
-  // Contrato: 29076 | Aplicação: 300132 | Webhook Identificador: 29076
+  // Contrato: 99069 | Aplicação: 306878 | Webhook Identificador: 99069
   let numeroContrato = normalizeBBContractNumber(
     process.env.BB_CONTRACT_ID ||
     process.env.BB_NUMERO_CONTRATO ||
     process.env.BB_CONTRATO ||
     process.env.BB_NUMERO_CONTRATO_PAGAMENTO ||
     process.env.BB_CONTRACT_NUMBER ||
-    '29076'
+    '99069'
   );
 
   let webhookIdentificador = normalizeBBContractNumber(
@@ -319,8 +319,8 @@ function getBBConfig() {
     numeroContrato
   );
   let webhookEvento = (process.env.BB_WEBHOOK_EVENTO || 'PAGAMENTOS-LOTE').trim();
-  let applicationId = (process.env.GX_APPLICATION_ID || process.env.BB_APPLICATION_ID || '300132').trim();
-  let applicationName = (process.env.BB_APPLICATION_NAME || 'GX PAGAMENTOS').trim();
+  let applicationId = (process.env.GX_APPLICATION_ID || process.env.BB_APPLICATION_ID || '306878').trim();
+  let applicationName = (process.env.BB_APPLICATION_NAME || 'GX PIX28 I99069').trim();
   let envStatus = (process.env.BB_ENV_STATUS || 'PRODUÇÃO ATIVA').trim();
   let corporateName = (process.env.CORPORATE_NAME || 'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA').trim();
   let companyCnpj = (process.env.COMPANY_CNPJ || '05368602000110').trim();
@@ -487,8 +487,8 @@ function updateRuntimeBBConfig(newCfg = {}) {
     numeroContrato
   );
   let webhookEvento = (newCfg.webhookEvento || current.webhookEvento || 'PAGAMENTOS-LOTE').trim();
-  let applicationId = String(newCfg.applicationId || newCfg.gxApplicationId || current.applicationId || '300132').trim() || '300132';
-  let applicationName = String(newCfg.applicationName || current.applicationName || 'GX PAGAMENTOS').trim();
+  let applicationId = String(newCfg.applicationId || newCfg.gxApplicationId || current.applicationId || '306878').trim() || '306878';
+  let applicationName = String(newCfg.applicationName || current.applicationName || 'GX PIX28 I99069').trim();
   let corporateName = String(newCfg.corporateName || current.corporateName || 'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA').trim();
   let companyCnpj = String(newCfg.companyCnpj || current.companyCnpj || '05368602000110').trim();
 
@@ -952,16 +952,16 @@ function clearWebhookEvents() {
 
 function processIncomingPagamentosLoteWebhook(payload) {
   const config = getBBConfig();
-  const contractStr = normalizeBBContractNumber(config.numeroContrato || '29076');
+  const contractStr = normalizeBBContractNumber(config.numeroContrato || '99069');
   const contractNum = parseInt(contractStr, 10);
   const webhookEvento = 'PAGAMENTOS-LOTE';
   const webhookIdentificador = contractStr;
 
-  // Validação estrita do identificador/contrato contra o contrato 29076 (Aplicação 300132)
+  // Validação estrita do identificador/contrato contra o contrato 99069 (Aplicação 306878)
   const incomingId = payload?.identificador || payload?.numeroContrato || payload?.contrato;
   if (incomingId !== undefined && incomingId !== null) {
     const cleanId = String(incomingId).trim().replace(/\D/g, '');
-    if (cleanId && cleanId !== '29076' && cleanId !== contractStr) {
+    if (cleanId && cleanId !== '99069' && cleanId !== contractStr) {
       console.warn(`[Webhook BB Pagamentos-Lote] Aviso: identificador recebido (${incomingId}) diverge do contrato ${contractStr}.`);
     }
   }
@@ -1053,16 +1053,16 @@ function processIncomingPagamentosLoteWebhook(payload) {
       bbContractId: contractStr,
       webhookIdentificador,
       webhookEvento,
-      applicationId: config.applicationId || '300132',
-      gxApplicationId: config.applicationId || '300132',
-      applicationName: config.applicationName || 'GX PAGAMENTOS',
+      applicationId: config.applicationId || '306878',
+      gxApplicationId: config.applicationId || '306878',
+      applicationName: config.applicationName || 'GX PIX28 I99069',
       corporateName: config.corporateName || 'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA',
       companyCnpj: config.companyCnpj || '05368602000110',
       receivedAt: new Date().toISOString(),
       rawItem: item,
       isTest: Boolean(item?.isTest),
       source: item?.isTest
-        ? `Developers Banco do Brasil (Validação Produção App 300132 · Contrato ${contractStr})`
+        ? `Developers Banco do Brasil (Validação Produção App 306878 · Contrato ${contractStr})`
         : 'Banco do Brasil Developers (Produção BaaS)',
       origem: item?.isTest ? 'Simulação Interna Painel Admin (Webhook Autenticado)' : 'Banco do Brasil Developers (Produção BaaS)',
     };
@@ -1082,7 +1082,7 @@ function processIncomingPagamentosLoteWebhook(payload) {
 
 function generateTestWebhookEvent(customData = {}) {
   const config = getBBConfig();
-  const contractStr = normalizeBBContractNumber(config.numeroContrato || '29076');
+  const contractStr = normalizeBBContractNumber(config.numeroContrato || '99069');
   const contractNum = parseInt(contractStr, 10);
   const webhookEvento = 'PAGAMENTOS-LOTE';
   const webhookIdentificador = contractStr;
@@ -1125,14 +1125,14 @@ function generateTestWebhookEvent(customData = {}) {
     bbContractId: contractStr,
     corporateName: config.corporateName || 'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA',
     companyCnpj: config.companyCnpj || '05368602000110',
-    applicationId: config.applicationId || '300132',
-    gxApplicationId: config.applicationId || '300132',
-    applicationName: config.applicationName || 'GX PAGAMENTOS',
+    applicationId: config.applicationId || '306878',
+    gxApplicationId: config.applicationId || '306878',
+    applicationName: config.applicationName || 'GX PIX28 I99069',
     envStatus: config.envStatus || 'PRODUÇÃO ATIVA',
     endToEndId: customData.endToEndId || `E00000000${Date.now()}BB${contractStr}`,
     receivedAt: new Date().toISOString(),
     isTest: true,
-    source: `Developers Banco do Brasil (Validação Produção App 300132 · Contrato ${contractStr})`,
+    source: `Developers Banco do Brasil (Validação Produção App 306878 · Contrato ${contractStr})`,
   };
 
   saveWebhookEvent(testEvent);
@@ -1187,7 +1187,7 @@ function writeGxData(data) {
   }
 }
 
-// Escopo estrito e exclusivo exigido pelo Banco do Brasil para o aplicativo GX PAGAMENTOS (App 300132)
+// Escopo estrito e exclusivo exigido pelo Banco do Brasil para o aplicativo GX PIX28 I99069 (App 306878)
 // A aplicação possui EXCLUSIVAMENTE a API Pagamentos em Lote (V1) vinculada.
 function sanitizeBBOAuthScope(rawScope) {
   if (!rawScope || rawScope === 'default' || rawScope === 'none') return '';
@@ -1310,8 +1310,8 @@ async function diagnoseBBOAuthScopes(customCredentials = {}) {
     customCredentials.gwAppKey = sanitizeGwAppKey(customCredentials.gwAppKey);
   }
 
-  const contractStr = config.numeroContrato || '29076';
-  const appId = config.applicationId || '300132';
+  const contractStr = config.numeroContrato || '99069';
+  const appId = config.applicationId || '306878';
   const configuredScope = (customCredentials?.scope || config.scope || 'pagamentos-lote.requisicao').trim();
 
   const scopesToTest = [
@@ -1396,7 +1396,7 @@ async function registerBBWebhookUrl(webhookUrl, customContract) {
   const config = getBBConfig();
   const token = await getBBAccessToken();
   const agent = createBBAgent();
-  const contractStr = normalizeBBContractNumber(customContract || config.numeroContrato || '29076');
+  const contractStr = normalizeBBContractNumber(customContract || config.numeroContrato || '99069');
   const contractNum = parseInt(contractStr, 10);
 
   const rawCandidate = String(webhookUrl || config.webhookCallbackUrl || getCanonicalWebhookCallbackUrl()).trim();
@@ -1429,8 +1429,8 @@ async function registerBBWebhookUrl(webhookUrl, customContract) {
     numeroContratoPagamento: contractNum,
     contrato: contractStr,
     bbContractId: contractStr,
-    applicationId: config.applicationId || '300132',
-    gxApplicationId: config.applicationId || '300132',
+    applicationId: config.applicationId || '306878',
+    gxApplicationId: config.applicationId || '306878',
     tipoEvento: 'PAGAMENTOS-LOTE',
     evento: 'PAGAMENTOS-LOTE',
   };
@@ -1487,8 +1487,8 @@ async function registerBBWebhookUrl(webhookUrl, customContract) {
                   bbContractId: contractStr,
                   identificador: contractStr,
                   webhookIdentificador: contractStr,
-                  applicationId: config.applicationId || '300132',
-                  gxApplicationId: config.applicationId || '300132',
+                  applicationId: config.applicationId || '306878',
+                  gxApplicationId: config.applicationId || '306878',
                 });
               } else {
                 reject(new Error(`HTTP ${r.statusCode} no endpoint ${ep}: ${formatBBErrorMessage(r.statusCode, body)}`));
@@ -1518,7 +1518,7 @@ async function registerBBWebhookUrl(webhookUrl, customContract) {
 // Processa notificação recebida de Pix (do Webhook oficial do BB ou homologado) com proteção Anti-Replay
 function processIncomingPixNotification(pixItem) {
   const config = getBBConfig();
-  const contractStr = normalizeBBContractNumber(config.numeroContrato || '29076');
+  const contractStr = normalizeBBContractNumber(config.numeroContrato || '99069');
   const endToEndId = pixItem.endToEndId || `E${Date.now()}${crypto.randomBytes(6).toString('hex')}`;
   const txid = pixItem.txid || '';
   const amount = parseFloat(pixItem.valor || pixItem.amount || 0);
@@ -1551,8 +1551,8 @@ function processIncomingPixNotification(pixItem) {
       numeroContratoPagamento: parseInt(contractStr, 10),
       contrato: contractStr,
       bbContractId: contractStr,
-      applicationId: config.applicationId || '300132',
-      gxApplicationId: config.applicationId || '300132',
+      applicationId: config.applicationId || '306878',
+      gxApplicationId: config.applicationId || '306878',
       receivedAt: new Date().toISOString(),
       status: 'DUPLICADO_IGNORADO',
       note: 'Transação repetida neutralizada pela proteção contra ataques de repetição (Anti-Replay).',
@@ -1583,8 +1583,8 @@ function processIncomingPixNotification(pixItem) {
     numeroContratoPagamento: parseInt(contractStr, 10),
     contrato: contractStr,
     bbContractId: contractStr,
-    applicationId: config.applicationId || '300132',
-    gxApplicationId: config.applicationId || '300132',
+    applicationId: config.applicationId || '306878',
+    gxApplicationId: config.applicationId || '306878',
     receivedAt: new Date().toISOString(),
     status: 'LIQUIDADO_BANCO_DO_BRASIL',
   };
@@ -1687,7 +1687,7 @@ async function executeBBPixTransfer({
   }
 
   const config = getBBConfig();
-  const contractStr = normalizeBBContractNumber(config.numeroContrato || '29076');
+  const contractStr = normalizeBBContractNumber(config.numeroContrato || '99069');
   const contractNum = parseInt(contractStr, 10);
 
   const txid = existingTxid || `0x${crypto.randomBytes(16).toString('hex')}`;

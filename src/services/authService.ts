@@ -134,7 +134,7 @@ export const AuthService = {
 
   /**
    * Consulta o status soberano do Administrador Geral no backend e banco de dados Supabase
-   * (Contrato: 29076 | Aplicação: 300132)
+   * (Contrato: 99069 | Aplicação: 306878)
    */
   async getMasterAdminStatus(): Promise<{
     success: boolean;

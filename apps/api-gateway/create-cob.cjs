@@ -89,8 +89,8 @@ const safeGwAppKey = String(rawKey)
   .replace(/[\r\n\t\s]/g, "")
   .toLowerCase();
 
-const contractNumber = String(process.env.BB_CONTRACT_ID || process.env.BB_NUMERO_CONTRATO || process.env.BB_CONTRATO || "29076").trim() || "29076";
-const applicationId = String(process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || "300132").trim() || "300132";
+const contractNumber = String(process.env.BB_CONTRACT_ID || process.env.BB_NUMERO_CONTRATO || process.env.BB_CONTRATO || "99069").trim() || "99069";
+const applicationId = String(process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || "306878").trim() || "306878";
 
 async function run() {
   console.log("1. Requisitando token em https://oauth.bb.com.br/oauth/token ...");
@@ -126,8 +126,8 @@ async function run() {
     const token = tokenRes.data.access_token;
     console.log("2. Token obtido! Enviando payload para o gateway oficial Pagamentos em Lote (V1)...");
     const payload = JSON.stringify({
-      numeroContrato: Number(contractNumber) || 29076,
-      numeroContratoPagamento: Number(contractNumber) || 29076,
+      numeroContrato: Number(contractNumber) || 99069,
+      numeroContratoPagamento: Number(contractNumber) || 99069,
       contrato: contractNumber,
       applicationId,
       solicitacao: "Teste Pagamentos em Lote V1",
