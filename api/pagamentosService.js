@@ -17,7 +17,7 @@ const { createBBAgent, getMtlsDiagnostics, sanitizeGwAppKey, withGxDataLock } = 
 const BB_PAG_APPLICATION_ID = '300132';
 const BB_PAG_APPLICATION_NAME = 'GX PAGAMENTOS';
 const BB_PAG_DEFAULT_CONVENIO = '3906685';
-const BB_PAG_OFFICIAL_SCOPE = 'pagamentos-lote.requisicao pagamentos-lote.info';
+const BB_PAG_OFFICIAL_SCOPE = 'pagamentos-lote.requisicao';
 const BB_PAG_PROD_OAUTH_URL = 'https://oauth.bb.com.br/oauth/token';
 const BB_PAG_PROD_TRANSFER_ENDPOINT = 'https://api-ip.bb.com.br/pagamentos-lote/v1/lotes-transferencias-pix';
 
@@ -502,7 +502,7 @@ function sanitizeOAuthResponseForClient(data) {
 
 /**
  * Autenticação OAuth 2.0 exclusiva da aplicação GX PAGAMENTOS (ID: 300132)
- * Escopo oficial: pagamentos-lote.requisicao pagamentos-lote.info
+ * Escopo oficial: pagamentos-lote.requisicao
  * Reutiliza mTLS (BB_MTLS_CERT e BB_MTLS_KEY)
  */
 async function requestPagamentosOAuthToken() {

@@ -1507,7 +1507,7 @@ export async function testPagamentosOAuthAPI(): Promise<PagamentosTransferResult
       applicationId: data?.applicationId || '300132',
       applicationName: data?.applicationName || 'GX PAGAMENTOS',
       oauthUrl: data?.oauthUrl,
-      scope: data?.scope || 'pagamentos-lote.requisicao pagamentos-lote.info',
+      scope: data?.scope || 'pagamentos-lote.requisicao',
       hasAccessToken: Boolean(data?.hasAccessToken),
       expires_in: data?.expires_in ?? null,
       bbResponse: data?.bbResponse ?? data ?? { httpStatus },

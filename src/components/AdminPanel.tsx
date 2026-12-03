@@ -2107,7 +2107,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
                 <span className="block text-[10px] text-[#848e9c]">Escopo OAuth 2.0:</span>
                 <strong className="text-[#38bdf8] break-all">
-                  {pagamentosStatus?.scope || 'pagamentos-lote.requisicao pagamentos-lote.info'}
+                  {pagamentosStatus?.scope || 'pagamentos-lote.requisicao'}
                 </strong>
               </div>
               <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
