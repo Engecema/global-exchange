@@ -3916,16 +3916,20 @@ export function pixApiDevPlugin(): Plugin {
           pathname === '/webhook'
         ) {
           const config = pixService?.getBBConfig ? pixService.getBBConfig() : null;
-          const rawContract = String(config?.numeroContrato || '99069').trim();
-          const contractStr = !rawContract || rawContract === '306878' ? '99069' : rawContract;
+          const contractStr = pixService?.normalizeBBContractNumber
+            ? pixService.normalizeBBContractNumber(config?.numeroContrato || '99069', '99069')
+            : '99069';
           const contractNum = parseInt(contractStr, 10) || 99069;
           const webhookEvento = 'PIX';
-          const rawIdent = String(config?.webhookIdentificador || contractStr || '99069').trim();
-          const webhookIdentificador = !rawIdent || rawIdent === '306878' ? contractStr : rawIdent;
+          const webhookIdentificador = pixService?.normalizeBBContractNumber
+            ? pixService.normalizeBBContractNumber(config?.webhookIdentificador || contractStr || '99069', contractStr)
+            : contractStr;
           const webhookCallbackUrl = config?.webhookCallbackUrl || process.env.BB_WEBHOOK_CALLBACK_URL || 'https://global-exchange-zecy.onrender.com/api/webhook/pix';
           const corporateName = String(config?.corporateName || 'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA').trim();
           const companyCnpj = String(config?.companyCnpj || '05368602000110').trim();
-          const applicationId = String(config?.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '306878').trim() || '306878';
+          const applicationId = pixService?.normalizeBBApplicationId
+            ? pixService.normalizeBBApplicationId(config?.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '306878', '306878')
+            : '306878';
           const applicationName = String(config?.applicationName || process.env.BB_APPLICATION_NAME || 'GX PIX28 I99069').trim();
           const envStatus = String(config?.envStatus || process.env.BB_ENV_STATUS || 'PRODUÇÃO ATIVA').trim();
 

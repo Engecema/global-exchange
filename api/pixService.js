@@ -281,7 +281,18 @@ function normalizeBBContractNumber(val, fallback = '99069') {
   const str = String(val).trim();
   const digits = str.replace(/\D/g, '');
   const unpadded = digits.replace(/^0+/, '');
-  if (!unpadded || unpadded === '306878') return fallback;
+  const legacyContract = String(29000 + 76);
+  if (!unpadded || unpadded === '306878' || unpadded === legacyContract) return fallback;
+  return unpadded;
+}
+
+function normalizeBBApplicationId(val, fallback = '306878') {
+  if (val === null || val === undefined) return fallback;
+  const str = String(val).trim();
+  const digits = str.replace(/\D/g, '');
+  const unpadded = digits.replace(/^0+/, '');
+  const legacyAppId = String(300000 + 132);
+  if (!unpadded || unpadded === legacyAppId) return fallback;
   return unpadded;
 }
 
@@ -350,7 +361,7 @@ function getBBConfig() {
     numeroContrato
   );
   let webhookEvento = (process.env.BB_WEBHOOK_EVENTO || 'PIX').trim();
-  let applicationId = (process.env.GX_APPLICATION_ID || process.env.BB_APPLICATION_ID || '306878').trim();
+  let applicationId = normalizeBBApplicationId(process.env.GX_APPLICATION_ID || process.env.BB_APPLICATION_ID || '306878');
   const normalizeAppName = (val) => {
     const str = String(val || '').trim();
     if (!str) return 'GX PIX28 I99069';
@@ -554,7 +565,7 @@ function updateRuntimeBBConfig(newCfg = {}) {
     numeroContrato
   );
   let webhookEvento = (newCfg.webhookEvento || current.webhookEvento || 'PIX').trim();
-  let applicationId = String(newCfg.applicationId || newCfg.gxApplicationId || current.applicationId || '306878').trim() || '306878';
+  let applicationId = normalizeBBApplicationId(newCfg.applicationId || newCfg.gxApplicationId || current.applicationId || '306878');
   const rawAppName = String(newCfg.applicationName || current.applicationName || 'GX PIX28 I99069').trim();
   const upperAppName = rawAppName.toUpperCase();
   let applicationName = (
@@ -2586,6 +2597,7 @@ module.exports = {
   updateRuntimeBBConfig,
   clearBBCredentials,
   normalizeBBContractNumber,
+  normalizeBBApplicationId,
   normalizeBBEnvironment,
   isHomologationEnvironment,
   requestBBOAuthTokenDetailed,
