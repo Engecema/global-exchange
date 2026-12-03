@@ -218,7 +218,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [isPurgingOldKey, setIsPurgingOldKey] = useState<boolean>(false);
   const [isClearingCredentials, setIsClearingCredentials] = useState<boolean>(false);
 
-  // Módulo Separado: GX PAGAMENTOS (App 300132 · Pagamentos em Lote V1 · Saques Pix)
+  // Módulo Separado: GX PAGAMENTOS (App 300132 · Pagamento em Lote (v1) · Saques Pix)
   const [pagamentosStatus, setPagamentosStatus] = useState<PagamentosStatusResult | null>(null);
   const [pagamentosResult, setPagamentosResult] = useState<PagamentosTransferResult | null>(null);
   const [isTestingPagamentosOAuth, setIsTestingPagamentosOAuth] = useState<boolean>(false);
@@ -878,8 +878,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const safeCnpj = pagamentosStatus?.companyCnpj || '05368602000110';
     setSecurityDialog({
       type: 'confirm_withdrawal',
-      title: 'Aprovar e Liquidar Saque via BB (Pagamentos em Lote V1)',
-      description: `Envia POST oficial para a API Pagamentos em Lote V1 (GX PAGAMENTOS · App 300132 · Contrato ${safeContrato} · CNPJ ${safeCnpj}) no valor de R$ ${m.value.toFixed(2)} para ${m.clientName}.`,
+      title: 'Aprovar e Liquidar Saque via BB (Pagamento em Lote (v1))',
+      description: `Envia POST oficial para a API Pagamento em Lote (v1) (GX PAGAMENTOS · App 300132 · Contrato ${safeContrato} · CNPJ ${safeCnpj}) no valor de R$ ${m.value.toFixed(2)} para ${m.clientName}.`,
       targetMovement: m,
       inputValue1: m.pixKey || '',
       inputLabel1: 'Chave Pix do Favorecido (CPF, CNPJ, E-mail, Telefone ou EVP):',
@@ -2058,7 +2058,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 Mesa de Saques & Ordens de Transferência Bancária
               </h3>
               <p className="text-xs text-[#848e9c]">
-                Módulo exclusivo de saída: GX PAGAMENTOS (App 300132 · API Pagamentos em Lote V1) com mTLS
+                Módulo exclusivo de saída: GX PAGAMENTOS (App 300132 · API Vinculada: {pagamentosStatus?.apiName || 'Pagamento em Lote (v1)'}) com mTLS
               </p>
             </div>
 
@@ -2078,7 +2078,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="font-bold text-[#eaecef] flex items-center gap-2">
                 <Building2 className="w-4 h-4 text-[#f0b90b]" />
-                <span>GX PAGAMENTOS · App {pagamentosStatus?.applicationId || '300132'} · Contrato {normalizePagamentosContrato(pagamentosStatus?.contrato)}</span>
+                <span>GX PAGAMENTOS · App {pagamentosStatus?.applicationId || '300132'} · Contrato {normalizePagamentosContrato(pagamentosStatus?.contrato)} · API Vinculada: {pagamentosStatus?.apiName || 'Pagamento em Lote (v1)'}</span>
               </div>
               <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
                 <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasClientId ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
@@ -2098,7 +2098,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
             <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] font-mono text-[#848e9c]">
               <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
-                <span className="block text-[10px] text-[#848e9c]">Identificação Engecema (Pagamentos Lote V1):</span>
+                <span className="block text-[10px] text-[#848e9c]">Identificação Engecema ({pagamentosStatus?.apiName || 'Pagamento em Lote (v1)'}):</span>
                 <strong className="text-[#eaecef]">
                   CNPJ {pagamentosStatus?.companyCnpj || '05368602000110'} · Contrato {normalizePagamentosContrato(pagamentosStatus?.contrato)}
                 </strong>
@@ -2106,11 +2106,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
                 <span className="block text-[10px] text-[#848e9c]">Escopo OAuth 2.0:</span>
                 <strong className="text-[#38bdf8] break-all">
-                  {pagamentosStatus?.scope || 'payments.transfer-batch-request payments.transfers-info'}
+                  {pagamentosStatus?.scope || 'pagamentos-lote.requisicao'}
                 </strong>
               </div>
               <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
-                <span className="block text-[10px] text-[#848e9c]">Endpoint Pagamentos Lote V1:</span>
+                <span className="block text-[10px] text-[#848e9c]">Endpoint {pagamentosStatus?.apiName || 'Pagamento em Lote (v1)'}:</span>
                 <strong className="text-[#02c076] break-all">
                   {pagamentosStatus?.transferEndpoint || 'https://api-ip.bb.com.br/pagamentos-lote/v1/lotes-transferencias-pix'}
                 </strong>

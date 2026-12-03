@@ -121,6 +121,9 @@ const ALLOWED_ORIGIN_PATTERNS = [
   /^https:\/\/global-exchange-zecy\.onrender\.com$/,
   /^https:\/\/bitx-core\.onrender\.com$/,
   /^https:\/\/([a-z0-9-]+\.)*aistudio\.google\.com$/,
+  /^https:\/\/([a-z0-9-]+\.)*run\.app$/,
+  /^https:\/\/([a-z0-9-]+\.)*googleusercontent\.com$/,
+  /^https:\/\/([a-z0-9-]+\.)*usercontent\.goog$/,
 ];
 
 const BB_WEBHOOK_PATHS = new Set([
@@ -4009,6 +4012,7 @@ export function pixApiDevPlugin(): Plugin {
               statusCode: oauthRes.statusCode,
               applicationId: pagamentosService.BB_PAG_APPLICATION_ID,
               applicationName: pagamentosService.BB_PAG_APPLICATION_NAME,
+              apiName: pagCfg?.apiName || 'Pagamento em Lote (v1)',
               contrato: pagCfg?.contrato || '29076',
               companyCnpj: pagCfg?.companyCnpj || '05368602000110',
               oauthUrl: oauthRes.oauthUrl,

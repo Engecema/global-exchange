@@ -1414,7 +1414,7 @@ export async function clearBBCredentialsAPI(applicationId?: string): Promise<{
 }
 
 // =========================================================================
-// MÓDULO SEPARADO: GX PAGAMENTOS (APP 300132 · PAGAMENTOS EM LOTE V1)
+// MÓDULO SEPARADO: GX PAGAMENTOS (APP 300132 · PAGAMENTO EM LOTE (V1))
 // Exclusivo para transferências Pix de saída (Saques Pix)
 // =========================================================================
 
@@ -1513,7 +1513,7 @@ export async function testPagamentosOAuthAPI(): Promise<PagamentosTransferResult
       contrato: normalizePagamentosContrato(data?.contrato),
       companyCnpj: String(data?.companyCnpj || '05368602000110').replace(/\D/g, '') || '05368602000110',
       oauthUrl: data?.oauthUrl,
-      scope: data?.scope || 'payments.transfer-batch-request payments.transfers-info',
+      scope: data?.scope || 'pagamentos-lote.requisicao',
       hasAccessToken: Boolean(data?.hasAccessToken),
       expires_in: data?.expires_in ?? null,
       bbResponse: data?.bbResponse ?? data ?? { httpStatus },
@@ -1593,8 +1593,8 @@ export async function executePagamentosPixTransferAPI(params: {
       success: false,
       httpStatus: 502,
       statusCode: 502,
-      bbResponse: { error: 'network_error', message: err?.message || 'Falha de comunicação com o servidor Pagamentos V1.' },
-      message: err?.message || 'Falha de comunicação com o servidor Pagamentos V1.',
+      bbResponse: { error: 'network_error', message: err?.message || 'Falha de comunicação com o servidor Pagamento em Lote (v1).' },
+      message: err?.message || 'Falha de comunicação com o servidor Pagamento em Lote (v1).',
     };
   }
 }

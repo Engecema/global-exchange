@@ -18,7 +18,7 @@ const BB_PAG_APPLICATION_ID = '300132';
 const BB_PAG_APPLICATION_NAME = 'GX PAGAMENTOS';
 const BB_PAG_DEFAULT_CONTRATO = '29076';
 const BB_PAG_DEFAULT_COMPANY_CNPJ = '05368602000110';
-const BB_PAG_OFFICIAL_SCOPE = 'payments.transfer-batch-request payments.transfers-info';
+const BB_PAG_OFFICIAL_SCOPE = 'pagamentos-lote.requisicao';
 const BB_PAG_PROD_OAUTH_URL = 'https://oauth.bb.com.br/oauth/token';
 const BB_PAG_PROD_TRANSFER_ENDPOINT = 'https://api-ip.bb.com.br/pagamentos-lote/v1/lotes-transferencias-pix';
 
@@ -114,7 +114,7 @@ function getPagamentosConfig() {
   return {
     applicationId: BB_PAG_APPLICATION_ID,
     applicationName: BB_PAG_APPLICATION_NAME,
-    apiName: 'API Pagamentos em Lote V1',
+    apiName: 'Pagamento em Lote (v1)',
     scope: BB_PAG_OFFICIAL_SCOPE,
     contrato,
     numeroContratoPagamento: parseInt(contrato, 10) || 29076,
@@ -223,7 +223,7 @@ function inferPixKeyDescriptor(rawKey, declaredType) {
   const declared = String(declaredType || '').trim().toLowerCase();
 
   if (!key) {
-    return { valid: false, error: 'Chave Pix do favorecido é obrigatória para transferência via Pagamentos em Lote V1.' };
+    return { valid: false, error: 'Chave Pix do favorecido é obrigatória para transferência via Pagamento em Lote (v1).' };
   }
 
   const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -487,7 +487,7 @@ function sanitizeOAuthResponseForClient(data) {
 
 /**
  * Autenticação OAuth 2.0 exclusiva da aplicação GX PAGAMENTOS (ID: 300132)
- * Escopo oficial: payments.transfer-batch-request payments.transfers-info
+ * Escopo oficial: pagamentos-lote.requisicao
  * Reutiliza mTLS (BB_MTLS_CERT e BB_MTLS_KEY)
  */
 async function requestPagamentosOAuthToken() {
@@ -582,7 +582,7 @@ async function requestPagamentosOAuthToken() {
 }
 
 /**
- * Dispara transferência Pix de saída via API Pagamentos em Lote V1 (GX PAGAMENTOS · App 300132)
+ * Dispara transferência Pix de saída via API Pagamento em Lote (v1) (GX PAGAMENTOS · App 300132)
  * POST https://api-ip.bb.com.br/pagamentos-lote/v1/lotes-transferencias-pix?gw-dev-app-key=...
  */
 async function executePagamentosPixBatchTransfer(params = {}) {
