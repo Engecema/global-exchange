@@ -1513,7 +1513,7 @@ export async function testPagamentosOAuthAPI(): Promise<PagamentosTransferResult
       contrato: normalizePagamentosContrato(data?.contrato),
       companyCnpj: String(data?.companyCnpj || '05368602000110').replace(/\D/g, '') || '05368602000110',
       oauthUrl: data?.oauthUrl,
-      scope: data?.scope || 'pagamentos-lote.requisicao',
+      scope: data?.scope || 'payments.transfer-batch-request payments.transfers-info',
       hasAccessToken: Boolean(data?.hasAccessToken),
       expires_in: data?.expires_in ?? null,
       bbResponse: data?.bbResponse ?? data ?? { httpStatus },
