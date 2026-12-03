@@ -320,7 +320,23 @@ function getBBConfig() {
   );
   let webhookEvento = (process.env.BB_WEBHOOK_EVENTO || 'PAGAMENTOS-LOTE').trim();
   let applicationId = (process.env.GX_APPLICATION_ID || process.env.BB_APPLICATION_ID || '306878').trim();
-  let applicationName = (process.env.BB_APPLICATION_NAME || 'GX PIX28 I99069').trim();
+  const normalizeAppName = (val) => {
+    const str = String(val || '').trim();
+    if (!str) return 'GX PIX28 I99069';
+    const upper = str.toUpperCase();
+    if (
+      upper === 'GX PAGAMENTOS' ||
+      upper === 'GX PAGAMENTO EM LOTE (V1)' ||
+      upper === 'GX PAGAMENTOS EM LOTE (V1)' ||
+      upper === 'PAGAMENTO EM LOTE (V1)' ||
+      upper === 'PAGAMENTOS EM LOTE (V1)' ||
+      upper === 'PAGAMENTOS LOTE V1'
+    ) {
+      return 'GX PIX28 I99069';
+    }
+    return str;
+  };
+  let applicationName = normalizeAppName(process.env.BB_APPLICATION_NAME || 'GX PIX28 I99069');
   let envStatus = (process.env.BB_ENV_STATUS || 'PRODUÇÃO ATIVA').trim();
   let corporateName = (process.env.CORPORATE_NAME || 'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA').trim();
   let companyCnpj = (process.env.COMPANY_CNPJ || '05368602000110').trim();
@@ -488,7 +504,17 @@ function updateRuntimeBBConfig(newCfg = {}) {
   );
   let webhookEvento = (newCfg.webhookEvento || current.webhookEvento || 'PAGAMENTOS-LOTE').trim();
   let applicationId = String(newCfg.applicationId || newCfg.gxApplicationId || current.applicationId || '306878').trim() || '306878';
-  let applicationName = String(newCfg.applicationName || current.applicationName || 'GX PIX28 I99069').trim();
+  const rawAppName = String(newCfg.applicationName || current.applicationName || 'GX PIX28 I99069').trim();
+  const upperAppName = rawAppName.toUpperCase();
+  let applicationName = (
+    !rawAppName ||
+    upperAppName === 'GX PAGAMENTOS' ||
+    upperAppName === 'GX PAGAMENTO EM LOTE (V1)' ||
+    upperAppName === 'GX PAGAMENTOS EM LOTE (V1)' ||
+    upperAppName === 'PAGAMENTO EM LOTE (V1)' ||
+    upperAppName === 'PAGAMENTOS EM LOTE (V1)' ||
+    upperAppName === 'PAGAMENTOS LOTE V1'
+  ) ? 'GX PIX28 I99069' : rawAppName;
   let corporateName = String(newCfg.corporateName || current.corporateName || 'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA').trim();
   let companyCnpj = String(newCfg.companyCnpj || current.companyCnpj || '05368602000110').trim();
 
@@ -1312,40 +1338,41 @@ async function diagnoseBBOAuthScopes(customCredentials = {}) {
 
   const contractStr = config.numeroContrato || '99069';
   const appId = config.applicationId || '306878';
+  const appName = config.applicationName || 'GX PIX28 I99069';
   const configuredScope = (customCredentials?.scope || config.scope || 'pagamentos-lote.requisicao').trim();
 
   const scopesToTest = [
     {
       id: 'pagamentos-lote.requisicao',
-      name: `Pagamentos em Lote (V1) · Escopo Oficial (${configuredScope || 'pagamentos-lote.requisicao'})`,
+      name: `${appName} · Escopo Oficial (${configuredScope || 'pagamentos-lote.requisicao'})`,
       scope: configuredScope || 'pagamentos-lote.requisicao',
-      apiName: 'Pagamentos em Lote (V1)',
+      apiName: appName,
       contrato: contractStr,
       applicationId: appId,
     },
     ...(configuredScope !== 'pagamentos-lote.requisicao'
       ? [{
           id: 'pagamentos-lote.requisicao-default',
-          name: 'Pagamentos em Lote (V1) · Escopo Padrão (pagamentos-lote.requisicao)',
+          name: `${appName} · Escopo Padrão (pagamentos-lote.requisicao)`,
           scope: 'pagamentos-lote.requisicao',
-          apiName: 'Pagamentos em Lote (V1)',
+          apiName: appName,
           contrato: contractStr,
           applicationId: appId,
         }]
       : []),
     {
       id: 'pagamentos-lote',
-      name: 'Pagamentos em Lote (V1) · Escopo Base (pagamentos-lote)',
+      name: `${appName} · Escopo Base (pagamentos-lote)`,
       scope: 'pagamentos-lote',
-      apiName: 'Pagamentos em Lote (V1)',
+      apiName: appName,
       contrato: contractStr,
       applicationId: appId,
     },
     {
       id: 'default',
-      name: `Escopo Padrão da Aplicação BB ${appId} (grant_type=client_credentials)`,
+      name: `Escopo Padrão da Aplicação BB ${appName} (${appId})`,
       scope: '',
-      apiName: 'Pagamentos em Lote (V1)',
+      apiName: appName,
       contrato: contractStr,
       applicationId: appId,
     },

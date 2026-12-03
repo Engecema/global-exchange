@@ -491,7 +491,7 @@ export async function testBBConnectionAPI(params?: {
       }),
       body: JSON.stringify({
         scope: params?.scope || 'pagamentos-lote.requisicao',
-        application: params?.application || 'Pagamentos em Lote (V1)',
+        application: normalizeBBApplicationName(params?.application),
         applicationId: params?.applicationId || '306878',
         numeroContrato: cleanContract,
         contrato: cleanContract,
@@ -637,6 +637,26 @@ export function normalizeBBContractNumber(contract?: string | number): string {
   const unpadded = digits.replace(/^0+/, '');
   if (unpadded === '306878' || unpadded === '300132' || unpadded === '29076') return '99069';
   return unpadded || '99069';
+}
+
+/**
+ * Normaliza o nome da aplicação oficial BB ENGECEMA para GX PIX28 I99069
+ */
+export function normalizeBBApplicationName(name?: string | null): string {
+  const str = String(name || '').trim();
+  if (!str) return 'GX PIX28 I99069';
+  const upper = str.toUpperCase();
+  if (
+    upper === 'GX PAGAMENTOS' ||
+    upper === 'GX PAGAMENTO EM LOTE (V1)' ||
+    upper === 'GX PAGAMENTOS EM LOTE (V1)' ||
+    upper === 'PAGAMENTO EM LOTE (V1)' ||
+    upper === 'PAGAMENTOS EM LOTE (V1)' ||
+    upper === 'PAGAMENTOS LOTE V1'
+  ) {
+    return 'GX PIX28 I99069';
+  }
+  return str;
 }
 
 export const EXCLUSIVE_BB_WEBHOOK_URL = 'https://global-exchange-zecy.onrender.com/api/webhook/pix';

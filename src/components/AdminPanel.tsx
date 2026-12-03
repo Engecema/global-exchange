@@ -32,6 +32,7 @@ import {
   updateBBCredentialsAPI,
   clearBBCredentialsAPI,
   normalizeBBContractNumber,
+  normalizeBBApplicationName,
   PixDiagnostics,
   WebhookEventRecord,
 } from '../services/pixBB';
@@ -415,7 +416,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       ]);
       if (diag) {
         setPixDiag(diag);
-        if (diag.applicationId || diag.gxApplicationId) setBbApplicationId(String(diag.applicationId || diag.gxApplicationId));
+        if (diag.applicationId || diag.gxApplicationId) {
+          const rawId = String(diag.applicationId || diag.gxApplicationId).trim();
+          setBbApplicationId(!rawId || rawId === '300132' ? '306878' : rawId);
+        }
+        if (diag.applicationName) {
+          setBbApplicationName(normalizeBBApplicationName(diag.applicationName));
+        }
         if (diag.scope) setBbScope(diag.scope);
       }
       if (events) setWebhookEvents(events.slice(0, 10));
@@ -450,8 +457,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           setBbApplicationId(!rawAppId || rawAppId === '300132' ? '306878' : rawAppId);
         }
         if (diag.applicationName) {
-          const rawAppName = String(diag.applicationName).trim();
-          setBbApplicationName(!rawAppName || rawAppName === 'GX PAGAMENTOS' ? 'GX PIX28 I99069' : rawAppName);
+          setBbApplicationName(normalizeBBApplicationName(diag.applicationName));
         }
         if (diag.scope) {
           setBbScope(diag.scope);
@@ -931,7 +937,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const cleanContract = normalizeBBContractNumber(bbContractNumber);
       const cleanAppId = bbApplicationId.trim() || '306878';
       const cleanScope = bbScope.trim() || 'pagamentos-lote.requisicao';
-      const appLabel = 'Pagamentos em Lote (V1)';
+      const appLabel = normalizeBBApplicationName(bbApplicationName);
       let cleanClientId = bbClientId.trim();
       let cleanClientSecret = bbClientSecret.trim();
       let cleanGwAppKey = bbGwAppKey.trim();
@@ -997,10 +1003,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       });
       setScopeDiagResult(res);
       if (res.hasAnySuccess) {
-        showFeedback('success', 'API Pagamentos em Lote (V1) autorizada com sucesso no Banco do Brasil!');
+        showFeedback('success', `API ${bbApplicationName || 'GX PIX28 I99069'} autorizada com sucesso no Banco do Brasil!`);
         if (res.successfulScope) setBbScope(res.successfulScope);
       } else {
-        showFeedback('error', `API Pagamentos em Lote (V1) não autorizada. Autorize a aplicação ${cleanAppId} no Gerenciador Financeiro BB PJ.`);
+        showFeedback('error', `API ${bbApplicationName || 'GX PIX28 I99069'} não autorizada. Autorize a aplicação ${cleanAppId} no Gerenciador Financeiro BB PJ.`);
       }
     } catch (e: any) {
       showFeedback('error', 'Erro ao diagnosticar API: ' + (e?.message || 'Falha inesperada'));
@@ -2008,7 +2014,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     Banco do Brasil Developers · BaaS Produção
                   </h3>
                   <p className="text-xs text-[#848e9c]">
-                    Aplicação Ativa: <span className="text-[#f0b90b] font-semibold">Pagamentos em Lote (V1) · App {bbApplicationId || '306878'}</span>
+                    Aplicação Ativa: <span className="text-[#f0b90b] font-semibold">{bbApplicationName || pixDiag?.applicationName || 'GX PIX28 I99069'} · App {bbApplicationId || '306878'}</span>
                   </p>
                 </div>
                 <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#02c076]/10 text-[#02c076] border border-[#02c076]/30">
@@ -2110,7 +2116,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               {/* Configuração dos Endpoints de Produção e Contrato */}
               <div className="p-3.5 bg-[#0b0e11] border border-[#2f343b] rounded-lg space-y-3">
                 <span className="text-xs font-bold text-[#f0b90b] uppercase tracking-wider block">
-                  Parâmetros de Contrato e Aplicação BB (Pagamentos em Lote v1)
+                  Parâmetros de Contrato e Aplicação BB ({bbApplicationName || 'GX PIX28 I99069'})
                 </span>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -2195,7 +2201,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
               <div className="space-y-1">
                 <label className="text-[11px] text-[#848e9c] block font-medium">
-                  2. API Pagamentos em Lote & mTLS (api.bb.com.br):
+                  2. API {bbApplicationName || 'GX PIX28 I99069'} & mTLS (api.bb.com.br):
                 </label>
                 <input
                   type="text"
@@ -2262,11 +2268,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     className="w-full px-3 py-1.5 bg-[#0b0e11] border border-[#02c076]/40 rounded text-xs font-mono text-[#02c076] font-bold focus:outline-none focus:border-[#f0b90b]"
                   />
                   <span className="px-2.5 py-1.5 bg-[#02c076]/10 border border-[#02c076]/30 text-[#02c076] font-mono text-[10px] font-bold rounded flex-shrink-0">
-                    Pagamentos Lote V1
+                    {bbApplicationName || 'GX PIX28 I99069'}
                   </span>
                 </div>
                 <p className="text-[10px] text-[#848e9c] leading-relaxed">
-                  A aplicação <strong>{bbApplicationName || 'GX PIX28 I99069'} (ID: {bbApplicationId || '306878'})</strong> da ENGECEMA opera com a API <strong>Pagamentos em Lote (V1)</strong> (escopo padrão <code>pagamentos-lote.requisicao</code>). Ajuste o escopo acima se novas permissões forem habilitadas no Portal Developers BB.
+                  A aplicação <strong>{bbApplicationName || 'GX PIX28 I99069'} (ID: {bbApplicationId || '306878'})</strong> da ENGECEMA opera com a API <strong>{bbApplicationName || 'GX PIX28 I99069'}</strong> (escopo padrão <code>pagamentos-lote.requisicao</code>). Ajuste o escopo acima se novas permissões forem habilitadas no Portal Developers BB.
                 </p>
               </div>
 
@@ -2487,7 +2493,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="py-2 px-3 bg-[#f0b90b] hover:bg-[#d8a609] text-black font-bold text-xs rounded-lg transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shadow"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isTestingBB ? 'animate-spin text-black' : ''}`} />
-                  <span>{isTestingBB ? 'Autenticando...' : 'Testar Pagamentos em Lote (V1)'}</span>
+                  <span>{isTestingBB ? 'Autenticando...' : `Testar ${bbApplicationName || 'GX PIX28 I99069'}`}</span>
                 </button>
 
                 <button
@@ -2497,7 +2503,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className="py-2 px-3 bg-[#2b3139] hover:bg-[#383f4a] text-[#38bdf8] border border-[#38bdf8]/40 font-bold text-xs rounded-lg transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed shadow"
                 >
                   <RefreshCw className={`w-3.5 h-3.5 ${isDiagnosingScopes ? 'animate-spin' : ''}`} />
-                  <span>{isDiagnosingScopes ? 'Diagnosticando...' : 'Diagnosticar API Pagamentos em Lote (V1)'}</span>
+                  <span>{isDiagnosingScopes ? 'Diagnosticando...' : `Diagnosticar API ${bbApplicationName || 'GX PIX28 I99069'}`}</span>
                 </button>
               </div>
 
@@ -2536,7 +2542,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </p>
                   <div className="pl-6 pt-1 flex flex-wrap items-center justify-between gap-2 border-t border-[#2f343b]/60 text-[10px] text-[#848e9c] font-mono">
                     <div className="flex flex-wrap gap-x-4 gap-y-1">
-                      <span>Aplicação: <strong className="text-[#f0b90b]">{testBbResult.application || 'Pagamentos em Lote (V1)'} (ID: {testBbResult.applicationId || bbApplicationId || '306878'})</strong></span>
+                      <span>Aplicação: <strong className="text-[#f0b90b]">{normalizeBBApplicationName(testBbResult.application || bbApplicationName)} (ID: {testBbResult.applicationId || bbApplicationId || '306878'})</strong></span>
                       <span>Escopo Exclusivo: <strong className="text-[#eaecef]">{testBbResult.scope || bbScope || 'pagamentos-lote.requisicao'}</strong></span>
                       <span>Contrato / Identificador: <strong className="text-[#02c076]">{testBbResult.numeroContrato || normalizeBBContractNumber(bbContractNumber)}</strong></span>
                     </div>
@@ -2554,7 +2560,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               {scopeDiagResult && (
                 <div className="p-3 bg-[#0b0e11] border border-[#38bdf8]/30 rounded-lg text-xs space-y-2 relative animate-fadeIn">
                   <div className="font-bold text-[#38bdf8] flex items-center justify-between">
-                    <span>Relatório de Diagnóstico · API Pagamentos em Lote (V1):</span>
+                    <span>Relatório de Diagnóstico · API {bbApplicationName || 'GX PIX28 I99069'}:</span>
                     <div className="flex items-center gap-2">
                       <span className="text-[10px] text-[#848e9c] font-mono">Aplicação {bbApplicationId || '306878'}</span>
                       <button
@@ -2618,7 +2624,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             Localize a aplicação <strong>{bbApplicationName || 'GX PIX28 I99069'} (ID: {bbApplicationId || '306878'})</strong> vinculada ao Contrato <strong>{normalizeBBContractNumber(bbContractNumber)}</strong> e aprove a liberação de escopo em Produção.
                           </li>
                           <li>
-                            <strong>Portal Developers BB:</strong> Em <a href="https://developers.bb.com.br" target="_blank" rel="noreferrer" className="text-[#38bdf8] underline">developers.bb.com.br</a>, em <em>Minhas Aplicações &gt; {bbApplicationName || 'GX PIX28 I99069'} (ID: {bbApplicationId || '306878'})</em>, certifique-se de que a API única e exclusiva vinculada é <strong>Pagamentos em Lote (V1)</strong> com o escopo <code>{bbScope || 'pagamentos-lote.requisicao'}</code> em Produção.
+                            <strong>Portal Developers BB:</strong> Em <a href="https://developers.bb.com.br" target="_blank" rel="noreferrer" className="text-[#38bdf8] underline">developers.bb.com.br</a>, em <em>Minhas Aplicações &gt; {bbApplicationName || 'GX PIX28 I99069'} (ID: {bbApplicationId || '306878'})</em>, certifique-se de que a API vinculada à <strong>{bbApplicationName || 'GX PIX28 I99069'}</strong> possui o escopo <code>{bbScope || 'pagamentos-lote.requisicao'}</code> em Produção.
                           </li>
                         </ol>
                       </div>
@@ -2746,7 +2752,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div>
                 <h3 className="text-base font-bold text-[#eaecef] flex items-center gap-2">
                   <ShieldCheck className="w-5 h-5 text-[#f0b90b]" />
-                  Estrutura Definitiva de Variáveis de Produção · BB BaaS (Pagamentos em Lote V1)
+                  Estrutura Definitiva de Variáveis de Produção · BB BaaS ({bbApplicationName || 'GX PIX28 I99069'})
                 </h3>
                 <p className="text-xs text-[#848e9c] mt-0.5">
                   Parâmetros institucionais e canais de transmissão homologados para salvar e gerar webhooks no Developers BB
@@ -3000,7 +3006,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       const reqNum = ev.numeroRequisicao || ev.numeroRequisicaoPagamento || '—';
                       const idPgto = ev.codigoIdentificadorPagamento || ev.identificacaoPagamento || ident;
                       const favorecido = ev.nomeDoFavorecido || ev.favorecido || ev.payerName || 'Banco do Brasil BaaS';
-                      const tipoPgto = ev.descricaoTipoPagamento || ev.tipo || 'Pagamentos em Lote (V1)';
+                      const tipoPgto = ev.descricaoTipoPagamento || ev.tipo || (bbApplicationName || 'GX PIX28 I99069');
                       const isValidationEvent = Boolean(ev.isTest || ev.source?.includes('Validação') || ev.source?.includes('App 306878') || reqNum === '147999');
 
                       return (
@@ -3099,7 +3105,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono">
                     <div className="p-2 bg-[#0b0e11] rounded border border-[#2f343b]">
                       <span className="text-[10px] text-[#848e9c] block">API:</span>
-                      <span className="font-bold text-[#38bdf8]">Pagamentos em Lote (v1)</span>
+                      <span className="font-bold text-[#38bdf8]">{bbApplicationName || 'GX PIX28 I99069'}</span>
                     </div>
                     <div className="p-2 bg-[#0b0e11] rounded border border-[#2f343b]">
                       <span className="text-[10px] text-[#848e9c] block">Evento:</span>
@@ -3130,7 +3136,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             dataPagamento: selectedWebhookDetail.dataPagamento || selectedWebhookDetail.receivedAt || '-',
                             valorPagamento: selectedWebhookDetail.valorPagamento ?? selectedWebhookDetail.amount ?? 0,
                             textoEstado: selectedWebhookDetail.textoEstado || selectedWebhookDetail.status || '-',
-                            descricaoTipoPagamento: selectedWebhookDetail.descricaoTipoPagamento || 'Pagamentos em Lote (V1)',
+                            descricaoTipoPagamento: selectedWebhookDetail.descricaoTipoPagamento || (bbApplicationName || 'GX PIX28 I99069'),
                           },
                         null,
                         2

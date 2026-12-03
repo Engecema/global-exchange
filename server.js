@@ -2829,7 +2829,7 @@ app.all([
       gxApplicationId: applicationId,
       applicationName,
       envStatus,
-      api: 'Pagamentos em Lote (v1)',
+      api: applicationName || 'GX PIX28 I99069',
       rotaBase: '/pagamentos-lote/v1',
       tipoEvento: webhookEvento,
       webhookEvento,
@@ -3505,7 +3505,7 @@ app.post('/api/pix/test-connection', async (req, res) => {
         bbContractId: targetContrato,
         identificador: targetContrato,
         webhookIdentificador: targetContrato,
-        application: 'Pagamentos em Lote (V1)',
+        application: String(config?.applicationName || process.env.BB_APPLICATION_NAME || 'GX PIX28 I99069').trim(),
         applicationId: appId,
         gxApplicationId: appId,
       });
@@ -3523,7 +3523,7 @@ app.post('/api/pix/test-connection', async (req, res) => {
         bbContractId: targetContrato,
         identificador: targetContrato,
         webhookIdentificador: targetContrato,
-        application: 'Pagamentos em Lote (V1)',
+        application: String(config?.applicationName || process.env.BB_APPLICATION_NAME || 'GX PIX28 I99069').trim(),
         applicationId: appId,
         gxApplicationId: appId,
       });
@@ -3546,7 +3546,7 @@ app.post('/api/pix/test-connection', async (req, res) => {
         identificador: targetContrato,
         webhookIdentificador: targetContrato,
         scope: targetScope,
-        application: 'Pagamentos em Lote (V1)',
+        application: String(config?.applicationName || process.env.BB_APPLICATION_NAME || 'GX PIX28 I99069').trim(),
         applicationId: appId,
         gxApplicationId: appId,
         mtls: true,
@@ -3575,7 +3575,7 @@ app.post('/api/pix/test-connection', async (req, res) => {
         bbContractId: targetContrato,
         identificador: targetContrato,
         webhookIdentificador: targetContrato,
-        application: 'Pagamentos em Lote (V1)',
+        application: String(config?.applicationName || process.env.BB_APPLICATION_NAME || 'GX PIX28 I99069').trim(),
         applicationId: appId,
         gxApplicationId: appId,
         isInvalidScope: errMsg.includes('invalid_scope'),
@@ -3585,7 +3585,7 @@ app.post('/api/pix/test-connection', async (req, res) => {
     return res.status(200).json({
       success: false,
       message: 'Erro interno ao processar teste de conexão OAuth BB: ' + (fatalErr?.message || 'Erro inesperado'),
-      application: 'Pagamentos em Lote (V1)',
+      application: 'GX PIX28 I99069',
       applicationId: '306878',
       gxApplicationId: '306878',
     });
