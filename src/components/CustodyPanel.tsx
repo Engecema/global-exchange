@@ -2308,10 +2308,10 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
               </button>
             </div>
 
-            {/* Painel de Valor e Cotação do Lote */}
+            {/* Painel de Valor e Cotação da Posição */}
             <div className="p-4 bg-[#0b0e11] border-b border-[#2f343b] grid grid-cols-3 gap-2 text-center">
               <div className="p-2 rounded-lg bg-[#1e2329]/70 border border-[#2f343b]">
-                <span className="text-[10px] text-[#848e9c] block font-medium">Quantidade no Lote:</span>
+                <span className="text-[10px] text-[#848e9c] block font-medium">Quantidade na Posição:</span>
                 <span className="text-sm sm:text-base font-bold font-mono text-[#f0b90b]">
                   {manageModal.defaultAmount.toFixed(4)} BTXC
                 </span>
@@ -2413,7 +2413,7 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
                           onClick={() => setModalAmountBtxc(manageModal.defaultAmount.toString())}
                           className="px-2 py-0.5 text-[10px] font-mono bg-[#0b0e11] hover:bg-[#2b3139] text-[#02c076] font-bold rounded border border-[#02c076]/40 cursor-pointer"
                         >
-                          Lote ({manageModal.defaultAmount.toFixed(1)})
+                          Posição ({manageModal.defaultAmount.toFixed(1)})
                         </button>
                         {[0.25, 0.5, 1].map((pct) => (
                           <button

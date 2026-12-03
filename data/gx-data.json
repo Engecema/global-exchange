@@ -145,7 +145,7 @@
       "pixKey": "70781338387",
       "pixKeyType": "CPF",
       "createdAt": "2026-10-23T17:35:00.000Z",
-      "note": "O montante de R$ 10,00 foi debitado com liquidez na Global Exchange. O envio físico aguarda aprovação de alçada no Gerenciador Financeiro BB PJ ou transmissão direta pela Mesa de Operações Engecema (Motivo: requer autorização da API Pagamentos em Lote V1 sob o Contrato 99069 para débito automático em conta corrente)."
+      "note": "O montante de R$ 10,00 foi debitado com liquidez na Global Exchange. O envio físico aguarda aprovação de alçada no Gerenciador Financeiro BB PJ ou transmissão direta pela Mesa de Operações Engecema (Motivo: requer autorização da API Pix (V2) GX PIX28 I99069 sob o Contrato 99069 para débito automático em conta corrente)."
     },
     {
       "id": "tx_transfer_bitx_mempool_3_5",
@@ -311,9 +311,9 @@
   "webhookEvents": [
     {
       "id": "ev_bb_1793375781798_n2p5",
-      "tipo": "PAGAMENTOS_LOTE",
-      "tipoEvento": "PAGAMENTOS-LOTE",
-      "evento": "PAGAMENTOS-LOTE",
+      "tipo": "PIX_V2",
+      "tipoEvento": "PIX",
+      "evento": "PIX",
       "applicationId": "306878",
       "identificador": "99069",
       "webhookIdentificador": "99069",
@@ -340,9 +340,9 @@
     },
     {
       "id": "ev_1793352022201_pq6h",
-      "tipo": "PAGAMENTOS_LOTE",
-      "tipoEvento": "PAGAMENTOS-LOTE",
-      "evento": "PAGAMENTOS-LOTE",
+      "tipo": "PIX_V2",
+      "tipoEvento": "PIX",
+      "evento": "PIX",
       "applicationId": "306878",
       "identificador": "99069",
       "webhookIdentificador": "99069",
@@ -358,12 +358,12 @@
     },
     {
       "id": "ev_test_1793352013060_mk2wp",
-      "tipo": "PAGAMENTOS_LOTE",
-      "tipoEvento": "PAGAMENTOS-LOTE",
-      "evento": "PAGAMENTOS-LOTE",
+      "tipo": "PIX_V2",
+      "tipoEvento": "PIX",
+      "evento": "PIX",
       "identificador": "99069",
       "webhookIdentificador": "99069",
-      "identificacaoPagamento": "PGTO-LOTE-1793352013060",
+      "identificacaoPagamento": "PIX-V2-1793352013060",
       "numeroRequisicao": "REQ-BB-1793352013060",
       "numeroContrato": "99069",
       "numeroContratoPagamento": 99069,

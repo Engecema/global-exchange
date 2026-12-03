@@ -96,7 +96,7 @@ CREATE TABLE IF NOT EXISTS public.configuracoes_api (
     bb_client_secret TEXT DEFAULT NULL,
     bb_gw_app_key TEXT DEFAULT NULL,
     pix_key TEXT DEFAULT '05368602000110',
-    scope TEXT DEFAULT 'pagamentos-lote.requisicao',
+    scope TEXT DEFAULT 'cob.write cob.read pix.write pix.read',
     api_url TEXT DEFAULT 'https://api.bb.com.br',
     oauth_url TEXT DEFAULT 'https://oauth.bb.com.br/oauth/token',
     webhook_url TEXT DEFAULT 'https://global-exchange-zecy.onrender.com/api/webhook/pix',
@@ -153,7 +153,7 @@ INSERT INTO public.configuracoes_api (
     NULL,
     NULL,
     '05368602000110',
-    'pagamentos-lote.requisicao',
+    'cob.write cob.read pix.write pix.read',
     NOW()
 )
 ON CONFLICT (id) DO UPDATE SET

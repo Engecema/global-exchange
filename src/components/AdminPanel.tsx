@@ -150,7 +150,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [adjustBrlAmount, setAdjustBrlAmount] = useState<string>('');
   const [adjustReason, setAdjustReason] = useState<string>('');
 
-  // Gateway Pix BB & Pagamentos em Lote (V1)
+  // Gateway Pix (V2) BB · GX PIX28 I99069
   const [pixDiag, setPixDiag] = useState<PixDiagnostics | null>(null);
   const [webhookEvents, setWebhookEvents] = useState<WebhookEventRecord[]>([]);
   const [selectedWebhookDetail, setSelectedWebhookDetail] = useState<any | null>(null);
@@ -159,21 +159,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [isTestingBB, setIsTestingBB] = useState<boolean>(false);
   const [isDiagnosingScopes, setIsDiagnosingScopes] = useState<boolean>(false);
   const [scopeDiagResult, setScopeDiagResult] = useState<any>(null);
-  const [bbScope, setBbScope] = useState<string>('pagamentos-lote.requisicao');
+  const [bbScope, setBbScope] = useState<string>('cob.write cob.read pix.write pix.read');
   const [bbApplicationId, setBbApplicationId] = useState<string>('306878');
   const [bbApplicationName, setBbApplicationName] = useState<string>('GX PIX28 I99069');
   const [webhookUrlInput, setWebhookUrlInput] = useState<string>('https://global-exchange-zecy.onrender.com/api/webhook/pix');
   const [bbApiUrl, setBbApiUrl] = useState<string>('https://api.bb.com.br');
   const [bbIpUrl, setBbIpUrl] = useState<string>('https://api.bb.com.br');
-  const [bbWebhooksUrl, setBbWebhooksUrl] = useState<string>('https://api.bb.com.br/pagamentos-lote/v1/webhook');
+  const [bbWebhooksUrl, setBbWebhooksUrl] = useState<string>('https://api.bb.com.br/pix/v2/webhook');
   const [bbMtlsCert, setBbMtlsCert] = useState<string>('');
   const [bbMtlsKey, setBbMtlsKey] = useState<string>('');
   const [showMtlsSection, setShowMtlsSection] = useState<boolean>(false);
   const [bbContractNumber, setBbContractNumber] = useState<string>(() => {
     try {
       const stored = localStorage.getItem('gx_bb_contract_number');
-      if (!stored || stored === '306878' || stored === '300132' || stored === '29076') return '99069';
-      return stored;
+      if (!stored || stored === '306878') return '99069';
+      return normalizeBBContractNumber(stored);
     } catch { return '99069'; }
   });
   const [bbClientId, setBbClientId] = useState<string>(() => {
@@ -287,7 +287,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const cleanContract = normalizeBBContractNumber(bbContractNumber);
       const cleanAppId = bbApplicationId.trim() || '306878';
       const cleanAppName = bbApplicationName.trim() || 'GX PIX28 I99069';
-      const cleanScope = bbScope.trim() || 'pagamentos-lote.requisicao';
+      const cleanScope = bbScope.trim() || 'cob.write cob.read pix.write pix.read';
       const cleanWebhookCallback = webhookUrlInput.trim() || 'https://global-exchange-zecy.onrender.com/api/webhook/pix';
       let cleanClientId = bbClientId.trim().replace(/^["']|["']$/g, '');
       let cleanClientSecret = bbClientSecret.trim().replace(/^["']|["']$/g, '');
@@ -315,9 +315,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const res = await updateBBCredentialsAPI({
         apiUrl: bbApiUrl.trim(),
         ipUrl: bbIpUrl.trim(),
-        webhooksUrl: bbWebhooksUrl.trim() || `${bbApiUrl.trim().replace(/\/+$/, '')}/pagamentos-lote/v1/webhook`,
+        webhooksUrl: bbWebhooksUrl.trim() || `${bbApiUrl.trim().replace(/\/+$/, '')}/pix/v2/webhook`,
         webhookCallbackUrl: cleanWebhookCallback,
-        pagamentosApiUrl: `${bbApiUrl.trim().replace(/\/+$/, '')}/pagamentos-lote/v1`,
+        pagamentosApiUrl: `${bbApiUrl.trim().replace(/\/+$/, '')}/pix/v2`,
         numeroContrato: cleanContract,
         contrato: cleanContract,
         bbContractId: cleanContract,
@@ -418,7 +418,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setPixDiag(diag);
         if (diag.applicationId || diag.gxApplicationId) {
           const rawId = String(diag.applicationId || diag.gxApplicationId).trim();
-          setBbApplicationId(!rawId || rawId === '300132' ? '306878' : rawId);
+          setBbApplicationId(rawId || '306878');
         }
         if (diag.applicationName) {
           setBbApplicationName(normalizeBBApplicationName(diag.applicationName));
@@ -454,7 +454,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setPixDiag(diag);
         if (diag.applicationId || diag.gxApplicationId) {
           const rawAppId = String(diag.applicationId || diag.gxApplicationId).trim();
-          setBbApplicationId(!rawAppId || rawAppId === '300132' ? '306878' : rawAppId);
+          setBbApplicationId(rawAppId || '306878');
         }
         if (diag.applicationName) {
           setBbApplicationName(normalizeBBApplicationName(diag.applicationName));
@@ -936,7 +936,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     try {
       const cleanContract = normalizeBBContractNumber(bbContractNumber);
       const cleanAppId = bbApplicationId.trim() || '306878';
-      const cleanScope = bbScope.trim() || 'pagamentos-lote.requisicao';
+      const cleanScope = bbScope.trim() || 'cob.write cob.read pix.write pix.read';
       const appLabel = normalizeBBApplicationName(bbApplicationName);
       let cleanClientId = bbClientId.trim();
       let cleanClientSecret = bbClientSecret.trim();
@@ -992,7 +992,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setScopeDiagResult(null);
     try {
       const cleanAppId = bbApplicationId.trim() || '306878';
-      const cleanScope = bbScope.trim() || 'pagamentos-lote.requisicao';
+      const cleanScope = bbScope.trim() || 'cob.write cob.read pix.write pix.read';
       const safeGwAppKey = bbGwAppKey.trim().toLowerCase();
       const res = await diagnoseBBOAuthScopesAPI({
         clientId: bbClientId.trim() || undefined,
@@ -2005,16 +2005,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       {activeTab === 'gateway' && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Gateway Pix BB & Pagamentos em Lote V1 */}
+            {/* Gateway Pix (V2) BB · GX PIX28 I99069 */}
             <div className="bg-[#1e2329] border border-[#2f343b] rounded-xl p-5 space-y-4">
               <div className="flex items-center justify-between">
                 <div>
                   <h3 className="text-base font-bold text-[#eaecef] flex items-center gap-2">
                     <Building2 className="w-4 h-4 text-[#f0b90b]" />
-                    Banco do Brasil Developers · BaaS Produção
+                    Banco do Brasil Developers · Pix (V2) Produção
                   </h3>
                   <p className="text-xs text-[#848e9c]">
-                    Aplicação Ativa: <span className="text-[#f0b90b] font-semibold">{bbApplicationName || pixDiag?.applicationName || 'GX PIX28 I99069'} · App {bbApplicationId || '306878'}</span>
+                    Aplicação Ativa: <span className="text-[#f0b90b] font-semibold">{bbApplicationName || pixDiag?.applicationName || 'GX PIX28 I99069'}</span> · <span className="text-[#eaecef]">APP PIX 28 intent 99069</span> · <span className="text-[#38bdf8] font-mono">API: Pix (V2) · ID: {bbApplicationId || '306878'}</span>
                   </p>
                 </div>
                 <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#02c076]/10 text-[#02c076] border border-[#02c076]/30">
@@ -2032,12 +2032,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <span className="font-mono text-[#f0b90b] font-bold">{pixDiag?.cnpj || '05.368.602/0001-10'}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-[#848e9c]">Aplicação / Gateway BB:</span>
-                  <span className="font-semibold text-[#f0b90b]">{bbApplicationName || pixDiag?.applicationName || 'GX PIX28 I99069'} (ID: {bbApplicationId || '306878'})</span>
+                  <span className="text-[#848e9c]">Aplicação / API Vinculada:</span>
+                  <span className="font-semibold text-[#f0b90b]">{bbApplicationName || pixDiag?.applicationName || 'GX PIX28 I99069'} · Pix (V2) (ID: {bbApplicationId || '306878'})</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-[#848e9c]">Escopo OAuth 2.0:</span>
-                  <span className="font-mono text-[#eaecef]">{bbScope || 'pagamentos-lote.requisicao'}</span>
+                  <span className="text-[#848e9c]">Descrição da Aplicação:</span>
+                  <span className="font-mono text-[#38bdf8]">{pixDiag?.applicationSubtitle || 'APP PIX 28 intent 99069'}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-[#848e9c]">Escopo OAuth 2.0 Pix (V2):</span>
+                  <span className="font-mono text-[#eaecef]">{bbScope || 'cob.write cob.read pix.write pix.read'}</span>
                 </div>
                 <div className="flex justify-between items-center py-1 border-y border-[#2f343b]/40">
                   <span className="text-[#848e9c]">Certificado mTLS Cliente (Render):</span>
@@ -2068,7 +2072,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   )}
                 </div>
                 <div className="flex justify-between items-center">
-                  <span className="text-[#848e9c]">Número do Contrato BB:</span>
+                  <span className="text-[#848e9c]">Contrato / Identificador BB:</span>
                   <span className="font-mono font-semibold text-[#02c076]">
                     {normalizeBBContractNumber(bbContractNumber)} (Contrato Oficial ENGECEMA) ✅
                   </span>
@@ -2076,7 +2080,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <div className="flex justify-between items-center">
                   <span className="text-[#848e9c]">Identificador de Webhook Portal:</span>
                   <span className="font-mono font-semibold text-[#02c076]">
-                    {normalizeBBContractNumber(bbContractNumber)} (Evento: {pixDiag?.webhookEvento || 'PAGAMENTOS-LOTE'}) ✅
+                    {normalizeBBContractNumber(bbContractNumber)} (Evento: {pixDiag?.webhookEvento || 'PIX'}) ✅
                   </span>
                 </div>
                 <div className="pt-1.5 border-t border-[#2f343b]/40 flex flex-wrap gap-1.5">
@@ -2184,7 +2188,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </div>
                 </div>
                 <p className="text-[10px] text-[#848e9c] leading-relaxed">
-                  💡 Contrato vigente: <strong>{normalizeBBContractNumber(bbContractNumber)}</strong> · Evento Webhook: <strong>PAGAMENTOS-LOTE</strong> · Se você criou uma nova aplicação no Portal Developers BB para o contrato 99069, atualize também o <strong>BB_APPLICATION_ID</strong> acima se diferente de 306878.
+                  💡 Contrato vigente: <strong>{normalizeBBContractNumber(bbContractNumber)}</strong> · API Vinculada: <strong>Pix (V2)</strong> · Subtítulo: <strong>APP PIX 28 intent 99069</strong> · ID da Aplicação: <strong>{bbApplicationId || '306878'}</strong>.
                 </p>
 
               <div className="space-y-1">
@@ -2254,10 +2258,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </label>
                   <button
                     type="button"
-                    onClick={() => setBbScope('pagamentos-lote.requisicao')}
+                    onClick={() => setBbScope('cob.write cob.read pix.write pix.read')}
                     className="text-[10px] text-[#02c076] font-mono font-bold hover:underline cursor-pointer"
                   >
-                    Padrão: pagamentos-lote.requisicao
+                    Padrão: cob.write cob.read pix.write pix.read
                   </button>
                 </div>
                 <div className="flex items-center gap-2">
@@ -2268,11 +2272,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     className="w-full px-3 py-1.5 bg-[#0b0e11] border border-[#02c076]/40 rounded text-xs font-mono text-[#02c076] font-bold focus:outline-none focus:border-[#f0b90b]"
                   />
                   <span className="px-2.5 py-1.5 bg-[#02c076]/10 border border-[#02c076]/30 text-[#02c076] font-mono text-[10px] font-bold rounded flex-shrink-0">
-                    {bbApplicationName || 'GX PIX28 I99069'}
+                    Pix (V2)
                   </span>
                 </div>
                 <p className="text-[10px] text-[#848e9c] leading-relaxed">
-                  A aplicação <strong>{bbApplicationName || 'GX PIX28 I99069'} (ID: {bbApplicationId || '306878'})</strong> da ENGECEMA opera com a API <strong>{bbApplicationName || 'GX PIX28 I99069'}</strong> (escopo padrão <code>pagamentos-lote.requisicao</code>). Ajuste o escopo acima se novas permissões forem habilitadas no Portal Developers BB.
+                  A aplicação <strong>{bbApplicationName || 'GX PIX28 I99069'} (ID: {bbApplicationId || '306878'} · Contrato: {normalizeBBContractNumber(bbContractNumber)})</strong> da ENGECEMA opera com a API <strong>Pix (V2)</strong> (escopos padrão <code>cob.write cob.read pix.write pix.read</code>). Ajuste o escopo acima se novas permissões forem habilitadas no Portal Developers BB.
                 </p>
               </div>
 
@@ -2542,8 +2546,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </p>
                   <div className="pl-6 pt-1 flex flex-wrap items-center justify-between gap-2 border-t border-[#2f343b]/60 text-[10px] text-[#848e9c] font-mono">
                     <div className="flex flex-wrap gap-x-4 gap-y-1">
-                      <span>Aplicação: <strong className="text-[#f0b90b]">{normalizeBBApplicationName(testBbResult.application || bbApplicationName)} (ID: {testBbResult.applicationId || bbApplicationId || '306878'})</strong></span>
-                      <span>Escopo Exclusivo: <strong className="text-[#eaecef]">{testBbResult.scope || bbScope || 'pagamentos-lote.requisicao'}</strong></span>
+                      <span>Aplicação: <strong className="text-[#f0b90b]">{normalizeBBApplicationName(testBbResult.application || bbApplicationName)} · Pix (V2) (ID: {testBbResult.applicationId || bbApplicationId || '306878'})</strong></span>
+                      <span>Escopo Exclusivo: <strong className="text-[#eaecef]">{testBbResult.scope || bbScope || 'cob.write cob.read pix.write pix.read'}</strong></span>
                       <span>Contrato / Identificador: <strong className="text-[#02c076]">{testBbResult.numeroContrato || normalizeBBContractNumber(bbContractNumber)}</strong></span>
                     </div>
                     <button
@@ -2624,7 +2628,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             Localize a aplicação <strong>{bbApplicationName || 'GX PIX28 I99069'} (ID: {bbApplicationId || '306878'})</strong> vinculada ao Contrato <strong>{normalizeBBContractNumber(bbContractNumber)}</strong> e aprove a liberação de escopo em Produção.
                           </li>
                           <li>
-                            <strong>Portal Developers BB:</strong> Em <a href="https://developers.bb.com.br" target="_blank" rel="noreferrer" className="text-[#38bdf8] underline">developers.bb.com.br</a>, em <em>Minhas Aplicações &gt; {bbApplicationName || 'GX PIX28 I99069'} (ID: {bbApplicationId || '306878'})</em>, certifique-se de que a API vinculada à <strong>{bbApplicationName || 'GX PIX28 I99069'}</strong> possui o escopo <code>{bbScope || 'pagamentos-lote.requisicao'}</code> em Produção.
+                            <strong>Portal Developers BB:</strong> Em <a href="https://developers.bb.com.br" target="_blank" rel="noreferrer" className="text-[#38bdf8] underline">developers.bb.com.br</a>, em <em>Minhas Aplicações &gt; {bbApplicationName || 'GX PIX28 I99069'} (ID: {bbApplicationId || '306878'})</em>, certifique-se de que a API <strong>Pix (V2)</strong> vinculada à <strong>{bbApplicationName || 'GX PIX28 I99069'}</strong> possui os escopos <code>{bbScope || 'cob.write cob.read pix.write pix.read'}</code> em Produção.
                           </li>
                         </ol>
                       </div>
@@ -2746,13 +2750,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </div>
         </div>
 
-          {/* ESTRUTURA DEFINITIVA DE VARIÁVEIS DE PRODUÇÃO - BANCO DO BRASIL BaaS (PAGAMENTOS EM LOTE V1) */}
+          {/* ESTRUTURA DEFINITIVA DE VARIÁVEIS DE PRODUÇÃO - BANCO DO BRASIL PIX (V2) */}
           <div className="bg-[#1e2329] border border-[#f0b90b]/30 rounded-xl p-5 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-[#2f343b] pb-3">
               <div>
                 <h3 className="text-base font-bold text-[#eaecef] flex items-center gap-2">
                   <ShieldCheck className="w-5 h-5 text-[#f0b90b]" />
-                  Estrutura Definitiva de Variáveis de Produção · BB BaaS ({bbApplicationName || 'GX PIX28 I99069'})
+                  Estrutura Definitiva de Variáveis de Produção · BB Pix (V2) ({bbApplicationName || 'GX PIX28 I99069'})
                 </h3>
                 <p className="text-xs text-[#848e9c] mt-0.5">
                   Parâmetros institucionais e canais de transmissão homologados para salvar e gerar webhooks no Developers BB
@@ -2864,7 +2868,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <div>
                     <span className="text-[10px] text-[#848e9c] block font-mono">BB_WEBHOOK_EVENTO:</span>
                     <span className="font-mono font-bold text-[#f0b90b] text-[11px]">
-                      PAGAMENTOS-LOTE
+                      PIX
                     </span>
                   </div>
                   <div>
@@ -2890,7 +2894,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <span>Instruções para salvar no Portal Developers Banco do Brasil (developers.bb.com.br):</span>
               </div>
               <p className="text-[11px] leading-relaxed">
-                Ao cadastrar o Webhook no portal Developers BB na aplicação <strong>{bbApplicationId || '306878'} ({bbApplicationName || pixDiag?.applicationName || 'GX PIX28 I99069'})</strong>:
+                Ao cadastrar o Webhook no portal Developers BB na aplicação <strong>{bbApplicationId || '306878'} ({bbApplicationName || pixDiag?.applicationName || 'GX PIX28 I99069'} · Pix (V2))</strong>:
               </p>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-2 font-mono text-[11px]">
                 <div className="p-2 bg-[#1e2329] rounded border border-[#2f343b]">
@@ -2898,8 +2902,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <span className="text-[#02c076] select-all break-all">{webhookUrlInput || 'https://global-exchange-zecy.onrender.com/api/webhook/pix'}</span>
                 </div>
                 <div className="p-2 bg-[#1e2329] rounded border border-[#2f343b]">
-                  <span className="text-[#848e9c] text-[10px] block">2. Tipo de Evento:</span>
-                  <span className="text-[#f0b90b] font-bold">PAGAMENTOS-LOTE</span>
+                  <span className="text-[#848e9c] text-[10px] block">2. API / Evento:</span>
+                  <span className="text-[#f0b90b] font-bold">PIX (V2)</span>
                 </div>
                 <div className="p-2 bg-[#1e2329] rounded border border-[#2f343b]">
                   <span className="text-[#848e9c] text-[10px] block">3. Número do Contrato / Identificador:</span>
@@ -2964,7 +2968,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <div className="max-w-md mx-auto space-y-1">
                   <h4 className="text-sm font-bold text-[#eaecef]">Nenhum evento registrado no momento</h4>
                   <p className="text-xs text-[#848e9c]">
-                    O endpoint de Webhook está 100% ativo e pronto para receber handshakes (GET, PUT, OPTIONS) e notificações (POST) do Banco do Brasil sob o Contrato <strong>{normalizeBBContractNumber(bbContractNumber)}</strong> (Aplicação {bbApplicationId || '306878'} · Evento PAGAMENTOS-LOTE).
+                    O endpoint de Webhook está 100% ativo e pronto para receber handshakes (GET, PUT, OPTIONS) e notificações (POST) do Banco do Brasil sob o Contrato <strong>{normalizeBBContractNumber(bbContractNumber)}</strong> (Aplicação {bbApplicationName || 'GX PIX28 I99069'} · ID {bbApplicationId || '306878'} · Pix (V2)).
                   </p>
                 </div>
                 <div className="pt-2">
@@ -2997,7 +3001,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <tbody className="divide-y divide-[#2f343b]">
                     {webhookEvents.map((ev: any, idx: number) => {
                       const dateStr = ev.receivedAt || ev.timestamp || new Date().toISOString();
-                      const eventType = ev.eventType || ev.tipoEvento || ev.evento || 'PAGAMENTOS-LOTE';
+                      const eventType = ev.eventType || ev.tipoEvento || ev.evento || 'PIX';
                       const ident = ev.identificador || '99069';
                       const contract = ev.numeroContrato || ev.contrato || ev.bbContractId || '99069';
                       const appId = ev.applicationId || '306878';
@@ -3109,7 +3113,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </div>
                     <div className="p-2 bg-[#0b0e11] rounded border border-[#2f343b]">
                       <span className="text-[10px] text-[#848e9c] block">Evento:</span>
-                      <span className="font-bold text-[#f0b90b]">PAGAMENTOS LOTE</span>
+                      <span className="font-bold text-[#f0b90b]">PIX (V2)</span>
                     </div>
                     <div className="p-2 bg-[#0b0e11] rounded border border-[#2f343b]">
                       <span className="text-[10px] text-[#848e9c] block">Status HTTP:</span>

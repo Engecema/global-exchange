@@ -51,13 +51,15 @@ services:
       - key: BB_NUMERO_CONTRATO
         value: "99069"
       - key: BB_WEBHOOK_EVENTO
-        value: "PAGAMENTOS-LOTE"
+        value: "PIX"
       - key: BB_WEBHOOK_IDENTIFICADOR
         value: "99069"
+      - key: BB_PIX_API_URL
+        value: "https://api.bb.com.br/pix/v2"
       - key: BB_PAGAMENTOS_API_URL
-        value: "https://api.bb.com.br/pagamentos-lote/v1"
+        value: "https://api.bb.com.br/pix/v2"
       - key: BB_WEBHOOKS_URL
-        value: "https://api.bb.com.br/pagamentos-lote/v1/webhook"
+        value: "https://api.bb.com.br/pix/v2/webhook"
       - key: BB_WEBHOOK_CALLBACK_URL
         value: "https://global-exchange-zecy.onrender.com/api/webhook/pix"
       - key: BB_WEBHOOK_SECRET
@@ -83,7 +85,7 @@ services:
       - key: BB_API_URL
         value: "https://api.bb.com.br"
       - key: BB_OAUTH_SCOPE
-        value: "pagamentos-lote.requisicao"
+        value: "cob.write cob.read pix.write pix.read"
 
       # =========================================================================
       # 3. SUPABASE & ADMINISTRAÇÃO

@@ -4847,7 +4847,7 @@ export const StorageService = {
           }
         });
 
-        // Grava saldos mesclados em lote no localStorage
+        // Grava saldos mesclados em conjunto no localStorage
         localStorage.setItem(STORAGE_KEYS.BALANCES, JSON.stringify(balancesMap));
         localStorage.setItem(STORAGE_KEYS.BRL_BALANCES, JSON.stringify(brlMap));
         localStorage.setItem(STORAGE_KEYS.USDT_BALANCES, JSON.stringify(usdtMap));

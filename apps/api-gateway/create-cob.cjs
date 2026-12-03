@@ -102,13 +102,13 @@ async function run() {
   }
 
   const credentials = Buffer.from(`${clientId}:${clientSecret}`).toString("base64");
-  const rawScope = process.env.BB_OAUTH_SCOPE || "pagamentos-lote.requisicao";
+  const rawScope = process.env.BB_OAUTH_SCOPE || "cob.write cob.read pix.write pix.read";
   const cleanScope = String(rawScope)
     .trim()
     .replace(/^["']|["']$/g, "")
     .replace(/[\r\n\t,;]/g, " ")
     .replace(/\s+/g, " ")
-    .trim() || "pagamentos-lote.requisicao";
+    .trim() || "cob.write cob.read pix.write pix.read";
 
   try {
     const tokenRes = await axios.post(
@@ -124,15 +124,15 @@ async function run() {
       }
     );
     const token = tokenRes.data.access_token;
-    console.log("2. Token obtido! Enviando payload para o gateway oficial Pagamentos em Lote (V1)...");
+    console.log("2. Token obtido! Enviando payload para o gateway oficial Pix (V2) · GX PIX28 I99069...");
     const payload = JSON.stringify({
       numeroContrato: Number(contractNumber) || 99069,
-      numeroContratoPagamento: Number(contractNumber) || 99069,
       contrato: contractNumber,
       applicationId,
-      solicitacao: "Teste Pagamentos em Lote V1",
+      applicationName: "GX PIX28 I99069",
+      solicitacao: "Teste Pix (V2) · APP PIX 28 intent 99069",
     });
-    const loteRes = await axios.post("https://api.bb.com.br/pagamentos-lote/v1/requisicao?gw-dev-app-key=" + encodeURIComponent(safeGwAppKey), payload, {
+    const pixRes = await axios.post("https://api.bb.com.br/pix/v2/cob?gw-dev-app-key=" + encodeURIComponent(safeGwAppKey), payload, {
       httpsAgent,
       headers: {
         Authorization: `Bearer ${token}`,
@@ -141,8 +141,8 @@ async function run() {
         "X-Numero-Contrato": contractNumber,
       },
     });
-    console.log("Sucesso! Resposta da API BB Pagamentos em Lote (V1):");
-    console.log(JSON.stringify(loteRes.data, null, 2));
+    console.log("Sucesso! Resposta da API BB Pix (V2):");
+    console.log(JSON.stringify(pixRes.data, null, 2));
   } catch (err) {
     console.log("Erro na operação:", err.response ? err.response.data : err.message);
   }

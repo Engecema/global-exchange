@@ -97,14 +97,14 @@ try {
     .replace(/[\r\n\t\s]/g, "")
     .toLowerCase();
 
-  // Escopo configurado para a aplicação (padrão: Pagamentos em Lote V1)
+  // Escopo configurado para a aplicação GX PIX28 I99069 (APP PIX 28 intent 99069 · API Pix V2)
   const cleanScope =
-    String(process.env.BB_OAUTH_SCOPE || "pagamentos-lote.requisicao")
+    String(process.env.BB_OAUTH_SCOPE || "cob.write cob.read pix.write pix.read")
       .trim()
       .replace(/^["']|["']$/g, "")
       .replace(/[\r\n\t,;]/g, " ")
       .replace(/\s+/g, " ")
-      .trim() || "pagamentos-lote.requisicao";
+      .trim() || "cob.write cob.read pix.write pix.read";
 
   axios
     .post("https://oauth.bb.com.br/oauth/token", `grant_type=client_credentials&scope=${encodeURIComponent(cleanScope)}`, {

@@ -4,11 +4,12 @@
  * Chave Pix Oficial (CNPJ): 05.368.602/0001-10 (05368602000110)
  * Beneficiário: ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA
  * Praça: CAMPINAS DO PI - PI
- * Endpoints Oficiais de Produção BB (API Exclusiva: Pagamentos em Lote V1):
+ * Endpoints Oficiais de Produção BB (API Vinculada: Pix (V2) · GX PIX28 I99069):
+ *   - Subtítulo / Descrição: APP PIX 28 intent 99069
  *   - Gateway BB: https://api.bb.com.br
  *   - OAuth 2.0: https://oauth.bb.com.br/oauth/token
- *   - Pagamentos em Lote (V1): https://api.bb.com.br/pagamentos-lote/v1
- *   - Webhook Pagamentos: https://global-exchange-zecy.onrender.com/api/webhook/pix (Evento: PAGAMENTOS-LOTE)
+ *   - Pix (V2): https://api.bb.com.br/pix/v2
+ *   - Webhook Pix (V2): https://global-exchange-zecy.onrender.com/api/webhook/pix (Evento: PIX)
  */
 
 import { StorageService } from './storage';
@@ -32,6 +33,8 @@ export interface PixBBConfig {
   applicationId: string;
   gxApplicationId: string;
   applicationName: string;
+  applicationSubtitle: string;
+  apiLinked: string;
   contractNumber: string;
   numeroContrato: string;
   bbContractId: string;
@@ -58,18 +61,20 @@ export const PIX_BB_CONFIG: PixBBConfig = {
   mtlsCertName: "Certificado mTLS X.509 (BB_MTLS_CERT / BB_MTLS_KEY)",
   oauthEndpoint: "https://oauth.bb.com.br/oauth/token",
   apiEndpoint: "https://api.bb.com.br",
-  pagamentosEndpoint: "https://api.bb.com.br/pagamentos-lote/v1",
-  webhooksEndpoint: "https://api.bb.com.br/pagamentos-lote/v1/webhook",
+  pagamentosEndpoint: "https://api.bb.com.br/pix/v2",
+  webhooksEndpoint: "https://api.bb.com.br/pix/v2/webhook",
   webhookCallbackUrl: "https://global-exchange-zecy.onrender.com/api/webhook/pix",
-  scope: "pagamentos-lote.requisicao",
+  scope: "cob.write cob.read pix.write pix.read",
   applicationId: "306878",
   gxApplicationId: "306878",
   applicationName: "GX PIX28 I99069",
+  applicationSubtitle: "APP PIX 28 intent 99069",
+  apiLinked: "Pix (V2)",
   contractNumber: "99069",
   numeroContrato: "99069",
   bbContractId: "99069",
   webhookIdentificador: "99069",
-  webhookEvento: "PAGAMENTOS-LOTE",
+  webhookEvento: "PIX",
   gwAppKey: "",
 };
 
@@ -102,6 +107,8 @@ export interface PixDiagnostics {
   applicationId?: string;
   gxApplicationId?: string;
   applicationName?: string;
+  applicationSubtitle?: string;
+  apiLinked?: string;
   applicationType?: string;
   scope?: string;
   contractNumber?: string;
@@ -309,7 +316,7 @@ export async function createPixChargeAPI(data: {
   }
 
   // Padrão Soberano EMV Bacen (Chave Pix Engecema CNPJ 05.368.602/0001-10)
-  // A aplicação 306878 utiliza EXCLUSIVAMENTE a API Pagamentos em Lote (V1).
+  // A aplicação GX PIX28 I99069 (ID: 306878 · Contrato: 99069) utiliza a API Pix (V2).
   const txid = `GX${Date.now().toString(36).toUpperCase()}`;
   return {
     success: true,
@@ -358,13 +365,15 @@ export async function fetchPixDiagnosticsAPI(): Promise<PixDiagnostics> {
     applicationId: '306878',
     gxApplicationId: '306878',
     applicationName: 'GX PIX28 I99069',
+    applicationSubtitle: 'APP PIX 28 intent 99069',
+    apiLinked: 'Pix (V2)',
     contractNumber: '99069',
     numeroContrato: '99069',
     contrato: '99069',
     bbContractId: '99069',
     identificador: '99069',
     webhookIdentificador: '99069',
-    webhookEvento: 'PAGAMENTOS-LOTE',
+    webhookEvento: 'PIX',
     webhookCallbackUrl: EXCLUSIVE_BB_WEBHOOK_URL,
     credentials: {
       hasClientId: false,
@@ -490,7 +499,7 @@ export async function testBBConnectionAPI(params?: {
         Accept: 'application/json',
       }),
       body: JSON.stringify({
-        scope: params?.scope || 'pagamentos-lote.requisicao',
+        scope: params?.scope || 'cob.write cob.read pix.write pix.read',
         application: normalizeBBApplicationName(params?.application),
         applicationId: params?.applicationId || '306878',
         numeroContrato: cleanContract,
@@ -538,7 +547,7 @@ export async function testBBConnectionAPI(params?: {
         return {
           success: false,
           message:
-            'Servidor respondeu com status HTTP 502 (Bad Gateway). O Render não conseguiu completar a comunicação mTLS com os servidores do Banco do Brasil. Verifique se: 1) Os certificados mTLS (BB_MTLS_CERT e BB_MTLS_KEY) foram preenchidos corretamente no Render; 2) O escopo "pagamentos-lote.requisicao" está ativo na aplicação 306878 do Portal Developers BB; 3) O IP do servidor não está restrito pelo WAF do Banco do Brasil.',
+            'Servidor respondeu com status HTTP 502 (Bad Gateway). O Render não conseguiu completar a comunicação mTLS com os servidores do Banco do Brasil. Verifique se: 1) Os certificados mTLS (BB_MTLS_CERT e BB_MTLS_KEY) foram preenchidos corretamente no Render; 2) Os escopos "cob.write cob.read pix.write pix.read" da API Pix (V2) estão ativos na aplicação GX PIX28 I99069 (ID: 306878 · Contrato: 99069) do Portal Developers BB; 3) O IP do servidor não está restrito pelo WAF do Banco do Brasil.',
         };
       }
       return {
@@ -572,7 +581,7 @@ export async function testBBConnectionAPI(params?: {
 }
 
 /**
- * API: Executa auto-diagnóstico em lote de todos os escopos BB
+ * API: Executa auto-diagnóstico completo dos escopos BB Pix (V2)
  */
 export async function diagnoseBBOAuthScopesAPI(customCredentials?: {
   clientId?: string;
@@ -601,7 +610,7 @@ export async function diagnoseBBOAuthScopesAPI(customCredentials?: {
       headers: getAuthHeaders({ 'Content-Type': 'application/json', Accept: 'application/json' }),
       body: JSON.stringify({
         ...(customCredentials || {}),
-        scope: customCredentials?.scope || 'pagamentos-lote.requisicao',
+        scope: customCredentials?.scope || 'cob.write cob.read pix.write pix.read',
         applicationId: customCredentials?.applicationId || '306878',
         gwAppKey: sanitizeBBGwAppKey(customCredentials?.gwAppKey),
       }),
@@ -632,11 +641,11 @@ export async function diagnoseBBOAuthScopesAPI(customCredentials?: {
 export function normalizeBBContractNumber(contract?: string | number): string {
   if (contract === null || contract === undefined) return '99069';
   const str = String(contract).trim();
-  if (!str || str === '306878' || str === '300132' || str === '29076') return '99069';
+  if (!str || str === '306878') return '99069';
   const digits = str.replace(/\D/g, '');
   const unpadded = digits.replace(/^0+/, '');
-  if (unpadded === '306878' || unpadded === '300132' || unpadded === '29076') return '99069';
-  return unpadded || '99069';
+  if (!unpadded || unpadded === '306878') return '99069';
+  return unpadded;
 }
 
 /**
@@ -647,12 +656,9 @@ export function normalizeBBApplicationName(name?: string | null): string {
   if (!str) return 'GX PIX28 I99069';
   const upper = str.toUpperCase();
   if (
-    upper === 'GX PAGAMENTOS' ||
-    upper === 'GX PAGAMENTO EM LOTE (V1)' ||
-    upper === 'GX PAGAMENTOS EM LOTE (V1)' ||
-    upper === 'PAGAMENTO EM LOTE (V1)' ||
-    upper === 'PAGAMENTOS EM LOTE (V1)' ||
-    upper === 'PAGAMENTOS LOTE V1'
+    upper.startsWith('GX PAG') ||
+    upper.startsWith('PAGAMENTO') ||
+    upper === 'PIX (V2)'
   ) {
     return 'GX PIX28 I99069';
   }
@@ -688,7 +694,7 @@ export async function registerBBWebhookAPI(
         identificador: cleanContract,
         applicationId: cleanAppId,
         gxApplicationId: cleanAppId,
-        webhookEvento: 'PAGAMENTOS-LOTE',
+        webhookEvento: 'PIX',
         webhookIdentificador: cleanContract,
       }),
     });
@@ -709,7 +715,7 @@ export async function registerBBWebhookAPI(
 }
 
 /**
- * API: Gera / Simula evento de teste de Webhook oficial Developers BB (PAGAMENTOS-LOTE / Contrato 99069)
+ * API: Gera / Simula evento de teste de Webhook oficial Developers BB Pix (V2) (Contrato 99069 / ID 306878)
  */
 export async function generateTestWebhookAPI(): Promise<{ success: boolean; message: string; event?: any; events?: WebhookEventRecord[] }> {
   try {
