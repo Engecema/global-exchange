@@ -297,28 +297,100 @@ function formatBBErrorMessage(statusCode, rawBody) {
   return result;
 }
 
+function sanitizeTlsErrorMessage(rawErr) {
+  const msg = String(rawErr?.message || rawErr || '').trim();
+  const code = rawErr?.code ? String(rawErr.code).trim() : '';
+  // Nunca inclui conteúdo PEM/Base64 longo em mensagens de diagnóstico HTTP
+  const cleaned = msg
+    .replace(/-----BEGIN[\s\S]*?-----END[^-]*-----/g, '[PEM_REDACTED]')
+    .replace(/[A-Za-z0-9+/=]{48,}/g, '[REDACTED]')
+    .slice(0, 260);
+  if (code && !cleaned.includes(code)) {
+    return `${code}: ${cleaned}`.trim();
+  }
+  return cleaned || code || 'Erro TLS desconhecido';
+}
+
+function normalizePem(rawValue) {
+  if (rawValue === undefined || rawValue === null) return null;
+  let text = String(rawValue).trim();
+  if (!text) return null;
+
+  if (
+    (text.startsWith('"') && text.endsWith('"')) ||
+    (text.startsWith("'") && text.endsWith("'"))
+  ) {
+    text = text.slice(1, -1).trim();
+  }
+  if (!text) return null;
+
+  // Converte quebras de linha literais (\r\n, \n) vindas do Render/JSON em quebras reais sem corromper o Base64
+  if (text.includes('\\n') || text.includes('\\r')) {
+    text = text.replace(/\\r\\n/g, '\n').replace(/\\n/g, '\n').replace(/\\r/g, '');
+  }
+  text = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+
+  if (!text.includes('-----BEGIN')) {
+    try {
+      const cleanB64 = text.replace(/\s+/g, '');
+      const decoded = Buffer.from(cleanB64, 'base64').toString('utf8');
+      if (decoded.includes('-----BEGIN')) {
+        return normalizePem(decoded);
+      }
+    } catch {}
+    return null;
+  }
+
+  // Garante que -----BEGIN ...----- e -----END ...----- fiquem em linhas isoladas com Base64 válido
+  const pemBlockRegex = /-----BEGIN ([A-Z0-9 ]+)-----([\s\S]*?)-----END \1-----/g;
+  const formattedBlocks = [];
+  let match;
+  while ((match = pemBlockRegex.exec(text)) !== null) {
+    const label = match[1].trim();
+    const rawBody = match[2] || '';
+    const lines = rawBody.split('\n').map((l) => l.trim()).filter(Boolean);
+    const headerLines = [];
+    const bodyChunks = [];
+    for (const line of lines) {
+      if (/^(Proc-Type|DEK-Info):/i.test(line)) {
+        headerLines.push(line);
+      } else {
+        bodyChunks.push(line.replace(/\s+/g, ''));
+      }
+    }
+    const cleanB64 = bodyChunks.join('');
+    if (!cleanB64) continue;
+    const wrappedB64 = cleanB64.match(/.{1,64}/g)?.join('\n') || cleanB64;
+    const blockParts = [`-----BEGIN ${label}-----`];
+    if (headerLines.length > 0) {
+      blockParts.push(...headerLines, '');
+    }
+    blockParts.push(wrappedB64, `-----END ${label}-----`);
+    formattedBlocks.push(blockParts.join('\n'));
+  }
+
+  if (formattedBlocks.length > 0) {
+    return formattedBlocks.join('\n');
+  }
+
+  return text;
+}
+
 function resolveCertOrKey(val) {
-  if (!val) return null;
-  let raw = String(val).trim().replace(/^["']|["']$/g, '');
+  if (val === undefined || val === null) return null;
+  let raw = String(val).trim();
+  if (
+    (raw.startsWith('"') && raw.endsWith('"')) ||
+    (raw.startsWith("'") && raw.endsWith("'"))
+  ) {
+    raw = raw.slice(1, -1).trim();
+  }
   if (!raw) return null;
 
-  // Unescape quebras de linha literais (\n) que ocorrem ao salvar certificados no painel do Render
-  if (raw.includes('\\n')) {
-    raw = raw.replace(/\\r/g, '').replace(/\\n/g, '\n');
+  const directPem = normalizePem(raw);
+  if (directPem) {
+    return directPem;
   }
-
-  if (raw.includes('-----BEGIN')) {
-    return raw;
-  }
-
-  // Tenta decodificar Base64
-  try {
-    const cleanB64 = raw.replace(/\s+/g, '');
-    const decoded = Buffer.from(cleanB64, 'base64').toString('utf8');
-    if (decoded.includes('-----BEGIN')) {
-      return decoded.includes('\\n') ? decoded.replace(/\\r/g, '').replace(/\\n/g, '\n') : decoded;
-    }
-  } catch {}
 
   // Sanitiza qualquer sintaxe inválida de caminhos legados com espaço ou "/://"
   const sanitizedPath = raw
@@ -350,7 +422,8 @@ function resolveCertOrKey(val) {
     try {
       if (cand && fs.existsSync(cand) && fs.statSync(cand).isFile()) {
         const fileContent = fs.readFileSync(cand, 'utf8');
-        return fileContent.includes('\\n') ? fileContent.replace(/\\r/g, '').replace(/\\n/g, '\n') : fileContent;
+        const normalizedFilePem = normalizePem(fileContent);
+        if (normalizedFilePem) return normalizedFilePem;
       }
     } catch {}
   }
@@ -549,24 +622,14 @@ function getBBEnvFlags(options = {}) {
   const hasGwAppKey = Boolean(cfg.gwAppKey && String(cfg.gwAppKey).trim());
   const hasWebhookSecret = Boolean(getBBWebhookSecret());
   // Em Homologação/Teste NÃO carregamos variáveis de certificado e-CNPJ A1
-  const hasMtlsCert = isHomolog
-    ? false
-    : Boolean(
-        mtls?.hasClientCert ||
-        cleanEnvTrimmed(process.env.BB_MTLS_CERT) ||
-        cleanEnvTrimmed(process.env.BB_CERT) ||
-        cleanEnvTrimmed(process.env.MTLS_CERT) ||
-        cleanEnvTrimmed(process.env.BB_CERTIFICATE)
-      );
-  const hasMtlsKey = isHomolog
-    ? false
-    : Boolean(
-        mtls?.hasClientKey ||
-        cleanEnvTrimmed(process.env.BB_MTLS_KEY) ||
-        cleanEnvTrimmed(process.env.BB_KEY) ||
-        cleanEnvTrimmed(process.env.MTLS_KEY) ||
-        cleanEnvTrimmed(process.env.BB_PRIVATE_KEY)
-      );
+  const hasRawCertEnv = Boolean(
+    String(process.env.BB_MTLS_CERT || process.env.BB_CERT || process.env.MTLS_CERT || process.env.BB_CERTIFICATE || '').trim()
+  );
+  const hasRawKeyEnv = Boolean(
+    String(process.env.BB_MTLS_KEY || process.env.BB_KEY || process.env.MTLS_KEY || process.env.BB_PRIVATE_KEY || '').trim()
+  );
+  const hasMtlsCert = isHomolog ? false : Boolean(mtls?.hasClientCert || hasRawCertEnv);
+  const hasMtlsKey = isHomolog ? false : Boolean(mtls?.hasClientKey || hasRawKeyEnv);
 
   return {
     environment,
@@ -618,6 +681,8 @@ function getPublicCobrancaStatus(options = {}) {
     mtlsIgnoredInCurrentMode: isHomolog,
     mtlsLoadedInAgent: Boolean(mtlsDiag?.loadedInAgent),
     eCnpjA1Status: mtlsDiag?.eCnpjA1Status || (isHomolog ? 'IGNORED_IN_HOMOLOGATION' : 'MISSING'),
+    tlsError: isHomolog ? null : (mtlsDiag?.tlsError || null),
+    tlsErrorCode: isHomolog ? null : (mtlsDiag?.tlsErrorCode || null),
     isConfigured: Boolean(flags.hasClientId && flags.hasClientSecret && flags.hasGwAppKey && (isHomolog || mtlsActive)),
     endpoints: {
       apiUrl: isHomolog ? BB_HM_API_URL : cfg.apiUrl,
@@ -637,6 +702,10 @@ function getPublicCobrancaStatus(options = {}) {
       certExpired: Boolean(mtlsDiag?.certExpired),
       certValidTo: mtlsDiag?.certValidTo || null,
       certSubject: mtlsDiag?.certSubject || null,
+      chainCertCount: Number(mtlsDiag?.chainCertCount || 0),
+      reorderedLeafFirst: Boolean(mtlsDiag?.reorderedLeafFirst),
+      tlsError: isHomolog ? null : (mtlsDiag?.tlsError || null),
+      tlsErrorCode: isHomolog ? null : (mtlsDiag?.tlsErrorCode || null),
       rootCaFound: Boolean(mtlsDiag?.rootCaFound),
       source: isHomolog ? 'ignored_in_homologation' : (mtlsDiag?.source || 'process.env'),
     },
@@ -663,18 +732,165 @@ function clearBBCredentials() {
   return getBBConfig();
 }
 
+function extractPemCertificateBlocks(certPem) {
+  if (!certPem) return [];
+  const blocks = [];
+  const regex = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
+  let match;
+  while ((match = regex.exec(certPem)) !== null) {
+    const normalized = normalizePem(match[0]);
+    if (normalized) blocks.push(normalized);
+  }
+  return blocks;
+}
+
+function getMtlsPassphrase() {
+  const raw = process.env.BB_MTLS_PASSPHRASE || process.env.BB_KEY_PASSPHRASE || '';
+  return raw ? String(raw) : undefined;
+}
+
+// Reordena automaticamente cadeias fullchain ICP-Brasil colocando o certificado folha correspondente à chave privada no topo
+function reorderCertChainForKey(certData, keyData) {
+  const blocks = extractPemCertificateBlocks(certData);
+  const passphrase = getMtlsPassphrase();
+  if (!certData || blocks.length === 0) {
+    return {
+      orderedCert: certData || null,
+      leafCert: certData || null,
+      chainCertCount: 0,
+      reorderedLeafFirst: false,
+      matchedIndex: -1,
+      keypairValid: false,
+      tlsError: null,
+      tlsErrorCode: null,
+    };
+  }
+
+  let privPubDer = null;
+  let keyParseErr = null;
+  if (keyData) {
+    try {
+      const privKeyObj = crypto.createPrivateKey({
+        key: keyData,
+        ...(passphrase ? { passphrase } : {}),
+      });
+      privPubDer = crypto.createPublicKey(privKeyObj).export({ type: 'spki', format: 'der' });
+    } catch (e) {
+      keyParseErr = e;
+    }
+  }
+
+  let matchedIndex = -1;
+  let certParseErr = null;
+  if (privPubDer) {
+    for (let i = 0; i < blocks.length; i++) {
+      try {
+        const pubObj = crypto.createPublicKey(blocks[i]);
+        const certPubDer = pubObj.export({ type: 'spki', format: 'der' });
+        if (certPubDer.equals(privPubDer)) {
+          matchedIndex = i;
+          break;
+        }
+      } catch (e) {
+        if (!certParseErr) certParseErr = e;
+      }
+    }
+  }
+
+  let orderedCert = blocks.join('\n');
+  let leafCert = blocks[0];
+  let reorderedLeafFirst = false;
+
+  if (matchedIndex >= 0) {
+    leafCert = blocks[matchedIndex];
+    const remaining = blocks.filter((_, idx) => idx !== matchedIndex);
+    orderedCert = [leafCert, ...remaining].join('\n');
+    reorderedLeafFirst = matchedIndex > 0;
+  } else {
+    // Se ainda não encontrou (ex.: chave ausente ou erro de parse), prioriza bloco que não seja CA intermediária
+    for (let i = 0; i < blocks.length; i++) {
+      try {
+        const x509 = new crypto.X509Certificate(blocks[i]);
+        if (!x509.ca) {
+          leafCert = blocks[i];
+          break;
+        }
+      } catch {}
+    }
+  }
+
+  if (!keyData) {
+    return {
+      orderedCert,
+      leafCert,
+      chainCertCount: blocks.length,
+      reorderedLeafFirst: false,
+      matchedIndex: -1,
+      keypairValid: false,
+      tlsError: null,
+      tlsErrorCode: null,
+    };
+  }
+
+  if (keyParseErr) {
+    return {
+      orderedCert,
+      leafCert,
+      chainCertCount: blocks.length,
+      reorderedLeafFirst,
+      matchedIndex,
+      keypairValid: false,
+      tlsError: sanitizeTlsErrorMessage(keyParseErr),
+      tlsErrorCode: keyParseErr.code ? String(keyParseErr.code) : 'ERR_OSSL_PEM_PARSE_KEY',
+    };
+  }
+
+  // Validação real no motor TLS do Node.js (tls.createSecureContext)
+  let contextOk = false;
+  let contextErr = null;
+  try {
+    tls.createSecureContext({
+      cert: orderedCert,
+      key: keyData,
+      ...(passphrase ? { passphrase } : {}),
+    });
+    contextOk = true;
+  } catch (e) {
+    contextErr = e;
+  }
+
+  const keypairValid = Boolean(contextOk && matchedIndex >= 0);
+  let tlsError = null;
+  let tlsErrorCode = null;
+  if (!keypairValid) {
+    if (contextErr) {
+      tlsErrorCode = contextErr.code ? String(contextErr.code) : null;
+      tlsError = sanitizeTlsErrorMessage(contextErr);
+    } else if (certParseErr) {
+      tlsErrorCode = certParseErr.code ? String(certParseErr.code) : null;
+      tlsError = sanitizeTlsErrorMessage(certParseErr);
+    } else {
+      tlsErrorCode = 'ERR_OSSL_X509_KEY_VALUES_MISMATCH';
+      tlsError = `ERR_OSSL_X509_KEY_VALUES_MISMATCH: Nenhum dos ${blocks.length} certificado(s) em BB_MTLS_CERT corresponde à chave privada BB_MTLS_KEY.`;
+    }
+  }
+
+  return {
+    orderedCert,
+    leafCert,
+    chainCertCount: blocks.length,
+    reorderedLeafFirst,
+    matchedIndex,
+    keypairValid,
+    tlsError,
+    tlsErrorCode,
+  };
+}
+
 // Valida se um certificado público (X.509) e uma chave privada correspondem matematicamente
 function validateMatchingKeypair(certData, keyData) {
   if (!certData || !keyData) return false;
-  try {
-    const certObj = new crypto.X509Certificate(certData);
-    const pubKeyPem = certObj.publicKey.export({ type: 'spki', format: 'pem' });
-    const privKeyObj = crypto.createPrivateKey(keyData);
-    const pubFromPrivPem = crypto.createPublicKey(privKeyObj).export({ type: 'spki', format: 'pem' });
-    return pubKeyPem === pubFromPrivPem;
-  } catch (e) {
-    return false;
-  }
+  return reorderCertChainForKey(certData, keyData).keypairValid;
 }
 
 // Verifica se um certificado X.509 pertence aos servidores públicos do Banco do Brasil (e não é certificado cliente mTLS da empresa)
@@ -740,19 +956,22 @@ function loadBBCertificateAuthorities() {
 }
 
 function resolveClientMtlsCredentials() {
-  const certEnv =
-    cleanEnvTrimmed(process.env.BB_MTLS_CERT) ||
-    cleanEnvTrimmed(process.env.BB_CERT) ||
-    cleanEnvTrimmed(process.env.MTLS_CERT) ||
-    cleanEnvTrimmed(process.env.BB_CERTIFICATE);
-  const keyEnv =
-    cleanEnvTrimmed(process.env.BB_MTLS_KEY) ||
-    cleanEnvTrimmed(process.env.BB_KEY) ||
-    cleanEnvTrimmed(process.env.MTLS_KEY) ||
-    cleanEnvTrimmed(process.env.BB_PRIVATE_KEY);
+  // Preserva quebras de linha e formato PEM originais de process.env (NUNCA usar cleanEnvTrimmed em PEM)
+  const rawCertEnv =
+    process.env.BB_MTLS_CERT ||
+    process.env.BB_CERT ||
+    process.env.MTLS_CERT ||
+    process.env.BB_CERTIFICATE ||
+    '';
+  const rawKeyEnv =
+    process.env.BB_MTLS_KEY ||
+    process.env.BB_KEY ||
+    process.env.MTLS_KEY ||
+    process.env.BB_PRIVATE_KEY ||
+    '';
 
-  let cert = resolveCertOrKey(certEnv);
-  let key = resolveCertOrKey(keyEnv);
+  let cert = resolveCertOrKey(rawCertEnv);
+  let key = resolveCertOrKey(rawKeyEnv);
   let source = cert ? 'process.env' : 'none';
 
   // Verifica Render Secret Files exclusivamente de cliente (nunca usa certificado de servidor do BB como cert de cliente)
@@ -807,35 +1026,63 @@ function resolveClientMtlsCredentials() {
     }
   }
 
+  const chainAnalysis = reorderCertChainForKey(cert, key);
+  const orderedCert = chainAnalysis.orderedCert || cert;
+  const leafCert = chainAnalysis.leafCert || orderedCert;
+
   let certExpired = false;
   let certValidTo = null;
   let certSubject = null;
-  const isServerCertAsClient = Boolean(cert && isBBServerCertificate(cert));
+  const isServerCertAsClient = Boolean(leafCert && isBBServerCertificate(leafCert));
 
-  if (cert) {
+  if (leafCert) {
     try {
-      const certObj = new crypto.X509Certificate(cert);
+      const certObj = new crypto.X509Certificate(leafCert);
       certSubject = certObj.subject || null;
       certValidTo = certObj.validTo || null;
       if (certObj.validToDate && certObj.validToDate.getTime() < Date.now()) {
         certExpired = true;
       }
-    } catch {}
+    } catch (e) {
+      if (!chainAnalysis.tlsError) {
+        chainAnalysis.tlsError = sanitizeTlsErrorMessage(e);
+        chainAnalysis.tlsErrorCode = e?.code ? String(e.code) : 'ERR_OSSL_PEM_PARSE_CERT';
+      }
+    }
   }
 
-  const keypairValid = Boolean(cert && key && !isServerCertAsClient && validateMatchingKeypair(cert, key));
+  let tlsError = chainAnalysis.tlsError || null;
+  let tlsErrorCode = chainAnalysis.tlsErrorCode || null;
+
+  if (!tlsError && String(rawCertEnv).trim() && !cert) {
+    tlsErrorCode = 'ERR_OSSL_PEM_NO_START_LINE';
+    tlsError = 'ERR_OSSL_PEM_NO_START_LINE: BB_MTLS_CERT informado no ambiente não contém bloco PEM válido (-----BEGIN CERTIFICATE-----).';
+  } else if (!tlsError && String(rawKeyEnv).trim() && !key) {
+    tlsErrorCode = 'ERR_OSSL_PEM_NO_START_LINE';
+    tlsError = 'ERR_OSSL_PEM_NO_START_LINE: BB_MTLS_KEY informado no ambiente não contém chave privada PEM válida (-----BEGIN PRIVATE KEY-----).';
+  } else if (isServerCertAsClient) {
+    tlsErrorCode = 'BB_SERVER_CERT_REJECTED';
+    tlsError = 'BB_SERVER_CERT_REJECTED: O certificado configurado pertence ao servidor do Banco do Brasil, e não ao e-CNPJ A1 cliente da Engecema.';
+  }
+
+  const keypairValid = Boolean(orderedCert && key && !isServerCertAsClient && chainAnalysis.keypairValid);
 
   return {
-    cert,
+    cert: orderedCert,
+    leafCert,
     key,
     source,
-    hasClientCert: Boolean(cert && !isServerCertAsClient),
-    hasClientKey: Boolean(key),
+    hasClientCert: Boolean((cert || String(rawCertEnv).trim()) && !isServerCertAsClient),
+    hasClientKey: Boolean(key || String(rawKeyEnv).trim()),
     keypairValid,
     certExpired,
     certValidTo,
     certSubject,
     isServerCertAsClient,
+    chainCertCount: chainAnalysis.chainCertCount,
+    reorderedLeafFirst: chainAnalysis.reorderedLeafFirst,
+    tlsError: keypairValid ? null : tlsError,
+    tlsErrorCode: keypairValid ? null : tlsErrorCode,
   };
 }
 
@@ -860,6 +1107,10 @@ function getMtlsDiagnostics(options = {}) {
       certValidTo: null,
       certSubject: null,
       isServerCertAsClient: false,
+      chainCertCount: 0,
+      reorderedLeafFirst: false,
+      tlsError: null,
+      tlsErrorCode: null,
       rootCaFound,
       source: 'ignored_in_homologation',
     };
@@ -886,6 +1137,10 @@ function getMtlsDiagnostics(options = {}) {
     certValidTo: m.certValidTo,
     certSubject: m.certSubject,
     isServerCertAsClient: m.isServerCertAsClient,
+    chainCertCount: m.chainCertCount,
+    reorderedLeafFirst: m.reorderedLeafFirst,
+    tlsError: m.tlsError || null,
+    tlsErrorCode: m.tlsErrorCode || null,
     rootCaFound,
     source: m.source,
   };
@@ -922,8 +1177,12 @@ function createBBAgent(options = {}) {
     }
     agentOpts.cert = mtls.cert;
     agentOpts.key = mtls.key;
-  } else if (mtls.cert && mtls.key) {
-    console.warn('[mTLS BB] Certificado e-CNPJ A1 e chave privada não formam um par correspondente ou foi informado um certificado público de servidor. Par não acoplado ao TLS.');
+    const passphrase = getMtlsPassphrase();
+    if (passphrase) {
+      agentOpts.passphrase = passphrase;
+    }
+  } else if (mtls.hasClientCert && mtls.hasClientKey) {
+    console.warn(`[mTLS BB] Par mTLS não acoplado (${mtls.tlsErrorCode || 'KEYPAIR_MISMATCH'}): ${mtls.tlsError || 'Certificado e-CNPJ A1 incompatível com BB_MTLS_KEY.'}`);
   }
 
   return new https.Agent(agentOpts);

@@ -145,6 +145,8 @@ export interface PixDiagnostics {
   mtlsIgnoredInCurrentMode?: boolean;
   mtlsLoadedInAgent?: boolean;
   eCnpjA1Status?: string;
+  tlsError?: string | null;
+  tlsErrorCode?: string | null;
   gxPublicUrl?: string;
   endpoints?: {
     apiUrl?: string;
@@ -181,6 +183,10 @@ export interface PixDiagnostics {
     certExpired?: boolean;
     certValidTo?: string | null;
     certSubject?: string | null;
+    chainCertCount?: number;
+    reorderedLeafFirst?: boolean;
+    tlsError?: string | null;
+    tlsErrorCode?: string | null;
     certPath: string;
   };
   webhook: {
@@ -227,6 +233,8 @@ export interface CobrancaStatusResult {
   mtlsIgnoredInCurrentMode: boolean;
   mtlsLoadedInAgent: boolean;
   eCnpjA1Status: string;
+  tlsError?: string | null;
+  tlsErrorCode?: string | null;
   isConfigured: boolean;
   endpoints?: {
     apiUrl?: string;
@@ -518,6 +526,8 @@ export async function fetchPixDiagnosticsAPI(): Promise<PixDiagnostics> {
           mtlsIgnoredInCurrentMode: mtlsIgnored,
           mtlsLoadedInAgent: mtlsLoaded,
           eCnpjA1Status: eCnpjStatus,
+          tlsError: mtlsIgnored ? null : (st.tlsError ?? st.certificates?.tlsError ?? null),
+          tlsErrorCode: mtlsIgnored ? null : (st.tlsErrorCode ?? st.certificates?.tlsErrorCode ?? null),
           endpoints: st.endpoints || defaultDiag.endpoints,
           credentials: {
             ...defaultDiag.credentials,
@@ -535,6 +545,8 @@ export async function fetchPixDiagnosticsAPI(): Promise<PixDiagnostics> {
             ignoredInCurrentMode: mtlsIgnored,
             loadedInAgent: mtlsLoaded,
             eCnpjA1Status: eCnpjStatus,
+            tlsError: mtlsIgnored ? null : (st.certificates?.tlsError ?? st.tlsError ?? null),
+            tlsErrorCode: mtlsIgnored ? null : (st.certificates?.tlsErrorCode ?? st.tlsErrorCode ?? null),
             mtlsUsed: !mtlsIgnored,
             hasClientCert: Boolean(st.hasMtlsCert ?? st.credentials?.hasMtlsCert ?? st.certificates?.hasClientCert),
             hasClientKey: Boolean(st.hasMtlsKey ?? st.credentials?.hasMtlsKey ?? st.certificates?.hasClientKey),
@@ -1412,6 +1424,7 @@ export interface PagamentosStatusResult {
   applicationName: string;
   apiName: string;
   linkedApiLabel?: string;
+  environment?: 'production' | 'homologation';
   scope: string;
   scopeOmitted?: boolean;
   contrato: string;
@@ -1425,6 +1438,13 @@ export interface PagamentosStatusResult {
   hasGwAppKey: boolean;
   hasMtlsCert: boolean;
   hasMtlsKey: boolean;
+  mtlsLoadedInAgent?: boolean;
+  mtlsKeypairValid?: boolean;
+  mtlsStatus?: string;
+  mtlsChainCertCount?: number;
+  mtlsReorderedLeafFirst?: boolean;
+  mtlsTlsError?: string | null;
+  mtlsTlsErrorCode?: string | null;
   ready: boolean;
 }
 

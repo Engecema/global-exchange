@@ -1996,9 +1996,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </div>
                     <div className="p-2 bg-[#14171c] rounded border border-[#2f343b]">
                       <span className="block text-[#848e9c]">Certificado mTLS / CNPJ Match:</span>
-                      <strong className={pagamentosResult.forensic.mtlsStatus === 'LOADED' ? 'text-[#02c076]' : 'text-[#f0b90b]'}>
+                      <strong className={pagamentosResult.forensic.mtlsStatus === 'LOADED' ? 'text-[#02c076]' : 'text-[#cf304a]'}>
                         {pagamentosResult.forensic.mtlsStatus || '—'} · CNPJ: {pagamentosResult.forensic.mtlsCertCnpjMatch === true ? 'OK (05368602000110)' : pagamentosResult.forensic.mtlsCertCnpjMatch === false ? 'DIVERGENTE' : 'N/A'}
                       </strong>
+                      {pagamentosResult.forensic.mtlsTlsError && (
+                        <span className="block text-[10px] text-[#cf304a] mt-1 break-all">
+                          TLS: {pagamentosResult.forensic.mtlsTlsError}
+                        </span>
+                      )}
                     </div>
                   </div>
 
@@ -2072,9 +2077,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasGwAppKey ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
                       BB_PAG_GW_APP_KEY: {pagamentosStatus?.hasGwAppKey ? 'OK' : 'AUSENTE'}
                     </span>
-                    <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasMtlsCert && pagamentosStatus?.hasMtlsKey ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
-                      mTLS: {pagamentosStatus?.hasMtlsCert && pagamentosStatus?.hasMtlsKey ? 'ATIVO' : 'AUSENTE'}
-                    </span>
+                    {(() => {
+                      const pagIsHomolog = pagamentosStatus?.environment === 'homologation';
+                      const pagMtlsLoaded = pagIsHomolog || Boolean(pagamentosStatus?.mtlsLoadedInAgent);
+                      const pagMtlsStatus = pagamentosStatus?.mtlsStatus;
+                      return (
+                        <span
+                          title={pagamentosStatus?.mtlsTlsError || undefined}
+                          className={`px-2 py-0.5 rounded font-bold ${
+                            pagIsHomolog
+                              ? 'bg-[#38bdf8]/15 text-[#38bdf8]'
+                              : pagMtlsLoaded
+                              ? 'bg-[#02c076]/15 text-[#02c076]'
+                              : 'bg-[#cf304a]/15 text-[#cf304a]'
+                          }`}
+                        >
+                          mTLS: {pagIsHomolog ? 'HOMOLOGAÇÃO' : pagMtlsLoaded ? 'ATIVO' : pagMtlsStatus === 'KEYPAIR_MISMATCH' ? 'INCOMPATÍVEL' : 'AUSENTE'}
+                        </span>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -2100,6 +2121,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </strong>
                   </div>
                 </div>
+                {pagamentosStatus?.environment !== 'homologation' && pagamentosStatus?.mtlsTlsError && (
+                  <div className="p-2 bg-[#cf304a]/10 border border-[#cf304a]/30 rounded text-[11px] font-mono text-[#cf304a] break-all">
+                    Diagnóstico TLS (e-CNPJ A1): {pagamentosStatus.mtlsTlsError}
+                  </div>
+                )}
               </div>
 
               {/* Ordens Pendentes */}
@@ -2440,6 +2466,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 const activePixUrl = resolveOfficialPixBaseUrl(activeEnv === 'homologation' ? 'homologation' : 'production');
                 const pixKeyDisplay = cobrancaStatus?.pixKeyMasked || pixDiag?.pixKey || '05.368.602/0001-10';
                 const contractDisplay = normalizeBBContractNumber(cobrancaStatus?.numeroContrato || bbContractNumber);
+                const tlsErrorMsg = !mtlsIgnored && !mtlsLoaded
+                  ? (cobrancaStatus?.tlsError || cobrancaStatus?.certificates?.tlsError || pixDiag?.tlsError || pixDiag?.certificates?.tlsError || null)
+                  : null;
 
                 return (
                   <div className="p-3.5 bg-[#0b0e11] border border-[#2f343b] rounded-lg space-y-2.5 text-xs">
@@ -2519,6 +2548,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         </span>
                       )}
                     </div>
+                    {tlsErrorMsg && (
+                      <div className="p-2 bg-[#cf304a]/10 border border-[#cf304a]/30 rounded text-[11px] font-mono text-[#cf304a] break-all">
+                        Diagnóstico TLS: {tlsErrorMsg}
+                      </div>
+                    )}
 
                     <div className="flex justify-between items-center">
                       <span className="text-[#848e9c]">Contrato / Identificador BB:</span>

@@ -239,6 +239,10 @@ function buildPagamentosForensicSnapshot(cfg = getPagamentosConfig()) {
     mtlsCertValidTo: cfg.mtls?.certValidTo || null,
     mtlsCertSubject,
     mtlsCertCnpjMatch,
+    mtlsChainCertCount: Number(cfg.mtls?.chainCertCount || 0),
+    mtlsReorderedLeafFirst: Boolean(cfg.mtls?.reorderedLeafFirst),
+    mtlsTlsError: cfg.isHomolog ? null : (cfg.mtls?.tlsError || null),
+    mtlsTlsErrorCode: cfg.isHomolog ? null : (cfg.mtls?.tlsErrorCode || null),
     mtlsSource: cfg.mtls?.source || null,
     mtlsStatus: cfg.mtls?.eCnpjA1Status || (cfg.isHomolog ? 'IGNORED_IN_HOMOLOGATION' : 'MISSING'),
     authHeaderFormat: 'Basic base64(BB_PAG_CLIENT_ID:BB_PAG_CLIENT_SECRET) + query/header gw-dev-app-key',
@@ -247,7 +251,9 @@ function buildPagamentosForensicSnapshot(cfg = getPagamentosConfig()) {
 
 function getPublicPagamentosStatus() {
   const cfg = getPagamentosConfig();
-  const mtlsReady = cfg.isHomolog || Boolean(cfg.hasMtlsCert && cfg.hasMtlsKey && !cfg.mtls?.certExpired);
+  const mtlsLoadedInAgent = !cfg.isHomolog && Boolean(cfg.mtls?.loadedInAgent);
+  const mtlsKeypairValid = !cfg.isHomolog && Boolean(cfg.mtls?.keypairValid);
+  const mtlsReady = cfg.isHomolog || Boolean(mtlsLoadedInAgent && !cfg.mtls?.certExpired);
   return {
     success: true,
     applicationId: cfg.applicationId,
@@ -269,7 +275,13 @@ function getPublicPagamentosStatus() {
     hasGwAppKey: cfg.hasGwAppKey,
     hasMtlsCert: cfg.hasMtlsCert,
     hasMtlsKey: cfg.hasMtlsKey,
-    mtlsLoadedInAgent: Boolean(cfg.mtls?.loadedInAgent),
+    mtlsLoadedInAgent,
+    mtlsKeypairValid,
+    mtlsStatus: cfg.mtls?.eCnpjA1Status || (cfg.isHomolog ? 'IGNORED_IN_HOMOLOGATION' : 'MISSING'),
+    mtlsChainCertCount: Number(cfg.mtls?.chainCertCount || 0),
+    mtlsReorderedLeafFirst: Boolean(cfg.mtls?.reorderedLeafFirst),
+    mtlsTlsError: cfg.isHomolog ? null : (cfg.mtls?.tlsError || null),
+    mtlsTlsErrorCode: cfg.isHomolog ? null : (cfg.mtls?.tlsErrorCode || null),
     ready: Boolean(cfg.hasClientId && cfg.hasClientSecret && cfg.hasGwAppKey && mtlsReady),
   };
 }
