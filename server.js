@@ -3179,86 +3179,36 @@ app.post('/api/pix/retry-withdrawal', async (req, res) => {
   }
 });
 
-// 3.1.2. ATUALIZAR CREDENCIAIS REAIS DO BANCO DO BRASIL
+// 3.1.2. ALTERNAR AMBIENTE OPERACIONAL (credenciais vêm estritamente de process.env no Render)
 app.post('/api/pix/update-credentials', (req, res) => {
   try {
-    const updated = updateRuntimeBBConfig(req.body);
-    const environment = updated.env || 'production';
-    const isHomolog = environment === 'homologation';
-    const mtlsDiag = getMtlsDiagnostics({ environment });
-    const contractStr = updated.numeroContrato && updated.numeroContrato !== '306878' ? updated.numeroContrato : '99069';
-    const identStr = updated.webhookIdentificador && updated.webhookIdentificador !== '306878' ? updated.webhookIdentificador : contractStr;
-    const appId = String(updated.applicationId || '306878').trim() || '306878';
+    updateRuntimeBBConfig({
+      environment: req.body?.environment !== undefined ? req.body.environment : req.body?.env,
+    });
+    const pub = pixService.getPublicCobrancaStatus();
+    const isHomolog = pub.environment === 'homologation';
     return res.status(200).json({
+      ...pub,
       success: true,
       message: isHomolog
-        ? 'Credenciais e endpoints de Homologação/Testes do Banco do Brasil atualizados!'
-        : 'Credenciais oficiais do Banco do Brasil atualizadas em produção!',
-      environment,
-      envStatus: updated.envStatus || (isHomolog ? 'HOMOLOGAÇÃO / TESTES' : 'PRODUÇÃO ATIVA'),
-      hasClientId: Boolean(updated.clientId),
-      hasClientSecret: Boolean(updated.clientSecret),
-      hasGwAppKey: Boolean(updated.gwAppKey),
-      mtlsIgnoredInCurrentMode: isHomolog,
-      mtlsLoadedInAgent: !isHomolog && Boolean(mtlsDiag?.loadedInAgent),
-      eCnpjA1Status: mtlsDiag?.eCnpjA1Status || (isHomolog ? 'IGNORED_IN_HOMOLOGATION' : 'MISSING'),
-      pixKey: updated.pixKey,
-      scope: updated.scope,
-      numeroContrato: contractStr,
-      numeroContratoPagamento: parseInt(contractStr, 10) || 99069,
-      contrato: contractStr,
-      bbContractId: contractStr,
-      identificador: identStr,
-      webhookIdentificador: identStr,
-      webhookEvento: updated.webhookEvento || 'PIX',
-      webhookCallbackUrl: updated.webhookCallbackUrl || 'https://global-exchange-zecy.onrender.com/api/webhook/pix',
-      applicationId: appId,
-      gxApplicationId: appId,
-      applicationName: updated.applicationName || 'GX PIX28 I99069',
-      certificates: mtlsDiag,
-      endpoints: {
-        apiUrl: updated.apiUrl,
-        ipUrl: updated.ipUrl,
-        pixBaseUrl: pixService.resolvePixBaseUrl ? pixService.resolvePixBaseUrl(isHomolog) : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2'),
-        bbPixBaseUrl: pixService.resolvePixBaseUrl ? pixService.resolvePixBaseUrl(isHomolog) : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2'),
-        pixApiUrl: pixService.resolvePixBaseUrl ? pixService.resolvePixBaseUrl(isHomolog) : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2'),
-        pagamentosApiUrl: pixService.resolvePixBaseUrl ? pixService.resolvePixBaseUrl(isHomolog) : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2'),
-        oauthUrl: updated.oauthUrl,
-        webhooksUrl: pixService.resolveBBWebhooksEndpoint
-          ? pixService.resolveBBWebhooksEndpoint(isHomolog, process.env.BB_WEBHOOKS_URL, undefined, updated.pixKey)
-          : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2/webhook/05368602000110' : 'https://api-pix.bb.com.br/pix/v2/webhook/05368602000110'),
-        webhookCallbackUrl: updated.webhookCallbackUrl || 'https://global-exchange-zecy.onrender.com/api/webhook/pix',
-      },
+        ? 'Ambiente operacional alternado para Homologação/Testes (credenciais continuam lidas exclusivamente do Render).'
+        : 'Ambiente operacional definido para Produção mTLS (credenciais lidas exclusivamente do Render).',
+      timestamp: new Date().toISOString(),
     });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
 });
 
-// 3.1.3. ZERAR E ISOLAR CREDENCIAIS BANCO DO BRASIL (RESET TOTAL)
+// 3.1.3. RESTAURAR AMBIENTE OPERACIONAL PADRÃO (SEM MUTAR process.env)
 app.all(['/api/pix/clear-credentials', '/api/pix/reset-credentials'], (_req, res) => {
   try {
-    const cfg = clearBBCredentials();
-    process.env.BB_CLIENT_ID = '';
-    process.env.BB_CLIENT_SECRET = '';
-    process.env.BB_GW_APP_KEY = '';
-    process.env.GW_DEV_APP_KEY = '';
-    const appId = String(cfg?.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '306878').trim() || '306878';
-    const contractStr = String(cfg?.numeroContrato || '99069').trim() || '99069';
+    clearBBCredentials();
+    const pub = pixService.getPublicCobrancaStatus();
     return res.status(200).json({
+      ...pub,
       success: true,
-      message: 'Credenciais BB (Client ID, Client Secret e Developer Key) foram totalmente zeradas e isoladas no backend!',
-      hasClientId: false,
-      hasClientSecret: false,
-      hasGwAppKey: false,
-      numeroContrato: contractStr,
-      numeroContratoPagamento: parseInt(contractStr, 10) || 99069,
-      contrato: contractStr,
-      bbContractId: contractStr,
-      identificador: contractStr,
-      webhookIdentificador: contractStr,
-      applicationId: appId,
-      gxApplicationId: appId,
+      message: 'Ambiente operacional restaurado para a configuração padrão das variáveis de ambiente do Render (segredos protegidos no servidor).',
       timestamp: new Date().toISOString(),
     });
   } catch (err) {
@@ -3381,9 +3331,9 @@ app.get('/api/pagamentos/status', (req, res) => {
   return res.json(pagamentosService.getPublicPagamentosStatus());
 });
 
-app.post('/api/pagamentos/oauth-test', async (req, res) => {
+app.post('/api/pagamentos/oauth-test', async (_req, res) => {
   try {
-    const oauthRes = await pagamentosService.requestPagamentosOAuthToken();
+    const oauthRes = await pagamentosService.requestPagamentosOAuthToken({ includeForensicProbes: true });
     const safeBody = pagamentosService.sanitizeOAuthResponseForClient(oauthRes.bbResponse);
     const pagCfg = pagamentosService.getPagamentosConfig ? pagamentosService.getPagamentosConfig() : null;
     return res.status(oauthRes.httpStatus || (oauthRes.success ? 200 : 400)).json({
@@ -3403,6 +3353,7 @@ app.post('/api/pagamentos/oauth-test', async (req, res) => {
       token_type: oauthRes.token_type,
       expires_in: oauthRes.expires_in,
       bbResponse: safeBody,
+      forensic: oauthRes.forensic || null,
       message: oauthRes.message,
     });
   } catch (err) {
@@ -3452,114 +3403,66 @@ app.post('/api/pagamentos/query-batch', async (req, res) => {
 });
 
 // =========================================================================
-// 4. DIAGNÓSTICO DE CONECTIVIDADE COM O BANCO DO BRASIL
+// 4. DIAGNÓSTICO DE CONECTIVIDADE COM O BANCO DO BRASIL (VIA process.env RENDER)
 // =========================================================================
-app.get('/api/pix/status', (_req, res) => {
-  const config = getBBConfig();
-  const environment = pixService.normalizeBBEnvironment(config.env || process.env.BB_ENV || 'production');
-  const isHomolog = environment === 'homologation';
-  const envFlags = getBBEnvFlags({ environment });
-  const mtlsDiag = getMtlsDiagnostics({ environment });
-  const hasClientId = Boolean((process.env.BB_CLIENT_ID && process.env.BB_CLIENT_ID.trim()) || envFlags.hasClientId);
-  const hasClientSecret = Boolean((process.env.BB_CLIENT_SECRET && process.env.BB_CLIENT_SECRET.trim()) || envFlags.hasClientSecret);
-  const hasGwAppKey = Boolean((process.env.BB_GW_APP_KEY && process.env.BB_GW_APP_KEY.trim()) || envFlags.hasGwAppKey);
-  const hasWebhookSecret = Boolean(
-    (process.env.BB_WEBHOOK_SECRET && process.env.BB_WEBHOOK_SECRET.trim()) ||
-    (process.env['BB-WEBHOOK-SECRET'] && process.env['BB-WEBHOOK-SECRET'].trim()) ||
-    (process.env.BB_WEBHOOK_TOKEN && process.env.BB_WEBHOOK_TOKEN.trim()) ||
-    envFlags.hasWebhookSecret
-  );
-  const hasMtlsCert = isHomolog ? false : Boolean((process.env.BB_MTLS_CERT && process.env.BB_MTLS_CERT.trim()) || envFlags.hasMtlsCert);
-  const hasMtlsKey = isHomolog ? false : Boolean((process.env.BB_MTLS_KEY && process.env.BB_MTLS_KEY.trim()) || envFlags.hasMtlsKey);
+app.get('/api/bb/cobranca/status', (_req, res) => {
+  return res.json(pixService.getPublicCobrancaStatus());
+});
 
+app.get('/api/pix/status', (_req, res) => {
+  const pub = pixService.getPublicCobrancaStatus();
   return res.json({
-    status: 'ONLINE',
-    environment,
-    envStatus: config.envStatus || (isHomolog ? 'HOMOLOGAÇÃO / TESTES' : 'PRODUÇÃO ATIVA'),
-    applicationId: '306878',
-    numeroContrato: '99069',
-    hasClientId,
-    hasClientSecret,
-    hasGwAppKey,
-    hasWebhookSecret,
-    webhookSecretConfigured: hasWebhookSecret,
-    hasMtlsCert,
-    hasMtlsKey,
-    mtlsIgnoredInCurrentMode: isHomolog,
-    mtlsLoadedInAgent: !isHomolog && Boolean(mtlsDiag?.loadedInAgent),
-    eCnpjA1Status: mtlsDiag?.eCnpjA1Status || (isHomolog ? 'IGNORED_IN_HOMOLOGATION' : 'MISSING'),
+    ...pub,
     endpoints: {
-      apiUrl: config.apiUrl || (isHomolog ? 'https://api.hm.bb.com.br' : 'https://api.bb.com.br'),
-      pixBaseUrl: pixService.resolvePixBaseUrl
-        ? pixService.resolvePixBaseUrl(isHomolog)
-        : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2'),
-      bbPixBaseUrl: pixService.resolvePixBaseUrl
-        ? pixService.resolvePixBaseUrl(isHomolog)
-        : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2'),
-      pixApiUrl: pixService.resolvePixBaseUrl
-        ? pixService.resolvePixBaseUrl(isHomolog)
-        : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2'),
-      oauthUrl: config.oauthUrl || (isHomolog ? 'https://oauth.hm.bb.com.br/oauth/token' : 'https://oauth.bb.com.br/oauth/token'),
+      ...pub.endpoints,
+      bbPixBaseUrl: pub.endpoints?.pixBaseUrl,
+      pixApiUrl: pub.endpoints?.pixBaseUrl,
     },
     credentials: {
-      hasClientId,
-      hasClientSecret,
-      hasGwAppKey,
-      hasWebhookSecret,
-      hasMtlsCert,
-      hasMtlsKey,
-      isConfigured: Boolean(hasClientId && hasClientSecret && hasGwAppKey),
-    },
-    certificates: {
-      ignoredInCurrentMode: isHomolog,
-      loadedInAgent: !isHomolog && Boolean(mtlsDiag?.loadedInAgent),
-      eCnpjA1Status: mtlsDiag?.eCnpjA1Status || (isHomolog ? 'IGNORED_IN_HOMOLOGATION' : 'MISSING'),
-      hasClientCert: hasMtlsCert,
-      hasClientKey: hasMtlsKey,
+      hasClientId: pub.hasClientId,
+      hasClientSecret: pub.hasClientSecret,
+      hasGwAppKey: pub.hasGwAppKey,
+      hasWebhookSecret: pub.hasWebhookSecret,
+      hasMtlsCert: pub.hasMtlsCert,
+      hasMtlsKey: pub.hasMtlsKey,
+      isConfigured: pub.isConfigured,
     },
   });
 });
 
 app.get('/api/pix/diagnostics', async (_req, res) => {
   const config = getBBConfig();
-  const environment = pixService.normalizeBBEnvironment(config.env || process.env.BB_ENV || 'production');
+  const pub = pixService.getPublicCobrancaStatus();
+  const environment = pub.environment || 'production';
   const isHomolog = environment === 'homologation';
   const mtlsDiag = getMtlsDiagnostics({ environment });
-  const envFlags = getBBEnvFlags({ environment });
 
-  const hasClientId = Boolean((process.env.BB_CLIENT_ID && process.env.BB_CLIENT_ID.trim()) || envFlags.hasClientId || config.clientId);
-  const hasClientSecret = Boolean((process.env.BB_CLIENT_SECRET && process.env.BB_CLIENT_SECRET.trim()) || envFlags.hasClientSecret || config.clientSecret);
-  const hasGwAppKey = Boolean((process.env.BB_GW_APP_KEY && process.env.BB_GW_APP_KEY.trim()) || envFlags.hasGwAppKey || config.gwAppKey);
-  const hasMtlsCert = isHomolog ? false : Boolean((process.env.BB_MTLS_CERT && process.env.BB_MTLS_CERT.trim()) || mtlsDiag.hasClientCert || envFlags.hasMtlsCert);
-  const hasMtlsKey = isHomolog ? false : Boolean((process.env.BB_MTLS_KEY && process.env.BB_MTLS_KEY.trim()) || mtlsDiag.hasClientKey || envFlags.hasMtlsKey);
+  const hasClientId = Boolean(pub.clientIdConfigured);
+  const hasClientSecret = Boolean(pub.clientSecretConfigured);
+  const hasGwAppKey = Boolean(pub.gwAppKeyConfigured);
+  const hasMtlsCert = isHomolog ? false : Boolean(pub.hasMtlsCert);
+  const hasMtlsKey = isHomolog ? false : Boolean(pub.hasMtlsKey);
   const hasCredentials = Boolean(hasClientId && hasClientSecret && hasGwAppKey);
-  const rawContract = String(config.numeroContrato || '99069').trim();
-  const contractStr = !rawContract || rawContract === '306878' ? '99069' : rawContract;
+  const contractStr = pub.numeroContrato || '99069';
   const contractNum = parseInt(contractStr, 10) || 99069;
-  const appId = String(config.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '306878').trim() || '306878';
-  const appName = String(config.applicationName || process.env.BB_APPLICATION_NAME || 'GX PIX28 I99069').trim();
+  const appId = pub.applicationId || '306878';
+  const appName = pub.applicationName || 'GX PIX28 I99069';
   const rawIdent = String(config.webhookIdentificador || contractStr || '99069').trim();
   const webhookIdentificador = !rawIdent || rawIdent === '306878' ? contractStr : rawIdent;
-  const webhookCallbackUrl = config.webhookCallbackUrl || process.env.BB_WEBHOOK_CALLBACK_URL || 'https://global-exchange-zecy.onrender.com/api/webhook/pix';
-  const resolvedPixBase = pixService.resolvePixBaseUrl
-    ? pixService.resolvePixBaseUrl(isHomolog)
-    : (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2');
-  const cleanPixKey = String(config.pixKey || '05368602000110').replace(/\D/g, '') || '05368602000110';
-  const bankWebhooksUrl = pixService.resolveBBWebhooksEndpoint
-    ? pixService.resolveBBWebhooksEndpoint(isHomolog, process.env.BB_WEBHOOKS_URL, resolvedPixBase, cleanPixKey)
-    : `${resolvedPixBase}/webhook/${cleanPixKey}`;
-  const webhookSecretConfigured = Boolean(
-    (process.env.BB_WEBHOOK_SECRET && process.env.BB_WEBHOOK_SECRET.trim()) ||
-    (process.env['BB-WEBHOOK-SECRET'] && process.env['BB-WEBHOOK-SECRET'].trim()) ||
-    (process.env.BB_WEBHOOK_TOKEN && process.env.BB_WEBHOOK_TOKEN.trim()) ||
-    envFlags.hasWebhookSecret
-  );
+  const webhookCallbackUrl = pub.webhookCallbackUrl || 'https://global-exchange-zecy.onrender.com/api/webhook/pix';
+  const resolvedPixBase = pub.endpoints?.pixBaseUrl || (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2');
+  const bankWebhooksUrl = pub.endpoints?.webhooksUrl || `${resolvedPixBase}/webhook/05368602000110`;
+  const webhookSecretConfigured = Boolean(pub.webhookSecretConfigured);
+  const maskedPixKey = pub.pixKeyMasked || (pixService.maskPixKey ? pixService.maskPixKey(config.pixKey) : '***');
 
   return res.json({
     status: 'ONLINE',
+    source: 'Render Environment Variables (process.env)',
     environment,
-    envStatus: config.envStatus || (isHomolog ? 'HOMOLOGAÇÃO / TESTES' : 'PRODUÇÃO ATIVA'),
-    pixKey: config.pixKey,
+    ambiente: pub.ambiente || (isHomolog ? 'HOMOLOGAÇÃO' : 'PRODUÇÃO'),
+    envStatus: pub.envStatus || (isHomolog ? 'HOMOLOGAÇÃO / TESTES' : 'PRODUÇÃO ATIVA'),
+    pixKey: maskedPixKey,
+    pixKeyMasked: maskedPixKey,
     beneficiary: config.corporateName || 'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA',
     corporateName: config.corporateName || 'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA',
     cnpj: '05.368.602/0001-10',
@@ -3570,7 +3473,7 @@ app.get('/api/pix/diagnostics', async (_req, res) => {
     applicationSubtitle: config.applicationSubtitle || 'APP PIX 28 intent 99069',
     apiLinked: config.apiLinked || 'Pix (V2)',
     applicationType: config.applicationType || 'PIX_V2',
-    scope: config.scope || process.env.BB_OAUTH_SCOPE || 'cob.write cob.read pix.write pix.read',
+    scope: pub.scope || config.scope || 'cob.write cob.read pix.write pix.read',
     numeroContrato: contractStr,
     numeroContratoPagamento: contractNum,
     contrato: contractStr,
@@ -3581,6 +3484,10 @@ app.get('/api/pix/diagnostics', async (_req, res) => {
     webhookIdentificador,
     webhookEvento: config.webhookEvento || 'PIX',
     webhookCallbackUrl,
+    clientIdConfigured: hasClientId,
+    clientSecretConfigured: hasClientSecret,
+    gwAppKeyConfigured: hasGwAppKey,
+    mtlsActive: Boolean(pub.mtlsActive),
     hasClientId,
     hasClientSecret,
     hasGwAppKey,
@@ -3593,13 +3500,13 @@ app.get('/api/pix/diagnostics', async (_req, res) => {
     eCnpjA1Status: mtlsDiag.eCnpjA1Status || (isHomolog ? 'IGNORED_IN_HOMOLOGATION' : 'MISSING'),
     gxPublicUrl: (process.env.GX_PUBLIC_URL || '').trim(),
     endpoints: {
-      apiUrl: config.apiUrl || (isHomolog ? 'https://api.hm.bb.com.br' : 'https://api.bb.com.br'),
-      ipUrl: config.ipUrl || (isHomolog ? 'https://api.hm.bb.com.br' : 'https://api.bb.com.br'),
+      apiUrl: pub.endpoints?.apiUrl || (isHomolog ? 'https://api.hm.bb.com.br' : 'https://api.bb.com.br'),
+      ipUrl: pub.endpoints?.ipUrl || (isHomolog ? 'https://api.hm.bb.com.br' : 'https://api.bb.com.br'),
       pixBaseUrl: resolvedPixBase,
       bbPixBaseUrl: resolvedPixBase,
       pixApiUrl: resolvedPixBase,
       pagamentosApiUrl: resolvedPixBase,
-      oauthUrl: config.oauthUrl || (isHomolog ? 'https://oauth.hm.bb.com.br/oauth/token' : 'https://oauth.bb.com.br/oauth/token'),
+      oauthUrl: pub.endpoints?.oauthUrl || (isHomolog ? 'https://oauth.hm.bb.com.br/oauth/token' : 'https://oauth.bb.com.br/oauth/token'),
       webhooksUrl: bankWebhooksUrl,
       webhookCallbackUrl,
     },
@@ -3621,14 +3528,14 @@ app.get('/api/pix/diagnostics', async (_req, res) => {
       rootCaFound: Boolean(mtlsDiag.rootCaFound),
       hasClientCert: hasMtlsCert,
       hasClientKey: hasMtlsKey,
-      hasMtlsCertEnv: isHomolog ? false : envFlags.hasMtlsCert,
-      hasMtlsKeyEnv: isHomolog ? false : envFlags.hasMtlsKey,
+      hasMtlsCertEnv: isHomolog ? false : hasMtlsCert,
+      hasMtlsKeyEnv: isHomolog ? false : hasMtlsKey,
       keypairValid: isHomolog ? false : Boolean(mtlsDiag.keypairValid),
       certExpired: isHomolog ? false : Boolean(mtlsDiag.certExpired),
       certValidTo: isHomolog ? null : (mtlsDiag.certValidTo || null),
       certSubject: isHomolog ? null : (mtlsDiag.certSubject || null),
       certPath: isHomolog ? 'ignored_in_homologation' : (mtlsDiag.source && mtlsDiag.source !== 'none' ? mtlsDiag.source : 'BB_MTLS_CERT'),
-      sanitizedPath: './src/certs/api_bb_com_br_ee73789a30_03042027/bb.com.br.pem',
+      keyPath: isHomolog ? 'ignored_in_homologation' : (hasMtlsKey ? 'BB_MTLS_KEY (Render)' : 'missing'),
     },
     webhook: {
       suggestedUrl: webhookCallbackUrl,
@@ -3649,7 +3556,7 @@ app.get('/api/pix/diagnostics', async (_req, res) => {
 });
 
 // =========================================================================
-// 5. TESTAR CONEXÃO OAUTH / HOMOLOGAÇÃO COM O BANCO DO BRASIL (TRY/CATCH + 15s TIMEOUT)
+// 5. TESTAR CONEXÃO OAUTH / HOMOLOGAÇÃO COM O BANCO DO BRASIL (VIA process.env RENDER)
 // =========================================================================
 app.post(['/api/pix/test-connection', '/api/pix/test-homologation', '/api/bb/test-homologation'], async (req, res) => {
   try {
@@ -3664,24 +3571,14 @@ app.post(['/api/pix/test-connection', '/api/pix/test-homologation', '/api/bb/tes
           : 'production');
     const isHomolog = environment === 'homologation';
 
-    const targetScope = req.body?.scope !== undefined ? String(req.body.scope).trim() : (process.env.BB_OAUTH_SCOPE || config.scope || 'cob.write cob.read pix.write pix.read');
-    const rawTargetContrato = String(req.body?.numeroContrato || req.body?.contrato || config.numeroContrato || '99069').trim();
-    const targetContrato = !rawTargetContrato || rawTargetContrato === '306878' ? '99069' : rawTargetContrato;
-    const appId = String(req.body?.applicationId || config.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '306878').trim() || '306878';
-    const appName = String(req.body?.application || config?.applicationName || process.env.BB_APPLICATION_NAME || 'GX PIX28 I99069').trim();
+    const targetScope = req.body?.scope !== undefined ? String(req.body.scope).trim() : (config.scope || 'cob.write cob.read pix.write pix.read');
+    const targetContrato = config.numeroContrato || '99069';
+    const appId = config.applicationId || '306878';
+    const appName = config.applicationName || 'GX PIX28 I99069';
 
-    let targetClientId = String(req.body?.clientId !== undefined ? req.body.clientId : (config.clientId || process.env.BB_CLIENT_ID || ''))
-      .trim()
-      .replace(/^["']|["']$/g, '')
-      .replace(/[\r\n\t\s]/g, '');
-    let targetClientSecret = String(req.body?.clientSecret !== undefined ? req.body.clientSecret : (config.clientSecret || process.env.BB_CLIENT_SECRET || ''))
-      .trim()
-      .replace(/^["']|["']$/g, '')
-      .replace(/[\r\n\t\s]/g, '');
-    let targetGwAppKey = sanitizeGwAppKey(
-      req.body?.gwAppKey !== undefined ? req.body.gwAppKey : (config.gwAppKey || process.env.BB_GW_APP_KEY || ''),
-      true
-    );
+    const targetClientId = String(config.clientId || '').trim();
+    const targetClientSecret = String(config.clientSecret || '').trim();
+    const targetGwAppKey = String(config.gwAppKey || '').trim();
 
     const expectedOauthUrl = isHomolog
       ? (pixSvc.BB_HM_OAUTH_URL || 'https://oauth.hm.bb.com.br/oauth/token')
@@ -3693,7 +3590,7 @@ app.post(['/api/pix/test-connection', '/api/pix/test-homologation', '/api/bb/tes
           : 'https://api-pix.bb.com.br/pix/v2');
 
     if (targetClientId.includes('@')) {
-      const errMsg = `O Client ID fornecido ('${targetClientId}') é um endereço de e-mail inserido pelo preenchimento automático do navegador! O Client ID do Banco do Brasil deve ser a credencial gerada no Portal Developers do BB.`;
+      const errMsg = 'BB_CLIENT_ID no ambiente do Render contém "@" (e-mail inválido). Substitua pelo Client ID oficial da App 306878 gerado no Portal Developers BB.';
       return res.status(200).json({
         success: false,
         httpStatus: 400,
@@ -3718,15 +3615,17 @@ app.post(['/api/pix/test-connection', '/api/pix/test-homologation', '/api/bb/tes
     }
 
     if (!targetClientId || !targetClientSecret || !targetGwAppKey) {
-      const errMsg = isHomolog
-        ? 'Credenciais de Teste/Homologação não configuradas (BB_CLIENT_ID, BB_CLIENT_SECRET e BB_GW_APP_KEY são obrigatórias).'
-        : 'Credenciais do Banco do Brasil não configuradas no ambiente. Configure BB_CLIENT_ID, BB_CLIENT_SECRET e BB_GW_APP_KEY nas variáveis de ambiente do Render ou salve pelo painel para conexão em produção.';
+      const missingVars = [];
+      if (!targetClientId) missingVars.push('BB_CLIENT_ID');
+      if (!targetClientSecret) missingVars.push('BB_CLIENT_SECRET');
+      if (!targetGwAppKey) missingVars.push('BB_GW_APP_KEY');
+      const errMsg = `Credenciais de Cobrança não configuradas nas variáveis de ambiente do Render: ${missingVars.join(', ')}.`;
       return res.status(200).json({
         success: false,
         httpStatus: 400,
         statusCode: 400,
         message: errMsg,
-        bbResponse: { error: 'missing_credentials', error_description: errMsg },
+        bbResponse: { error: 'missing_credentials', error_description: errMsg, missing: missingVars },
         environment,
         oauthUrl: expectedOauthUrl,
         pixApiUrl: expectedPixUrl,
@@ -3750,7 +3649,7 @@ app.post(['/api/pix/test-connection', '/api/pix/test-homologation', '/api/bb/tes
           success: false,
           statusCode: 504,
           httpStatus: 504,
-          access_token: '',
+          hasAccessToken: false,
           scope: targetScope,
           bbResponse: {
             error: 'timeout',
@@ -3766,25 +3665,15 @@ app.post(['/api/pix/test-connection', '/api/pix/test-homologation', '/api/bb/tes
     });
 
     const bbCallPromise = pixSvc.requestBBOAuthTokenDetailed
-      ? pixSvc.requestBBOAuthTokenDetailed(targetScope, {
-          clientId: targetClientId,
-          clientSecret: targetClientSecret,
-          gwAppKey: targetGwAppKey,
-          environment,
-        })
+      ? pixSvc.requestBBOAuthTokenDetailed(targetScope, { environment })
       : (async () => {
-          const token = await getBBAccessToken(targetScope, {
-            clientId: targetClientId,
-            clientSecret: targetClientSecret,
-            gwAppKey: targetGwAppKey,
-            environment,
-          });
+          const token = await getBBAccessToken(targetScope, { environment });
           return {
             success: Boolean(token),
             statusCode: 200,
             httpStatus: 200,
             access_token: token,
-            bbResponse: { access_token: token, token_type: 'Bearer', scope: targetScope },
+            bbResponse: { token_type: 'Bearer', scope: targetScope },
             environment,
             oauthUrl: expectedOauthUrl,
             pixApiUrl: expectedPixUrl,
@@ -3812,6 +3701,11 @@ app.post(['/api/pix/test-connection', '/api/pix/test-homologation', '/api/bb/tes
         : ` [DIAGNÓSTICO BB]: O Banco do Brasil retornou invalid_scope para a aplicação ${appId} (Contrato ${targetContrato}). Acesse o Gerenciador Financeiro BB PJ (aapj.bb.com.br > Segurança > API Banco do Brasil > Autorizar Aplicação) e aprove a aplicação ${appId} vinculada ao Contrato ${targetContrato} em Produção.`;
     }
 
+    const rawToken = typeof result?.access_token === 'string' ? result.access_token : '';
+    const hasAccessToken = Boolean(result?.success || rawToken);
+    const rawBbResp = result?.bbResponse || result?.data || { httpStatus, message: errMsg };
+    const safeBbResp = pagamentosService.sanitizeOAuthResponseForClient(rawBbResp);
+
     return res.status(200).json({
       success: Boolean(result?.success),
       httpStatus,
@@ -3819,11 +3713,11 @@ app.post(['/api/pix/test-connection', '/api/pix/test-homologation', '/api/bb/tes
       message: result?.success
         ? (result.message || 'Autenticação OAuth 2.0 com o Banco do Brasil realizada com SUCESSO!')
         : (`Falha ao autenticar no Banco do Brasil (HTTP ${httpStatus}): ${errMsg}${diagnosticTip}`),
-      access_token: result?.access_token || '',
-      token_type: result?.token_type || (result?.access_token ? 'Bearer' : ''),
+      hasAccessToken,
+      token_type: result?.token_type || (hasAccessToken ? 'Bearer' : ''),
       expires_in: result?.expires_in ?? null,
-      tokenSnippet: result?.access_token ? `${result.access_token.slice(0, 12)}...${result.access_token.slice(-8)}` : (result?.success ? 'OK' : ''),
-      bbResponse: result?.bbResponse || result?.data || { httpStatus, message: errMsg },
+      tokenSnippet: rawToken ? `${rawToken.slice(0, 10)}...${rawToken.slice(-6)}` : (hasAccessToken ? '***TOKEN_ATIVO***' : ''),
+      bbResponse: safeBbResp,
       environment: result?.environment || environment,
       oauthUrl: result?.oauthUrl || expectedOauthUrl,
       pixApiUrl: result?.pixApiUrl || expectedPixUrl,
@@ -3855,7 +3749,7 @@ app.post(['/api/pix/test-connection', '/api/pix/test-homologation', '/api/bb/tes
   }
 });
 
-// Diagnóstico Completo de Todos os Escopos BB
+// Diagnóstico Completo de Todos os Escopos BB (usando exclusivamente process.env)
 app.post(['/api/bb/diagnose-scopes', '/api/pix/diagnose-scopes'], async (req, res) => {
   try {
     const pixSvc = require('./api/pixService');
@@ -3863,23 +3757,19 @@ app.post(['/api/bb/diagnose-scopes', '/api/pix/diagnose-scopes'], async (req, re
     const environment = pixSvc.normalizeBBEnvironment
       ? pixSvc.normalizeBBEnvironment(req.body?.environment || req.body?.env || config.env || 'production')
       : 'production';
-    const credsGwAppKey = String(req.body.gwAppKey || config.gwAppKey || process.env.BB_GW_APP_KEY || '').trim().replace(/^["']|["']$/g, '').replace(/[\r\n\t\s]/g, '').toLowerCase();
+    const credsGwAppKey = String(config.gwAppKey || '').trim();
     if (!credsGwAppKey) {
-      return res.status(503).json({ error: 'Configure uma BB_GW_APP_KEY válida no ambiente do servidor ou no formulário acima.' });
+      return res.status(503).json({ error: 'Configure BB_GW_APP_KEY nas variáveis de ambiente do Render.' });
     }
     const creds = {
-      clientId: String(req.body.clientId || config.clientId || '').trim(),
-      clientSecret: String(req.body.clientSecret || config.clientSecret || '').trim(),
-      gwAppKey: credsGwAppKey,
-      scope: req.body.scope !== undefined ? String(req.body.scope).trim() : (config.scope || 'cob.write cob.read pix.write pix.read'),
+      scope: req.body?.scope !== undefined ? String(req.body.scope).trim() : (config.scope || 'cob.write cob.read pix.write pix.read'),
       environment,
     };
-    const appId = String(req.body.applicationId || config.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '306878').trim() || '306878';
+    const appId = String(config.applicationId || '306878').trim() || '306878';
 
     if (pixSvc.diagnoseBBOAuthScopes) {
       const diagResult = await pixSvc.diagnoseBBOAuthScopes(creds);
-      const rawContract = String(config.numeroContrato || '99069').trim();
-      const contractStr = !rawContract || rawContract === '306878' ? '99069' : rawContract;
+      const contractStr = String(config.numeroContrato || '99069').trim() || '99069';
       return res.status(200).json({
         success: diagResult.hasAnySuccess,
         ...diagResult,
@@ -3914,26 +3804,24 @@ app.post(['/api/bb/oauth/token', '/api/bb/token', '/api/oauth/bb/token'], async 
 
     const cleanScope = req.body?.scope !== undefined
       ? String(req.body.scope).trim()
-      : (process.env.BB_OAUTH_SCOPE || config.scope || 'cob.write cob.read pix.write pix.read');
+      : (config.scope || 'cob.write cob.read pix.write pix.read');
 
-    const rawContract = String(config.numeroContrato || '99069').trim();
-    const contractStr = !rawContract || rawContract === '306878' ? '99069' : rawContract;
-    const appId = String(config.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '306878').trim() || '306878';
+    const contractStr = String(config.numeroContrato || '99069').trim() || '99069';
+    const appId = String(config.applicationId || '306878').trim() || '306878';
 
-    const result = await pixSvc.requestBBOAuthTokenDetailed(cleanScope, {
-      clientId: req.body?.clientId,
-      clientSecret: req.body?.clientSecret,
-      gwAppKey: req.body?.gwAppKey,
-      environment,
-    });
+    const result = await pixSvc.requestBBOAuthTokenDetailed(cleanScope, { environment });
     const status = Number(result.statusCode) || 200;
+    const rawBbResp = result.bbResponse || result.data || result.raw;
+    const safeBbResp = pagamentosService.sanitizeOAuthResponseForClient(rawBbResp);
+    const rawToken = typeof result.access_token === 'string' ? result.access_token : '';
     return res.status(status).json({
       success: result.success,
       statusCode: status,
       httpStatus: status,
-      data: result.bbResponse || result.data || result.raw,
-      bbResponse: result.bbResponse || result.data || result.raw,
-      access_token: result.access_token || undefined,
+      hasAccessToken: Boolean(result.success || rawToken),
+      tokenSnippet: rawToken ? `${rawToken.slice(0, 10)}...${rawToken.slice(-6)}` : undefined,
+      data: safeBbResp,
+      bbResponse: safeBbResp,
       environment: result.environment,
       oauthUrl: result.oauthUrl,
       pixApiUrl: result.pixApiUrl,

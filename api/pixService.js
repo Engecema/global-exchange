@@ -51,8 +51,45 @@ function isHomologationEnvironment(rawEnv) {
   return normalizeBBEnvironment(rawEnv) === 'homologation';
 }
 
-// Variáveis de ambiente BB em runtime
-let runtimeConfig = null;
+// Override operacional em memória apenas para alternância de ambiente (Produção vs Homologação) — NUNCA armazena segredos
+let runtimeEnvOverride = null;
+
+function cleanEnvCredential(val) {
+  if (val === undefined || val === null) return '';
+  return String(val)
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .replace(/[\r\n\t\s]/g, '');
+}
+
+function cleanEnvTrimmed(val) {
+  if (val === undefined || val === null) return '';
+  return String(val)
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .replace(/[\r\n\t]/g, '');
+}
+
+function maskPixKey(rawKey) {
+  const key = cleanEnvTrimmed(rawKey);
+  if (!key) return '';
+  if (key.includes('@')) {
+    const [local, domain] = key.split('@');
+    const prefix = local.slice(0, Math.min(2, local.length));
+    return `${prefix}***@${domain || '***'}`;
+  }
+  const digits = key.replace(/\D/g, '');
+  if (digits.length === 14) {
+    return `${digits.slice(0, 2)}.***.***/****-${digits.slice(-2)}`;
+  }
+  if (digits.length === 11) {
+    return `***.***.${digits.slice(6, 9)}-${digits.slice(-2)}`;
+  }
+  if (key.length > 8) {
+    return `${key.slice(0, 4)}***${key.slice(-4)}`;
+  }
+  return '***';
+}
 
 let gxDataLockChain = Promise.resolve();
 function withGxDataLock(fn) {
@@ -62,12 +99,12 @@ function withGxDataLock(fn) {
 }
 
 function getBBWebhookSecret() {
-  return String(
+  return cleanEnvTrimmed(
     process.env.BB_WEBHOOK_SECRET ||
     process.env['BB-WEBHOOK-SECRET'] ||
     process.env.BB_WEBHOOK_TOKEN ||
     ''
-  ).trim();
+  );
 }
 
 function sanitizeGwAppKey(rawKey, allowEmpty = true) {
@@ -344,8 +381,8 @@ function normalizeBBApplicationId(val, fallback = '306878') {
 }
 
 function getBBConfig() {
-  // Lê credenciais suportando múltiplas variações de nomenclatura cadastradas no Render ou painel
-  let clientId = (
+  // Lê TODAS as credenciais de Cobrança estritamente de process.env (Render Environment Variables) com .trim()
+  const clientId = cleanEnvCredential(
     process.env.BB_CLIENT_ID ||
     process.env.BB_CLIENTE_ID ||
     process.env.BB_OAUTH_CLIENT_ID ||
@@ -354,9 +391,9 @@ function getBBConfig() {
     process.env.CLIENT_ID ||
     process.env.CLIENTE_ID ||
     ''
-  ).trim().replace(/^["']|["']$/g, '');
+  );
 
-  let clientSecret = (
+  const clientSecret = cleanEnvCredential(
     process.env.BB_CLIENT_SECRET ||
     process.env.BB_CLIENTE_SECRET ||
     process.env.BB_OAUTH_CLIENT_SECRET ||
@@ -365,9 +402,9 @@ function getBBConfig() {
     process.env.CLIENT_SECRET ||
     process.env.CLIENTE_SECRET ||
     ''
-  ).trim().replace(/^["']|["']$/g, '');
+  );
 
-  let rawGwAppKey = (
+  const rawGwAppKey = cleanEnvCredential(
     process.env.BB_GW_APP_KEY ||
     process.env.GW_DEV_APP_KEY ||
     process.env.GW_APP_KEY ||
@@ -382,35 +419,41 @@ function getBBConfig() {
     process.env.CHAVE_APLICACAO ||
     ''
   );
-  let gwAppKey = sanitizeGwAppKey(rawGwAppKey, true);
+  const gwAppKey = sanitizeGwAppKey(rawGwAppKey, true);
 
-  let pixKey = (
+  const pixKey = cleanEnvTrimmed(
     process.env.BB_PIX_KEY ||
     process.env.CHAVE_PIX ||
     '05368602000110'
-  ).trim().replace(/\D/g, '') || '05368602000110';
+  ).replace(/\D/g, '') || '05368602000110';
 
   // Amarração de Contratos e Canais de Transmissão Oficiais (ENGECEMA)
   // Contrato: 99069 | Aplicação: 306878 | Webhook Identificador: 99069
-  let numeroContrato = normalizeBBContractNumber(
-    process.env.BB_CONTRACT_ID ||
-    process.env.BB_NUMERO_CONTRATO ||
-    process.env.BB_CONTRATO ||
-    process.env.BB_NUMERO_CONTRATO_PAGAMENTO ||
-    process.env.BB_CONTRACT_NUMBER ||
-    '99069'
+  const numeroContrato = normalizeBBContractNumber(
+    cleanEnvTrimmed(
+      process.env.BB_CONTRACT_ID ||
+      process.env.BB_NUMERO_CONTRATO ||
+      process.env.BB_CONTRATO ||
+      process.env.BB_NUMERO_CONTRATO_PAGAMENTO ||
+      process.env.BB_CONTRACT_NUMBER ||
+      '99069'
+    )
   );
 
-  let webhookIdentificador = normalizeBBContractNumber(
-    process.env.BB_WEBHOOK_IDENTIFICADOR ||
-    process.env.BB_CONTRACT_ID ||
-    numeroContrato,
+  const webhookIdentificador = normalizeBBContractNumber(
+    cleanEnvTrimmed(
+      process.env.BB_WEBHOOK_IDENTIFICADOR ||
+      process.env.BB_CONTRACT_ID ||
+      numeroContrato
+    ),
     numeroContrato
   );
-  let webhookEvento = (process.env.BB_WEBHOOK_EVENTO || 'PIX').trim();
-  let applicationId = normalizeBBApplicationId(process.env.GX_APPLICATION_ID || process.env.BB_APPLICATION_ID || '306878');
+  const webhookEvento = cleanEnvTrimmed(process.env.BB_WEBHOOK_EVENTO || 'PIX') || 'PIX';
+  const applicationId = normalizeBBApplicationId(
+    cleanEnvTrimmed(process.env.GX_APPLICATION_ID || process.env.BB_APPLICATION_ID || '306878')
+  );
   const normalizeAppName = (val) => {
-    const str = String(val || '').trim();
+    const str = cleanEnvTrimmed(val);
     if (!str) return 'GX PIX28 I99069';
     const upper = str.toUpperCase();
     if (
@@ -422,41 +465,43 @@ function getBBConfig() {
     }
     return str;
   };
-  const targetEnv = normalizeBBEnvironment(process.env.BB_ENV || 'production');
+  const targetEnv = normalizeBBEnvironment(runtimeEnvOverride || cleanEnvTrimmed(process.env.BB_ENV) || 'production');
   const isHomolog = targetEnv === 'homologation';
-  let applicationName = normalizeAppName(process.env.BB_APPLICATION_NAME || 'GX PIX28 I99069');
-  let envStatus = (process.env.BB_ENV_STATUS || (isHomolog ? 'HOMOLOGAÇÃO / TESTES' : 'PRODUÇÃO ATIVA')).trim();
-  let corporateName = (process.env.CORPORATE_NAME || 'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA').trim();
-  let companyCnpj = (process.env.COMPANY_CNPJ || '05368602000110').trim();
+  const applicationName = normalizeAppName(process.env.BB_APPLICATION_NAME || 'GX PIX28 I99069');
+  const envStatus = isHomolog
+    ? 'HOMOLOGAÇÃO / TESTES'
+    : (cleanEnvTrimmed(process.env.BB_ENV_STATUS) || 'PRODUÇÃO ATIVA');
+  const corporateName = cleanEnvTrimmed(process.env.CORPORATE_NAME || 'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA');
+  const companyCnpj = cleanEnvTrimmed(process.env.COMPANY_CNPJ || '05368602000110').replace(/\D/g, '') || '05368602000110';
 
   // Endpoints oficiais Banco do Brasil (Produção vs Homologação / Ambiente de Testes · Pix (V2) · GX PIX28 I99069)
-  let apiUrl = normalizeUrl(
-    isHomolog ? BB_HM_API_URL : (process.env.BB_API_URL || BB_PROD_API_URL)
+  const apiUrl = normalizeUrl(
+    isHomolog ? BB_HM_API_URL : (cleanEnvTrimmed(process.env.BB_API_URL) || BB_PROD_API_URL)
   );
-  let ipUrl = normalizeUrl(
-    isHomolog ? BB_HM_API_URL : (process.env.BB_IP_API_URL || apiUrl || BB_PROD_API_URL)
+  const ipUrl = normalizeUrl(
+    isHomolog ? BB_HM_API_URL : (cleanEnvTrimmed(process.env.BB_IP_API_URL) || apiUrl || BB_PROD_API_URL)
   );
-  let pagamentosApiUrl = resolvePixBaseUrl(isHomolog);
-  let oauthUrl = normalizeUrl(
-    isHomolog ? BB_HM_OAUTH_URL : (process.env.BB_OAUTH_URL || BB_PROD_OAUTH_URL)
+  const pagamentosApiUrl = resolvePixBaseUrl(isHomolog);
+  const oauthUrl = normalizeUrl(
+    isHomolog ? BB_HM_OAUTH_URL : (cleanEnvTrimmed(process.env.BB_OAUTH_URL) || BB_PROD_OAUTH_URL)
   );
   const CANONICAL_BB_WEBHOOK_CALLBACK_URL = getCanonicalWebhookCallbackUrl();
-  const scope = (process.env.BB_OAUTH_SCOPE || 'cob.write cob.read pix.write pix.read').trim() || 'cob.write cob.read pix.write pix.read';
+  const scope = cleanEnvTrimmed(process.env.BB_OAUTH_SCOPE || 'cob.write cob.read pix.write pix.read') || 'cob.write cob.read pix.write pix.read';
 
   // URL de retorno (Callback) do Webhook vinculada estritamente à BB_WEBHOOK_CALLBACK_URL
-  const rawCallbackCandidate = (
+  const rawCallbackCandidate = cleanEnvTrimmed(
     process.env.BB_WEBHOOK_CALLBACK_URL ||
     process.env.BB_WEBHOOKS_CALLBACK_URL ||
     process.env.GX_WEBHOOK_CALLBACK_URL ||
     CANONICAL_BB_WEBHOOK_CALLBACK_URL
-  ).trim();
+  );
 
   const webhookCallbackUrl = sanitizeWebhookCallbackUrl(rawCallbackCandidate);
 
-  // BB_WEBHOOKS_URL mantida estritamente como endpoint PUT oficial Pix V2 do Banco do Brasil (nunca sobrescrito por api.bb.com.br ou bb.com.br)
-  let webhooksUrl = resolveBBWebhooksEndpoint(isHomolog, process.env.BB_WEBHOOKS_URL, pagamentosApiUrl, pixKey);
+  // BB_WEBHOOKS_URL mantida estritamente como endpoint PUT oficial Pix V2 do Banco do Brasil
+  const webhooksUrl = resolveBBWebhooksEndpoint(isHomolog, cleanEnvTrimmed(process.env.BB_WEBHOOKS_URL), pagamentosApiUrl, pixKey);
 
-  const baseConfig = {
+  return {
     clientId,
     clientSecret,
     gwAppKey,
@@ -492,40 +537,6 @@ function getBBConfig() {
     mtlsCert: '',
     mtlsKey: '',
   };
-
-  if (runtimeConfig && !runtimeConfig.__cleared) {
-    const effEnv = normalizeBBEnvironment(runtimeConfig.env || targetEnv);
-    const effHomolog = effEnv === 'homologation';
-    const effPixKey = runtimeConfig.pixKey || baseConfig.pixKey;
-    const forcedPixBase = resolvePixBaseUrl(effHomolog);
-    const forcedWebhooks = resolveBBWebhooksEndpoint(effHomolog, process.env.BB_WEBHOOKS_URL, forcedPixBase, effPixKey);
-    return {
-      ...baseConfig,
-      ...runtimeConfig,
-      pixBaseUrl: forcedPixBase,
-      pagamentosApiUrl: forcedPixBase,
-      webhooksUrl: forcedWebhooks,
-      clientId: runtimeConfig.clientId || baseConfig.clientId,
-      clientSecret: runtimeConfig.clientSecret || baseConfig.clientSecret,
-      gwAppKey: runtimeConfig.gwAppKey || baseConfig.gwAppKey,
-      mtlsCert: runtimeConfig.mtlsCert || baseConfig.mtlsCert,
-      mtlsKey: runtimeConfig.mtlsKey || baseConfig.mtlsKey,
-    };
-  }
-  if (runtimeConfig && runtimeConfig.__cleared) {
-    const effEnv = normalizeBBEnvironment(runtimeConfig.env || targetEnv);
-    const effHomolog = effEnv === 'homologation';
-    const effPixKey = runtimeConfig.pixKey || baseConfig.pixKey;
-    const forcedPixBase = resolvePixBaseUrl(effHomolog);
-    const forcedWebhooks = resolveBBWebhooksEndpoint(effHomolog, process.env.BB_WEBHOOKS_URL, forcedPixBase, effPixKey);
-    return {
-      ...runtimeConfig,
-      pixBaseUrl: forcedPixBase,
-      pagamentosApiUrl: forcedPixBase,
-      webhooksUrl: forcedWebhooks,
-    };
-  }
-  return baseConfig;
 }
 
 function getBBEnvFlags(options = {}) {
@@ -533,58 +544,28 @@ function getBBEnvFlags(options = {}) {
   const environment = normalizeBBEnvironment(options.environment || options.env || cfg.env || 'production');
   const isHomolog = environment === 'homologation';
   const mtls = isHomolog ? null : getMtlsDiagnostics({ environment: 'production' });
-  const hasClientId = Boolean(
-    (process.env.BB_CLIENT_ID && process.env.BB_CLIENT_ID.trim()) ||
-    (process.env.BB_CLIENTE_ID && process.env.BB_CLIENTE_ID.trim()) ||
-    (process.env.BB_OAUTH_CLIENT_ID && process.env.BB_OAUTH_CLIENT_ID.trim()) ||
-    (process.env.BB_CLIENTID && process.env.BB_CLIENTID.trim()) ||
-    (process.env.BB_CLIENT && process.env.BB_CLIENT.trim()) ||
-    (cfg.clientId && String(cfg.clientId).trim())
-  );
-  const hasClientSecret = Boolean(
-    (process.env.BB_CLIENT_SECRET && process.env.BB_CLIENT_SECRET.trim()) ||
-    (process.env.BB_CLIENTE_SECRET && process.env.BB_CLIENTE_SECRET.trim()) ||
-    (process.env.BB_OAUTH_CLIENT_SECRET && process.env.BB_OAUTH_CLIENT_SECRET.trim()) ||
-    (process.env.BB_CLIENTSECRET && process.env.BB_CLIENTSECRET.trim()) ||
-    (process.env.BB_SECRET && process.env.BB_SECRET.trim()) ||
-    (cfg.clientSecret && String(cfg.clientSecret).trim())
-  );
-  const hasGwAppKey = Boolean(
-    (process.env.BB_GW_APP_KEY && process.env.BB_GW_APP_KEY.trim()) ||
-    (process.env.GW_DEV_APP_KEY && process.env.GW_DEV_APP_KEY.trim()) ||
-    (process.env.GW_APP_KEY && process.env.GW_APP_KEY.trim()) ||
-    (process.env.BB_DEV_APP_KEY && process.env.BB_DEV_APP_KEY.trim()) ||
-    (process.env.BB_DEVELOPER_APP_KEY && process.env.BB_DEVELOPER_APP_KEY.trim()) ||
-    (process.env.BB_DEVELOPER_KEY && process.env.BB_DEVELOPER_KEY.trim()) ||
-    (process.env.BB_API_KEY && process.env.BB_API_KEY.trim()) ||
-    (cfg.gwAppKey && String(cfg.gwAppKey).trim())
-  );
-  const hasWebhookSecret = Boolean(
-    (process.env.BB_WEBHOOK_SECRET && process.env.BB_WEBHOOK_SECRET.trim()) ||
-    (process.env['BB-WEBHOOK-SECRET'] && process.env['BB-WEBHOOK-SECRET'].trim()) ||
-    (process.env.BB_WEBHOOK_TOKEN && process.env.BB_WEBHOOK_TOKEN.trim()) ||
-    getBBWebhookSecret()
-  );
+  const hasClientId = Boolean(cfg.clientId && String(cfg.clientId).trim());
+  const hasClientSecret = Boolean(cfg.clientSecret && String(cfg.clientSecret).trim());
+  const hasGwAppKey = Boolean(cfg.gwAppKey && String(cfg.gwAppKey).trim());
+  const hasWebhookSecret = Boolean(getBBWebhookSecret());
   // Em Homologação/Teste NÃO carregamos variáveis de certificado e-CNPJ A1
   const hasMtlsCert = isHomolog
     ? false
     : Boolean(
         mtls?.hasClientCert ||
-        (runtimeConfig && runtimeConfig.mtlsCert && String(runtimeConfig.mtlsCert).trim()) ||
-        (process.env.BB_MTLS_CERT && process.env.BB_MTLS_CERT.trim()) ||
-        (process.env.BB_CERT && process.env.BB_CERT.trim()) ||
-        (process.env.MTLS_CERT && process.env.MTLS_CERT.trim()) ||
-        (process.env.BB_CERTIFICATE && process.env.BB_CERTIFICATE.trim())
+        cleanEnvTrimmed(process.env.BB_MTLS_CERT) ||
+        cleanEnvTrimmed(process.env.BB_CERT) ||
+        cleanEnvTrimmed(process.env.MTLS_CERT) ||
+        cleanEnvTrimmed(process.env.BB_CERTIFICATE)
       );
   const hasMtlsKey = isHomolog
     ? false
     : Boolean(
         mtls?.hasClientKey ||
-        (runtimeConfig && runtimeConfig.mtlsKey && String(runtimeConfig.mtlsKey).trim()) ||
-        (process.env.BB_MTLS_KEY && process.env.BB_MTLS_KEY.trim()) ||
-        (process.env.BB_KEY && process.env.BB_KEY.trim()) ||
-        (process.env.MTLS_KEY && process.env.MTLS_KEY.trim()) ||
-        (process.env.BB_PRIVATE_KEY && process.env.BB_PRIVATE_KEY.trim())
+        cleanEnvTrimmed(process.env.BB_MTLS_KEY) ||
+        cleanEnvTrimmed(process.env.BB_KEY) ||
+        cleanEnvTrimmed(process.env.MTLS_KEY) ||
+        cleanEnvTrimmed(process.env.BB_PRIVATE_KEY)
       );
 
   return {
@@ -600,247 +581,86 @@ function getBBEnvFlags(options = {}) {
   };
 }
 
-function updateRuntimeBBConfig(newCfg = {}) {
-  const current = getBBConfig();
-  const rawClientId = newCfg.clientId !== undefined ? newCfg.clientId : (newCfg.bbClientId !== undefined ? newCfg.bbClientId : (newCfg.clienteId !== undefined ? newCfg.clienteId : current.clientId));
-  const rawClientSecret = newCfg.clientSecret !== undefined ? newCfg.clientSecret : (newCfg.bbClientSecret !== undefined ? newCfg.bbClientSecret : (newCfg.clienteSecret !== undefined ? newCfg.clienteSecret : current.clientSecret));
-  const rawGwAppKey = newCfg.gwAppKey !== undefined ? newCfg.gwAppKey : (newCfg.bbGwAppKey !== undefined ? newCfg.bbGwAppKey : (newCfg.apiKey !== undefined ? newCfg.apiKey : (newCfg.bbApiKey !== undefined ? newCfg.bbApiKey : (newCfg.devAppKey !== undefined ? newCfg.devAppKey : (newCfg.developerKey !== undefined ? newCfg.developerKey : current.gwAppKey)))));
+function getPublicCobrancaStatus(options = {}) {
+  const cfg = getBBConfig();
+  const environment = normalizeBBEnvironment(options.environment || options.env || cfg.env || 'production');
+  const isHomolog = environment === 'homologation';
+  const flags = getBBEnvFlags({ environment });
+  const mtlsDiag = getMtlsDiagnostics({ environment });
+  const mtlsActive = !isHomolog && Boolean(mtlsDiag?.loadedInAgent && !mtlsDiag?.certExpired);
 
-  let clientId = String(rawClientId || '').trim().replace(/^["']|["']$/g, '').replace(/[\r\n\t\s]/g, '');
-  let clientSecret = String(rawClientSecret || '').trim().replace(/^["']|["']$/g, '').replace(/[\r\n\t\s]/g, '');
-  let gwAppKey = sanitizeGwAppKey(rawGwAppKey, true);
-  let pixKey = (newCfg.pixKey !== undefined ? newCfg.pixKey : current.pixKey).trim().replace(/\D/g, '') || '05368602000110';
-
-  let numeroContrato = normalizeBBContractNumber(
-    newCfg.numeroContrato !== undefined
-      ? newCfg.numeroContrato
-      : (newCfg.contrato !== undefined
-        ? newCfg.contrato
-        : (newCfg.bbNumeroContrato !== undefined ? newCfg.bbNumeroContrato : current.numeroContrato))
-  );
-
-  let webhookIdentificador = normalizeBBContractNumber(
-    newCfg.webhookIdentificador || newCfg.bbWebhookIdentificador || newCfg.identificador || numeroContrato,
-    numeroContrato
-  );
-  let webhookEvento = (newCfg.webhookEvento || current.webhookEvento || 'PIX').trim();
-  let applicationId = normalizeBBApplicationId(newCfg.applicationId || newCfg.gxApplicationId || current.applicationId || '306878');
-  const rawAppName = String(newCfg.applicationName || current.applicationName || 'GX PIX28 I99069').trim();
-  const upperAppName = rawAppName.toUpperCase();
-  let applicationName = (
-    !rawAppName ||
-    upperAppName.startsWith('GX PAG') ||
-    upperAppName.startsWith('PAGAMENTO') ||
-    upperAppName === 'PIX (V2)'
-  ) ? 'GX PIX28 I99069' : rawAppName;
-  let corporateName = String(newCfg.corporateName || current.corporateName || 'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA').trim();
-  let companyCnpj = String(newCfg.companyCnpj || current.companyCnpj || '05368602000110').trim();
-
-  const targetEnv = normalizeBBEnvironment(
-    newCfg.environment !== undefined ? newCfg.environment : (newCfg.env !== undefined ? newCfg.env : current.env || 'production')
-  );
-  const isHomolog = targetEnv === 'homologation';
-
-  let apiUrl = normalizeUrl(
-    isHomolog
-      ? BB_HM_API_URL
-      : (newCfg.apiUrl !== undefined && !String(newCfg.apiUrl).includes('.hm.bb.com.br')
-          ? newCfg.apiUrl
-          : (current.apiUrl && !String(current.apiUrl).includes('.hm.bb.com.br') ? current.apiUrl : BB_PROD_API_URL))
-  );
-  let ipUrl = normalizeUrl(
-    isHomolog
-      ? BB_HM_API_URL
-      : (newCfg.ipUrl !== undefined && !String(newCfg.ipUrl).includes('.hm.bb.com.br')
-          ? newCfg.ipUrl
-          : (current.ipUrl && !String(current.ipUrl).includes('.hm.bb.com.br') ? current.ipUrl : BB_PROD_API_URL))
-  );
-  let pagamentosApiUrl = resolvePixBaseUrl(isHomolog);
-  let oauthUrl = normalizeUrl(
-    isHomolog
-      ? BB_HM_OAUTH_URL
-      : (newCfg.oauthUrl !== undefined && !String(newCfg.oauthUrl).includes('.hm.bb.com.br')
-          ? newCfg.oauthUrl
-          : (current.oauthUrl && !String(current.oauthUrl).includes('.hm.bb.com.br') ? current.oauthUrl : BB_PROD_OAUTH_URL))
-  );
-
-  const rawCallbackCandidate = String(newCfg.webhookCallbackUrl !== undefined ? newCfg.webhookCallbackUrl : (process.env.BB_WEBHOOK_CALLBACK_URL || current.webhookCallbackUrl || getCanonicalWebhookCallbackUrl())).trim();
-  const webhookCallbackUrl = sanitizeWebhookCallbackUrl(rawCallbackCandidate);
-
-  let webhooksUrl = resolveBBWebhooksEndpoint(isHomolog, process.env.BB_WEBHOOKS_URL, pagamentosApiUrl, pixKey);
-
-  let targetScope = newCfg.scope !== undefined
-    ? String(newCfg.scope).trim()
-    : (current.scope || process.env.BB_OAUTH_SCOPE || 'cob.write cob.read pix.write pix.read');
-
-  const mtlsCert = newCfg.mtlsCert !== undefined ? String(newCfg.mtlsCert).trim() : (current.mtlsCert || '');
-  const mtlsKey = newCfg.mtlsKey !== undefined ? String(newCfg.mtlsKey).trim() : (current.mtlsKey || '');
-  const resolvedEnvStatus = isHomolog ? 'HOMOLOGAÇÃO / TESTES' : 'PRODUÇÃO ATIVA';
-
-  runtimeConfig = {
-    clientId,
-    clientSecret,
-    gwAppKey,
-    pixKey,
-    numeroContrato,
-    numeroContratoPagamento: parseInt(numeroContrato, 10),
-    contrato: numeroContrato,
-    contractNumber: numeroContrato,
-    contractId: numeroContrato,
-    bbContractId: numeroContrato,
-    identificador: webhookIdentificador,
-    webhookIdentificador,
-    webhookEvento,
-    applicationId,
-    gxApplicationId: applicationId,
-    applicationName,
-    applicationSubtitle: 'APP PIX 28 intent 99069',
+  return {
+    success: true,
+    status: 'ONLINE',
+    source: 'Render Environment Variables (process.env)',
+    environment,
+    ambiente: isHomolog ? 'HOMOLOGAÇÃO' : 'PRODUÇÃO',
+    envStatus: isHomolog ? 'HOMOLOGAÇÃO / TESTES' : (cfg.envStatus || 'PRODUÇÃO ATIVA'),
+    applicationId: cfg.applicationId || '306878',
+    applicationName: cfg.applicationName || 'GX PIX28 I99069',
     apiLinked: 'Pix (V2)',
-    envStatus: resolvedEnvStatus,
-    corporateName,
-    companyCnpj,
-    env: targetEnv,
-    environment: targetEnv,
-    applicationType: 'PIX_V2',
-    scope: targetScope,
-    apiUrl,
-    ipUrl,
-    pixBaseUrl: pagamentosApiUrl,
-    pagamentosApiUrl,
-    oauthUrl,
-    webhooksUrl,
-    webhookCallbackUrl,
-    mtlsCert,
-    mtlsKey,
+    numeroContrato: cfg.numeroContrato || '99069',
+    corporateName: cfg.corporateName,
+    pixKeyMasked: maskPixKey(cfg.pixKey),
+    scope: cfg.scope,
+    webhookCallbackUrl: cfg.webhookCallbackUrl,
+    clientIdConfigured: flags.hasClientId,
+    clientSecretConfigured: flags.hasClientSecret,
+    gwAppKeyConfigured: flags.hasGwAppKey,
+    mtlsActive,
+    webhookSecretConfigured: flags.hasWebhookSecret,
+    hasClientId: flags.hasClientId,
+    hasClientSecret: flags.hasClientSecret,
+    hasGwAppKey: flags.hasGwAppKey,
+    hasMtlsCert: flags.hasMtlsCert,
+    hasMtlsKey: flags.hasMtlsKey,
+    hasWebhookSecret: flags.hasWebhookSecret,
+    mtlsIgnoredInCurrentMode: isHomolog,
+    mtlsLoadedInAgent: Boolean(mtlsDiag?.loadedInAgent),
+    eCnpjA1Status: mtlsDiag?.eCnpjA1Status || (isHomolog ? 'IGNORED_IN_HOMOLOGATION' : 'MISSING'),
+    isConfigured: Boolean(flags.hasClientId && flags.hasClientSecret && flags.hasGwAppKey && (isHomolog || mtlsActive)),
+    endpoints: {
+      apiUrl: isHomolog ? BB_HM_API_URL : cfg.apiUrl,
+      ipUrl: isHomolog ? BB_HM_API_URL : cfg.ipUrl,
+      pixBaseUrl: resolvePixBaseUrl(isHomolog),
+      oauthUrl: isHomolog ? BB_HM_OAUTH_URL : cfg.oauthUrl,
+      webhooksUrl: resolveBBWebhooksEndpoint(isHomolog, cleanEnvTrimmed(process.env.BB_WEBHOOKS_URL), resolvePixBaseUrl(isHomolog), cfg.pixKey),
+      webhookCallbackUrl: cfg.webhookCallbackUrl,
+    },
+    certificates: {
+      ignoredInCurrentMode: isHomolog,
+      loadedInAgent: Boolean(mtlsDiag?.loadedInAgent),
+      eCnpjA1Status: mtlsDiag?.eCnpjA1Status || (isHomolog ? 'IGNORED_IN_HOMOLOGATION' : 'MISSING'),
+      hasClientCert: flags.hasMtlsCert,
+      hasClientKey: flags.hasMtlsKey,
+      keypairValid: Boolean(mtlsDiag?.keypairValid),
+      certExpired: Boolean(mtlsDiag?.certExpired),
+      certValidTo: mtlsDiag?.certValidTo || null,
+      certSubject: mtlsDiag?.certSubject || null,
+      rootCaFound: Boolean(mtlsDiag?.rootCaFound),
+      source: isHomolog ? 'ignored_in_homologation' : (mtlsDiag?.source || 'process.env'),
+    },
   };
+}
 
-  // Sincroniza em memória com process.env para efeito imediato no processo em execução
-  process.env.BB_ENV = targetEnv;
-  process.env.BB_ENV_STATUS = resolvedEnvStatus;
-  process.env.CORPORATE_NAME = corporateName;
-  process.env.COMPANY_CNPJ = companyCnpj;
-  process.env.GX_APPLICATION_ID = applicationId;
-  process.env.BB_APPLICATION_ID = applicationId;
-  process.env.BB_CONTRACT_ID = numeroContrato;
-  process.env.BB_APPLICATION_NAME = applicationName;
-  process.env.BB_CLIENT_ID = clientId;
-  process.env.BB_CLIENT_SECRET = clientSecret;
-  process.env.BB_GW_APP_KEY = gwAppKey;
-  process.env.GW_DEV_APP_KEY = gwAppKey;
-  process.env.BB_PIX_KEY = pixKey;
-  process.env.BB_NUMERO_CONTRATO = numeroContrato;
-  process.env.BB_CONTRATO = numeroContrato;
-  process.env.BB_NUMERO_CONTRATO_PAGAMENTO = numeroContrato;
-  process.env.BB_WEBHOOK_EVENTO = webhookEvento;
-  process.env.BB_WEBHOOK_IDENTIFICADOR = webhookIdentificador;
-  process.env.BB_WEBHOOK_CALLBACK_URL = webhookCallbackUrl;
-  process.env.BB_API_URL = apiUrl;
-  process.env.BB_IP_API_URL = ipUrl;
-  process.env.BB_PIX_BASE_URL = pagamentosApiUrl;
-  process.env.BB_PIX_API_URL = pagamentosApiUrl;
-  process.env.BB_PAGAMENTOS_API_URL = pagamentosApiUrl;
-  process.env.BB_OAUTH_URL = oauthUrl;
-  process.env.BB_WEBHOOKS_URL = webhooksUrl;
-  process.env.BB_OAUTH_SCOPE = targetScope;
-  if (newCfg.mtlsCert !== undefined) process.env.BB_MTLS_CERT = mtlsCert;
-  if (newCfg.mtlsKey !== undefined) process.env.BB_MTLS_KEY = mtlsKey;
-
-  // Reconstrói o agente HTTPS com os certificados (ou sem mTLS em Homologação)
-  httpsAgent = createBBAgent({ environment: targetEnv, useMtls: !isHomolog });
-
-  // Persiste no arquivo .env preservando rigorosamente as variáveis existentes e sanitizando contra injeção de linha
-  try {
-    const envPath = path.join(__dirname, '..', '.env');
-    let existingContent = '';
-    if (fs.existsSync(envPath)) {
-      existingContent = fs.readFileSync(envPath, 'utf8');
-    }
-    const sanitizeEnvValue = (val) => String(val ?? '').replace(/[\r\n\0]/g, '').trim();
-    const bbEntries = {
-      CORPORATE_NAME: sanitizeEnvValue(corporateName),
-      COMPANY_CNPJ: sanitizeEnvValue(companyCnpj),
-      GX_APPLICATION_ID: sanitizeEnvValue(applicationId),
-      BB_APPLICATION_ID: sanitizeEnvValue(applicationId),
-      BB_CONTRACT_ID: sanitizeEnvValue(numeroContrato),
-      BB_APPLICATION_NAME: sanitizeEnvValue(applicationName),
-      BB_ENV: sanitizeEnvValue(targetEnv),
-      BB_ENV_STATUS: sanitizeEnvValue(resolvedEnvStatus),
-      BB_CLIENT_ID: sanitizeEnvValue(clientId),
-      BB_CLIENT_SECRET: sanitizeEnvValue(clientSecret),
-      BB_GW_APP_KEY: sanitizeEnvValue(gwAppKey),
-      BB_PIX_KEY: sanitizeEnvValue(pixKey),
-      BB_NUMERO_CONTRATO: sanitizeEnvValue(numeroContrato),
-      BB_CONTRATO: sanitizeEnvValue(numeroContrato),
-      BB_NUMERO_CONTRATO_PAGAMENTO: sanitizeEnvValue(numeroContrato),
-      BB_WEBHOOK_EVENTO: sanitizeEnvValue(webhookEvento),
-      BB_WEBHOOK_IDENTIFICADOR: sanitizeEnvValue(webhookIdentificador),
-      BB_WEBHOOK_CALLBACK_URL: sanitizeEnvValue(webhookCallbackUrl),
-      BB_API_URL: sanitizeEnvValue(apiUrl),
-      BB_IP_API_URL: sanitizeEnvValue(ipUrl),
-      BB_PIX_BASE_URL: sanitizeEnvValue(pagamentosApiUrl),
-      BB_PIX_API_URL: sanitizeEnvValue(pagamentosApiUrl),
-      BB_PAGAMENTOS_API_URL: sanitizeEnvValue(pagamentosApiUrl),
-      BB_OAUTH_URL: sanitizeEnvValue(oauthUrl),
-      BB_WEBHOOKS_URL: sanitizeEnvValue(webhooksUrl),
-      BB_OAUTH_SCOPE: sanitizeEnvValue(targetScope),
-    };
-
-    const existingLines = existingContent ? existingContent.split(/\r?\n/) : [];
-    const keysHandled = new Set();
-    const updatedLines = existingLines.map((line) => {
-      const match = line.match(/^([A-Za-z0-9_]+)=(.*)$/);
-      if (match && bbEntries[match[1]] !== undefined) {
-        keysHandled.add(match[1]);
-        return `${match[1]}=${bbEntries[match[1]]}`;
-      }
-      return line;
-    });
-
-    Object.entries(bbEntries).forEach(([k, v]) => {
-      if (!keysHandled.has(k)) {
-        updatedLines.push(`${k}=${v}`);
-      }
-    });
-
-    const tmpEnvPath = `${envPath}.tmp`;
-    fs.writeFileSync(tmpEnvPath, updatedLines.filter((l, idx, arr) => !(l === '' && idx === arr.length - 1)).join('\n') + '\n', { encoding: 'utf8', mode: 0o600 });
-    fs.renameSync(tmpEnvPath, envPath);
-  } catch (e) {
-    console.warn('[Pix BB] Não foi possível persistir no .env:', e.message);
+function updateRuntimeBBConfig(newCfg = {}) {
+  // Segurança & Padronização Render: segredos (BB_CLIENT_ID, BB_CLIENT_SECRET, BB_GW_APP_KEY, BB_MTLS_*)
+  // vêm exclusivamente de process.env. Apenas o seletor operacional de ambiente (production/homologation) é alternável em runtime.
+  if (newCfg && (newCfg.environment !== undefined || newCfg.env !== undefined)) {
+    runtimeEnvOverride = normalizeBBEnvironment(newCfg.environment !== undefined ? newCfg.environment : newCfg.env);
   }
-
-  return runtimeConfig;
+  const effectiveEnv = normalizeBBEnvironment(runtimeEnvOverride || cleanEnvTrimmed(process.env.BB_ENV) || 'production');
+  const isHomolog = effectiveEnv === 'homologation';
+  httpsAgent = createBBAgent({ environment: effectiveEnv, useMtls: !isHomolog });
+  return getBBConfig();
 }
 
 function clearBBCredentials() {
-  const current = getBBConfig();
-  runtimeConfig = {
-    ...current,
-    clientId: '',
-    clientSecret: '',
-    gwAppKey: '',
-    __cleared: true,
-  };
-  process.env.BB_CLIENT_ID = '';
-  process.env.BB_CLIENT_SECRET = '';
-  process.env.BB_GW_APP_KEY = '';
-  process.env.GW_DEV_APP_KEY = '';
-  process.env.BB_DEV_APP_KEY = '';
-
-  try {
-    const envPath = path.join(__dirname, '..', '.env');
-    if (fs.existsSync(envPath)) {
-      let content = fs.readFileSync(envPath, 'utf8');
-      content = content.replace(/^BB_CLIENT_ID=.*$/m, 'BB_CLIENT_ID=');
-      content = content.replace(/^BB_CLIENT_SECRET=.*$/m, 'BB_CLIENT_SECRET=');
-      content = content.replace(/^BB_GW_APP_KEY=.*$/m, 'BB_GW_APP_KEY=');
-      content = content.replace(/^GW_DEV_APP_KEY=.*$/m, 'GW_DEV_APP_KEY=');
-      fs.writeFileSync(envPath, content, 'utf8');
-    }
-  } catch {}
-
-  httpsAgent = createBBAgent();
-  return runtimeConfig;
+  // Não muta process.env nem .env em disco; apenas restaura o ambiente operacional padrão vindo do Render
+  runtimeEnvOverride = null;
+  const effectiveEnv = normalizeBBEnvironment(cleanEnvTrimmed(process.env.BB_ENV) || 'production');
+  httpsAgent = createBBAgent({ environment: effectiveEnv, useMtls: effectiveEnv !== 'homologation' });
+  return getBBConfig();
 }
 
 // Valida se um certificado público (X.509) e uma chave privada correspondem matematicamente
@@ -921,21 +741,19 @@ function loadBBCertificateAuthorities() {
 
 function resolveClientMtlsCredentials() {
   const certEnv =
-    (runtimeConfig && runtimeConfig.mtlsCert) ||
-    process.env.BB_MTLS_CERT ||
-    process.env.BB_CERT ||
-    process.env.MTLS_CERT ||
-    process.env.BB_CERTIFICATE;
+    cleanEnvTrimmed(process.env.BB_MTLS_CERT) ||
+    cleanEnvTrimmed(process.env.BB_CERT) ||
+    cleanEnvTrimmed(process.env.MTLS_CERT) ||
+    cleanEnvTrimmed(process.env.BB_CERTIFICATE);
   const keyEnv =
-    (runtimeConfig && runtimeConfig.mtlsKey) ||
-    process.env.BB_MTLS_KEY ||
-    process.env.BB_KEY ||
-    process.env.MTLS_KEY ||
-    process.env.BB_PRIVATE_KEY;
+    cleanEnvTrimmed(process.env.BB_MTLS_KEY) ||
+    cleanEnvTrimmed(process.env.BB_KEY) ||
+    cleanEnvTrimmed(process.env.MTLS_KEY) ||
+    cleanEnvTrimmed(process.env.BB_PRIVATE_KEY);
 
   let cert = resolveCertOrKey(certEnv);
   let key = resolveCertOrKey(keyEnv);
-  let source = cert ? 'env/runtime' : 'none';
+  let source = cert ? 'process.env' : 'none';
 
   // Verifica Render Secret Files exclusivamente de cliente (nunca usa certificado de servidor do BB como cert de cliente)
   if (!cert) {
@@ -1022,7 +840,7 @@ function resolveClientMtlsCredentials() {
 }
 
 function getMtlsDiagnostics(options = {}) {
-  const cfgEnv = (runtimeConfig && runtimeConfig.env) || process.env.BB_ENV || 'production';
+  const cfgEnv = runtimeEnvOverride || cleanEnvTrimmed(process.env.BB_ENV) || 'production';
   const environment = normalizeBBEnvironment(options.environment || options.env || cfgEnv);
   const isHomolog = environment === 'homologation';
   const rootCaFile = path.resolve(process.cwd(), 'apps/api-gateway/certs/A partir de 26.10/1 - DigiCert Global Root G2.crt');
@@ -1076,7 +894,7 @@ function getMtlsDiagnostics(options = {}) {
 // Agente HTTPS oficial com suporte dinâmico a mTLS (Produção com e-CNPJ A1) e TLS padrão sem mTLS (Homologação/Testes)
 function createBBAgent(options = {}) {
   const { useMtls, environment, env, ...httpsOpts } = options || {};
-  const activeEnv = normalizeBBEnvironment(environment || env || (runtimeConfig && runtimeConfig.env) || process.env.BB_ENV || 'production');
+  const activeEnv = normalizeBBEnvironment(environment || env || runtimeEnvOverride || cleanEnvTrimmed(process.env.BB_ENV) || 'production');
   const isHomolog = useMtls === false || activeEnv === 'homologation';
 
   if (isHomolog) {
@@ -1111,10 +929,10 @@ function createBBAgent(options = {}) {
   return new https.Agent(agentOpts);
 }
 
-let httpsAgent = createBBAgent({ environment: process.env.BB_ENV || 'production' });
+let httpsAgent = createBBAgent({ environment: cleanEnvTrimmed(process.env.BB_ENV) || 'production' });
 function getBBAgent(options = {}) {
   const activeEnv = normalizeBBEnvironment(
-    options?.environment || options?.env || (runtimeConfig && runtimeConfig.env) || process.env.BB_ENV || 'production'
+    options?.environment || options?.env || runtimeEnvOverride || cleanEnvTrimmed(process.env.BB_ENV) || 'production'
   );
   if (options?.useMtls === false || activeEnv === 'homologation') {
     return createBBAgent({ useMtls: false, environment: 'homologation' });
@@ -1435,24 +1253,16 @@ async function requestBBOAuthTokenDetailed(customScope, customCredentials = {}) 
   const apiEndpoint = isHomolog ? BB_HM_API_URL : normalizeUrl(config.apiUrl || BB_PROD_API_URL);
   const pixApiEndpoint = resolvePixBaseUrl(isHomolog);
 
-  let clientId = String(customCredentials.clientId !== undefined ? customCredentials.clientId : (config.clientId || process.env.BB_CLIENT_ID || ''))
-    .trim()
-    .replace(/^["']|["']$/g, '')
-    .replace(/[\r\n\t\s]/g, '');
-  let clientSecret = String(customCredentials.clientSecret !== undefined ? customCredentials.clientSecret : (config.clientSecret || process.env.BB_CLIENT_SECRET || ''))
-    .trim()
-    .replace(/^["']|["']$/g, '')
-    .replace(/[\r\n\t\s]/g, '');
-  let gwAppKey = sanitizeGwAppKey(
-    customCredentials.gwAppKey !== undefined ? customCredentials.gwAppKey : (process.env.BB_GW_APP_KEY || config.gwAppKey),
-    true
-  );
+  // Credenciais de Cobrança são lidas estritamente de process.env (nunca aceitam override via body do navegador)
+  const clientId = cleanEnvCredential(config.clientId);
+  const clientSecret = cleanEnvCredential(config.clientSecret);
+  const gwAppKey = sanitizeGwAppKey(config.gwAppKey, true);
 
   const rawTargetScope = customScope !== undefined
     ? customScope
-    : (customCredentials.scope !== undefined
+    : (customCredentials?.scope !== undefined
         ? customCredentials.scope
-        : (process.env.BB_OAUTH_SCOPE || config.scope || 'cob.write cob.read pix.write pix.read'));
+        : (config.scope || 'cob.write cob.read pix.write pix.read'));
   const cleanScope = typeof rawTargetScope === 'string' ? rawTargetScope.trim() : '';
 
   if (clientId.includes('@')) {
@@ -1735,9 +1545,6 @@ async function getBBAccessToken(customScope, customCredentials = {}) {
 // Testa os escopos da aplicação configurada no BB Gateway da ENGECEMA
 async function diagnoseBBOAuthScopes(customCredentials = {}) {
   const config = getBBConfig();
-  if (customCredentials && typeof customCredentials === 'object') {
-    customCredentials.gwAppKey = sanitizeGwAppKey(customCredentials.gwAppKey, true);
-  }
 
   const environment = normalizeBBEnvironment(
     customCredentials?.environment || customCredentials?.env || customCredentials?.mode || config.env || 'production'
@@ -1787,22 +1594,23 @@ async function diagnoseBBOAuthScopes(customCredentials = {}) {
 
   const results = [];
   let successfulScope = null;
-  let successfulToken = null;
+  let successfulTokenSnippet = null;
 
   for (const item of scopesToTest) {
     try {
-      const res = await requestBBOAuthTokenDetailed(item.scope, { ...customCredentials, environment });
+      const res = await requestBBOAuthTokenDetailed(item.scope, { environment });
       if (res.success && res.access_token) {
+        const snippet = `${res.access_token.slice(0, 8)}...${res.access_token.slice(-6)}`;
         results.push({
           name: item.name,
           scope: item.scope,
           success: true,
           statusCode: res.statusCode,
-          tokenSnippet: `${res.access_token.slice(0, 8)}...${res.access_token.slice(-6)}`,
+          tokenSnippet: snippet,
         });
         if (successfulScope === null) {
           successfulScope = item.scope;
-          successfulToken = res.access_token;
+          successfulTokenSnippet = snippet;
         }
       } else {
         results.push({
@@ -1821,14 +1629,15 @@ async function diagnoseBBOAuthScopes(customCredentials = {}) {
 
   return {
     results,
-    hasAnySuccess: Boolean(successfulToken),
+    hasAnySuccess: Boolean(successfulTokenSnippet),
+    hasAccessToken: Boolean(successfulTokenSnippet),
     successfulScope,
-    successfulToken,
+    successfulTokenSnippet,
     environment,
     oauthUrl: isHomolog ? BB_HM_OAUTH_URL : normalizeUrl(config.oauthUrl || BB_PROD_OAUTH_URL),
     pixApiUrl: resolvePixBaseUrl(isHomolog),
     mtlsUsed: !isHomolog,
-    mtls: getMtlsDiagnostics(),
+    mtls: getMtlsDiagnostics({ environment }),
   };
 }
 
@@ -2656,6 +2465,8 @@ module.exports = {
   createBBAgent,
   getMtlsDiagnostics,
   getBBConfig,
+  getPublicCobrancaStatus,
+  maskPixKey,
   updateRuntimeBBConfig,
   clearBBCredentials,
   normalizeBBContractNumber,

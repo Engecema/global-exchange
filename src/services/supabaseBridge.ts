@@ -798,25 +798,15 @@ export const SupabaseBridge = {
     try {
       if (typeof window !== 'undefined') {
         localStorage.removeItem('gx_bb_gw_app_key');
+        localStorage.removeItem('gx_bb_client_id');
+        localStorage.removeItem('gx_bb_client_secret');
         sessionStorage.removeItem('gx_bb_gw_app_key');
         window.dispatchEvent(new CustomEvent('gx_storage_updated'));
       }
-      // Notifica o backend para sincronizar a limpeza
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (typeof window !== 'undefined') {
-        const token = sessionStorage.getItem('gx_access_token') || localStorage.getItem('gx_access_token');
-        if (token) headers['Authorization'] = `Bearer ${token}`;
-      }
-      await fetch('/api/pix/update-credentials', {
-        method: 'POST',
-        credentials: 'include',
-        headers,
-        body: JSON.stringify({ gwAppKey: '' }),
-      }).catch(() => {});
 
       return {
         success: true,
-        message: 'Varredura concluída: chaves residuais eliminadas com sucesso.',
+        message: 'Varredura concluída: chaves residuais do navegador eliminadas com sucesso.',
         activeKey: '',
       };
     } catch (e: any) {

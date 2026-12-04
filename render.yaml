@@ -32,7 +32,7 @@ services:
         value: "5.43"
 
       # =========================================================================
-      # 2. INTEGRAÇÃO BANCO DO BRASIL (PIX & MTLS)
+      # 2A. BANCO DO BRASIL — COBRANÇA PIX V2 (GX PIX28 I99069 · APP 306878 · CONTRATO 99069)
       # =========================================================================
       - key: CORPORATE_NAME
         value: "ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA"
@@ -78,10 +78,6 @@ services:
         sync: false
       - key: BB_GW_APP_KEY
         sync: false
-      - key: BB_MTLS_CERT
-        sync: false
-      - key: BB_MTLS_KEY
-        sync: false
       - key: BB_OAUTH_URL
         value: "https://oauth.bb.com.br/oauth/token"
       - key: BB_API_URL
@@ -90,8 +86,19 @@ services:
         value: "cob.write cob.read pix.write pix.read"
 
       # =========================================================================
-      # 2B. GX PAGAMENTOS (APP 300132 · PAGAMENTOS EM LOTE V1 · SAQUES PIX)
+      # 2B. CERTIFICADO DIGITAL mTLS COMPARTILHADO (e-CNPJ A1 · COBRANÇA + PAGAMENTOS)
       # =========================================================================
+      - key: BB_MTLS_CERT
+        sync: false
+      - key: BB_MTLS_KEY
+        sync: false
+
+      # =========================================================================
+      # 2C. BANCO DO BRASIL — SAQUES / GX PAGAMENTOS V1 (APP 300132 · CONTRATO 29076 · CNPJ 05368602000110)
+      # =========================================================================
+      # Credenciais EXCLUSIVAS da aplicação GX PAGAMENTOS (App 300132).
+      # Deixe BB_PAG_SCOPE vazio no Render para omitir `scope` no OAuth 2.0 (recomendado para v1),
+      # ou defina apenas o escopo oficial da Pagamentos em Lote (v1) liberado para App 300132.
       - key: BB_PAG_CLIENT_ID
         sync: false
       - key: BB_PAG_CLIENT_SECRET
@@ -100,6 +107,8 @@ services:
         sync: false
       - key: BB_PAG_CONTRATO
         value: "29076"
+      - key: BB_PAG_TIPO_PAGAMENTO
+        value: "128"
       - key: BB_PAG_OAUTH_URL
         value: "https://oauth.bb.com.br/oauth/token"
       - key: BB_PAG_API_URL

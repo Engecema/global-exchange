@@ -198,6 +198,47 @@ export interface PixDiagnostics {
   activeCharges: number;
 }
 
+export interface CobrancaStatusResult {
+  success: boolean;
+  status: string;
+  source?: string;
+  environment: 'production' | 'homologation';
+  ambiente: string;
+  envStatus: string;
+  applicationId: string;
+  applicationName: string;
+  apiLinked: string;
+  numeroContrato: string;
+  corporateName: string;
+  pixKeyMasked: string;
+  scope: string;
+  webhookCallbackUrl: string;
+  clientIdConfigured: boolean;
+  clientSecretConfigured: boolean;
+  gwAppKeyConfigured: boolean;
+  mtlsActive: boolean;
+  webhookSecretConfigured: boolean;
+  hasClientId: boolean;
+  hasClientSecret: boolean;
+  hasGwAppKey: boolean;
+  hasMtlsCert: boolean;
+  hasMtlsKey: boolean;
+  hasWebhookSecret: boolean;
+  mtlsIgnoredInCurrentMode: boolean;
+  mtlsLoadedInAgent: boolean;
+  eCnpjA1Status: string;
+  isConfigured: boolean;
+  endpoints?: {
+    apiUrl?: string;
+    ipUrl?: string;
+    pixBaseUrl?: string;
+    oauthUrl?: string;
+    webhooksUrl?: string;
+    webhookCallbackUrl?: string;
+  };
+  certificates?: PixDiagnostics['certificates'];
+}
+
 /**
  * Cálculo de CRC16 CCITT (0xFFFF) padrão Bacen EMV QRCPS-MPM
  */
@@ -508,6 +549,29 @@ export async function fetchPixDiagnosticsAPI(): Promise<PixDiagnostics> {
   return defaultDiag;
 }
 
+/**
+ * API: Status padronizado de Cobrança BB via Variáveis de Ambiente do Render (somente booleanos/mascarados)
+ */
+export async function fetchCobrancaStatusAPI(): Promise<CobrancaStatusResult | null> {
+  try {
+    await Promise.race([
+      ensureAdminSessionToken().catch(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, 2500)),
+    ]);
+    const res = await fetch('/api/bb/cobranca/status', {
+      method: 'GET',
+      credentials: 'include',
+      headers: getAuthHeaders({ Accept: 'application/json' }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) return null;
+    return await parseSafeJson<CobrancaStatusResult>(res);
+  } catch (err) {
+    console.warn('Falha ao consultar /api/bb/cobranca/status:', err);
+    return null;
+  }
+}
+
 export interface BBTestConnectionResult {
   success: boolean;
   actionType?: 'oauth' | 'webhook';
@@ -520,7 +584,7 @@ export interface BBTestConnectionResult {
   bbContractId?: string;
   applicationId?: string;
   application?: string;
-  access_token?: string;
+  hasAccessToken?: boolean;
   token_type?: string;
   expires_in?: number | null;
   tokenSnippet?: string;
@@ -536,6 +600,7 @@ export interface BBTestConnectionResult {
 
 /**
  * API: Testar autenticação OAuth 2.0 (Produção com mTLS ou Homologação/Testes sem mTLS) no Banco do Brasil
+ * Todas as credenciais (BB_CLIENT_ID, BB_CLIENT_SECRET, BB_GW_APP_KEY) são lidas exclusivamente no servidor via process.env.
  */
 export async function testBBConnectionAPI(params?: {
   scope?: string;
@@ -544,9 +609,6 @@ export async function testBBConnectionAPI(params?: {
   contrato?: string;
   bbContractId?: string;
   applicationId?: string;
-  clientId?: string;
-  clientSecret?: string;
-  gwAppKey?: string;
   environment?: 'production' | 'homologation';
   useHomologationRoute?: boolean;
 }): Promise<BBTestConnectionResult> {
@@ -574,7 +636,6 @@ export async function testBBConnectionAPI(params?: {
     ]);
 
     const cleanContract = normalizeBBContractNumber(params?.numeroContrato || params?.contrato || params?.bbContractId);
-    const cleanGwKey = sanitizeBBGwAppKey(params?.gwAppKey);
     const res = await fetch(endpoint, {
       method: 'POST',
       credentials: 'include',
@@ -589,9 +650,6 @@ export async function testBBConnectionAPI(params?: {
         numeroContrato: cleanContract,
         contrato: cleanContract,
         bbContractId: cleanContract,
-        clientId: params?.clientId,
-        clientSecret: params?.clientSecret,
-        gwAppKey: cleanGwKey || undefined,
         environment,
       }),
       signal: controller.signal,
@@ -707,9 +765,6 @@ export async function testBBHomologationAPI(params?: {
   contrato?: string;
   bbContractId?: string;
   applicationId?: string;
-  clientId?: string;
-  clientSecret?: string;
-  gwAppKey?: string;
 }): Promise<BBTestConnectionResult> {
   return testBBConnectionAPI({
     ...(params || {}),
@@ -719,12 +774,9 @@ export async function testBBHomologationAPI(params?: {
 }
 
 /**
- * API: Executa auto-diagnóstico completo dos escopos BB Pix (V2)
+ * API: Executa auto-diagnóstico completo dos escopos BB Pix (V2) usando exclusivamente process.env do servidor
  */
-export async function diagnoseBBOAuthScopesAPI(customCredentials?: {
-  clientId?: string;
-  clientSecret?: string;
-  gwAppKey?: string;
+export async function diagnoseBBOAuthScopesAPI(options?: {
   scope?: string;
   applicationId?: string;
   environment?: 'production' | 'homologation';
@@ -732,7 +784,8 @@ export async function diagnoseBBOAuthScopesAPI(customCredentials?: {
   success: boolean;
   hasAnySuccess: boolean;
   successfulScope?: string;
-  successfulToken?: string;
+  successfulTokenSnippet?: string;
+  hasAccessToken?: boolean;
   environment?: string;
   oauthUrl?: string;
   pixApiUrl?: string;
@@ -757,17 +810,14 @@ export async function diagnoseBBOAuthScopesAPI(customCredentials?: {
       ensureAdminSessionToken().catch(() => undefined),
       new Promise<void>((resolve) => setTimeout(resolve, 3000)),
     ]);
-    const cleanGwKey = sanitizeBBGwAppKey(customCredentials?.gwAppKey);
     const res = await fetch('/api/bb/diagnose-scopes', {
       method: 'POST',
       credentials: 'include',
       headers: getAuthHeaders({ 'Content-Type': 'application/json', Accept: 'application/json' }),
       body: JSON.stringify({
-        ...(customCredentials || {}),
-        scope: customCredentials?.scope || 'cob.write cob.read pix.write pix.read',
-        applicationId: customCredentials?.applicationId || '306878',
-        gwAppKey: cleanGwKey || undefined,
-        environment: customCredentials?.environment || 'production',
+        scope: options?.scope || 'cob.write cob.read pix.write pix.read',
+        applicationId: options?.applicationId || '306878',
+        environment: options?.environment || 'production',
       }),
       signal: controller.signal,
     });
@@ -781,7 +831,7 @@ export async function diagnoseBBOAuthScopesAPI(customCredentials?: {
       results: [
         {
           name: 'Diagnóstico BB',
-          scope: customCredentials?.scope || '',
+          scope: options?.scope || '',
           success: false,
           statusCode: res.status,
           error: data?.error || data?.message || `HTTP ${res.status}`,
@@ -1254,68 +1304,19 @@ export async function retryWithdrawalAPI(params: {
 }
 
 /**
- * API: Atualiza credenciais corporativas do Banco do Brasil em tempo real
+ * API: Alterna o ambiente operacional do Banco do Brasil (Produção mTLS vs Homologação)
+ * Credenciais permanecem protegidas e lidas exclusivamente de process.env no servidor Render.
  */
 export async function updateBBCredentialsAPI(params: {
-  clientId?: string;
-  clientSecret?: string;
-  gwAppKey?: string;
-  pixKey?: string;
-  numeroContrato?: string;
-  contrato?: string;
-  bbContractId?: string;
-  identificador?: string;
-  webhookIdentificador?: string;
-  webhookEvento?: string;
-  applicationId?: string;
-  gxApplicationId?: string;
-  applicationName?: string;
   environment?: 'production' | 'homologation';
-  apiUrl?: string;
-  ipUrl?: string;
-  oauthUrl?: string;
-  webhooksUrl?: string;
-  webhookCallbackUrl?: string;
-  pixBaseUrl?: string;
-  pagamentosApiUrl?: string;
-  scope?: string;
-  mtlsCert?: string;
-  mtlsKey?: string;
-}): Promise<{
+}): Promise<Partial<CobrancaStatusResult> & {
   success: boolean;
   message: string;
   hasClientId: boolean;
   hasClientSecret: boolean;
   hasGwAppKey: boolean;
-  pixKey: string;
-  environment?: string;
-  envStatus?: string;
-  mtlsIgnoredInCurrentMode?: boolean;
-  mtlsLoadedInAgent?: boolean;
-  eCnpjA1Status?: string;
-  scope?: string;
-  applicationId?: string;
-  gxApplicationId?: string;
-  applicationName?: string;
-  numeroContrato?: string;
-  contrato?: string;
-  bbContractId?: string;
-  identificador?: string;
-  webhookIdentificador?: string;
-  webhookEvento?: string;
-  webhookCallbackUrl?: string;
-  certificates?: PixDiagnostics['certificates'];
-  endpoints?: {
-    apiUrl?: string;
-    ipUrl?: string;
-    pixBaseUrl?: string;
-    bbPixBaseUrl?: string;
-    pixApiUrl?: string;
-    pagamentosApiUrl?: string;
-    oauthUrl?: string;
-    webhooksUrl?: string;
-    webhookCallbackUrl?: string;
-  };
+  pixKey?: string;
+  pixKeyMasked?: string;
 }> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => {
@@ -1327,26 +1328,16 @@ export async function updateBBCredentialsAPI(params: {
       new Promise<void>((resolve) => setTimeout(resolve, 3000)),
     ]);
     const targetEnv: 'production' | 'homologation' = params.environment === 'homologation' ? 'homologation' : 'production';
-    const officialPixBase = resolveOfficialPixBaseUrl(targetEnv);
-    const officialWebhooks = resolveOfficialBBWebhooksUrl(targetEnv);
-    const sanitizedParams = {
-      ...params,
-      environment: targetEnv,
-      pixBaseUrl: officialPixBase,
-      pagamentosApiUrl: officialPixBase,
-      webhooksUrl: officialWebhooks,
-      gwAppKey: params.gwAppKey !== undefined ? sanitizeBBGwAppKey(params.gwAppKey) : undefined,
-    };
     const res = await fetch('/api/pix/update-credentials', {
       method: 'POST',
       credentials: 'include',
       headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
-      body: JSON.stringify(sanitizedParams),
+      body: JSON.stringify({ environment: targetEnv }),
       signal: controller.signal,
     });
     const data = await parseSafeJson<any>(res);
     if (!res.ok) {
-      throw new Error(data?.error || 'Erro ao atualizar credenciais do Banco do Brasil.');
+      throw new Error(data?.error || 'Erro ao alternar ambiente operacional do Banco do Brasil.');
     }
     return data;
   } finally {
@@ -1358,18 +1349,7 @@ export async function updateBBCredentialsAPI(params: {
  * API: Alterna explicitamente o ambiente ativo do Banco do Brasil (Homologação vs Produção) no backend
  */
 export async function setBBEnvironmentAPI(environment: 'production' | 'homologation') {
-  const isHomolog = environment === 'homologation';
-  const officialPixBase = resolveOfficialPixBaseUrl(environment);
-  const officialWebhooks = resolveOfficialBBWebhooksUrl(environment);
-  return updateBBCredentialsAPI({
-    environment,
-    oauthUrl: isHomolog ? 'https://oauth.hm.bb.com.br/oauth/token' : 'https://oauth.bb.com.br/oauth/token',
-    apiUrl: isHomolog ? 'https://api.hm.bb.com.br' : 'https://api.bb.com.br',
-    ipUrl: isHomolog ? 'https://api.hm.bb.com.br' : 'https://api.bb.com.br',
-    pixBaseUrl: officialPixBase,
-    pagamentosApiUrl: officialPixBase,
-    webhooksUrl: officialWebhooks,
-  });
+  return updateBBCredentialsAPI({ environment });
 }
 
 /**
@@ -1470,6 +1450,7 @@ export interface PagamentosTransferResult {
   estadoRequisicao?: any;
   isSettledInBB?: boolean;
   bbResponse: any;
+  forensic?: any;
   raw?: string;
   message: string;
   hasAccessToken?: boolean;
@@ -1526,6 +1507,7 @@ export async function testPagamentosOAuthAPI(): Promise<PagamentosTransferResult
       hasAccessToken: Boolean(data?.hasAccessToken),
       expires_in: data?.expires_in ?? null,
       bbResponse: data?.bbResponse ?? data ?? { httpStatus },
+      forensic: data?.forensic ?? null,
       message: data?.message || data?.error || `HTTP ${httpStatus}`,
     };
   } catch (err: any) {

@@ -42,6 +42,30 @@ function cleanEnvString(val) {
     .replace(/[\r\n\t]/g, '');
 }
 
+function cleanEnvCredential(val) {
+  if (val === undefined || val === null) return '';
+  return String(val)
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .replace(/[\r\n\t\s]/g, '');
+}
+
+function cleanPagGwAppKey(val) {
+  const cleaned = cleanEnvCredential(val);
+  if (!cleaned) return '';
+  if (!/^[a-z0-9_-]{8,256}$/i.test(cleaned)) {
+    return '';
+  }
+  return cleaned;
+}
+
+function buildSafeCredentialHint(val) {
+  const s = String(val || '');
+  if (!s) return null;
+  if (s.length <= 8) return `(${s.length} chars)`;
+  return `${s.slice(0, 4)}...${s.slice(-4)} (${s.length} chars)`;
+}
+
 function resolvePagamentosOAuthUrl() {
   const raw = cleanEnvString(process.env.BB_PAG_OAUTH_URL);
   if (!raw) return BB_PAG_PROD_OAUTH_URL;
@@ -95,14 +119,26 @@ function normalizePagamentosContrato(rawValue) {
   return digits;
 }
 
+function resolvePagamentosOAuthScopeInfo() {
+  const rawPagScope = cleanEnvString(process.env.BB_PAG_SCOPE);
+  if (rawPagScope) {
+    return { scope: rawPagScope, scopeSource: 'BB_PAG_SCOPE' };
+  }
+  const rawPagOauthScope = cleanEnvString(process.env.BB_PAG_OAUTH_SCOPE);
+  if (rawPagOauthScope) {
+    return { scope: rawPagOauthScope, scopeSource: 'BB_PAG_OAUTH_SCOPE' };
+  }
+  return { scope: '', scopeSource: 'OMITTED' };
+}
+
 function resolvePagamentosOAuthScope() {
-  return cleanEnvString(process.env.BB_PAG_SCOPE || process.env.BB_PAG_OAUTH_SCOPE);
+  return resolvePagamentosOAuthScopeInfo().scope;
 }
 
 function getPagamentosConfig() {
-  const clientId = cleanEnvString(process.env.BB_PAG_CLIENT_ID);
-  const clientSecret = cleanEnvString(process.env.BB_PAG_CLIENT_SECRET);
-  const gwAppKey = sanitizeGwAppKey(process.env.BB_PAG_GW_APP_KEY, true);
+  const clientId = cleanEnvCredential(process.env.BB_PAG_CLIENT_ID);
+  const clientSecret = cleanEnvCredential(process.env.BB_PAG_CLIENT_SECRET);
+  const gwAppKey = cleanPagGwAppKey(process.env.BB_PAG_GW_APP_KEY);
 
   // Contrato oficial exclusivo do GX PAGAMENTOS (App 300132): 29076 (ignora 99069, 29067 ou antigos de cobrança)
   const contrato = normalizePagamentosContrato(process.env.BB_PAG_CONTRATO || BB_PAG_DEFAULT_CONTRATO);
@@ -113,15 +149,32 @@ function getPagamentosConfig() {
   const companyCnpj = cleanEnvString(process.env.COMPANY_CNPJ || BB_PAG_DEFAULT_COMPANY_CNPJ).replace(/\D/g, '') || BB_PAG_DEFAULT_COMPANY_CNPJ;
   const oauthUrl = resolvePagamentosOAuthUrl();
   const transferEndpoint = resolvePagamentosTransferEndpoint();
-  const scope = resolvePagamentosOAuthScope();
-  const mtlsDiag = getMtlsDiagnostics ? getMtlsDiagnostics({ environment: 'production' }) : null;
+  const isHomolog = oauthUrl.includes('.hm.bb.com.br');
+  const { scope, scopeSource } = resolvePagamentosOAuthScopeInfo();
+  const mtlsDiag = getMtlsDiagnostics
+    ? getMtlsDiagnostics({ environment: isHomolog ? 'homologation' : 'production' })
+    : null;
+
+  const hasMtlsCert = !isHomolog && Boolean(
+    mtlsDiag?.hasClientCert ||
+    mtlsDiag?.loadedInAgent ||
+    cleanEnvString(process.env.BB_MTLS_CERT)
+  );
+  const hasMtlsKey = !isHomolog && Boolean(
+    mtlsDiag?.hasClientKey ||
+    mtlsDiag?.loadedInAgent ||
+    cleanEnvString(process.env.BB_MTLS_KEY)
+  );
 
   return {
     applicationId: BB_PAG_APPLICATION_ID,
     applicationName: BB_PAG_APPLICATION_NAME,
     apiName: BB_PAG_LINKED_API_NAME,
     linkedApiLabel: `API Vinculada / Escopo OAuth 2.0: ${BB_PAG_LINKED_API_NAME}`,
+    environment: isHomolog ? 'homologation' : 'production',
+    isHomolog,
     scope,
+    scopeSource,
     scopeOmitted: !scope,
     contrato,
     numeroContratoPagamento: parseInt(contrato, 10) || 29076,
@@ -132,8 +185,8 @@ function getPagamentosConfig() {
     hasClientId: Boolean(clientId),
     hasClientSecret: Boolean(clientSecret),
     hasGwAppKey: Boolean(gwAppKey),
-    hasMtlsCert: Boolean(mtlsDiag?.hasMtlsCert || cleanEnvString(process.env.BB_MTLS_CERT)),
-    hasMtlsKey: Boolean(mtlsDiag?.hasMtlsKey || cleanEnvString(process.env.BB_MTLS_KEY)),
+    hasMtlsCert,
+    hasMtlsKey,
     tipoPagamento,
     oauthUrl,
     transferEndpoint,
@@ -141,15 +194,69 @@ function getPagamentosConfig() {
   };
 }
 
+function buildPagamentosForensicSnapshot(cfg = getPagamentosConfig()) {
+  let cobClientId = '';
+  let cobGwAppKey = '';
+  try {
+    const cobCfg = typeof pixService.getBBConfig === 'function' ? pixService.getBBConfig() : null;
+    cobClientId = cleanEnvCredential(cobCfg?.clientId || '');
+    cobGwAppKey = cleanEnvCredential(cobCfg?.gwAppKey || '');
+  } catch {}
+
+  let oauthHost = 'oauth.bb.com.br';
+  try { oauthHost = new URL(cfg.oauthUrl).hostname; } catch {}
+
+  const mtlsCertSubject = cfg.mtls?.certSubject || null;
+  const mtlsCertCnpjMatch = Boolean(mtlsCertSubject && String(mtlsCertSubject).includes(cfg.companyCnpj));
+
+  return {
+    applicationId: cfg.applicationId,
+    applicationName: cfg.applicationName,
+    apiName: cfg.apiName,
+    contrato: cfg.contrato,
+    companyCnpj: cfg.companyCnpj,
+    environment: cfg.environment,
+    oauthUrl: cfg.oauthUrl,
+    oauthHost,
+    transferEndpoint: cfg.transferEndpoint,
+    clientIdConfigured: cfg.hasClientId,
+    clientIdHint: buildSafeCredentialHint(cfg.clientId),
+    clientIdLength: cfg.clientId ? cfg.clientId.length : 0,
+    clientIdIsEmail: Boolean(cfg.clientId && cfg.clientId.includes('@')),
+    clientIdEqualsCobranca: Boolean(cfg.clientId && cobClientId && cfg.clientId === cobClientId),
+    clientSecretConfigured: cfg.hasClientSecret,
+    clientSecretLength: cfg.clientSecret ? cfg.clientSecret.length : 0,
+    gwAppKeyConfigured: cfg.hasGwAppKey,
+    gwAppKeyHint: buildSafeCredentialHint(cfg.gwAppKey),
+    gwAppKeyEqualsCobranca: Boolean(cfg.gwAppKey && cobGwAppKey && cfg.gwAppKey.toLowerCase() === cobGwAppKey.toLowerCase()),
+    scopeSource: cfg.scopeSource,
+    scopeConfigured: cfg.scope || '',
+    scopeOmitted: cfg.scopeOmitted,
+    mtlsRequired: !cfg.isHomolog,
+    mtlsLoadedInAgent: Boolean(cfg.mtls?.loadedInAgent),
+    mtlsKeypairValid: Boolean(cfg.mtls?.keypairValid),
+    mtlsCertExpired: Boolean(cfg.mtls?.certExpired),
+    mtlsCertValidTo: cfg.mtls?.certValidTo || null,
+    mtlsCertSubject,
+    mtlsCertCnpjMatch,
+    mtlsSource: cfg.mtls?.source || null,
+    mtlsStatus: cfg.mtls?.eCnpjA1Status || (cfg.isHomolog ? 'IGNORED_IN_HOMOLOGATION' : 'MISSING'),
+    authHeaderFormat: 'Basic base64(BB_PAG_CLIENT_ID:BB_PAG_CLIENT_SECRET) + query/header gw-dev-app-key',
+  };
+}
+
 function getPublicPagamentosStatus() {
   const cfg = getPagamentosConfig();
+  const mtlsReady = cfg.isHomolog || Boolean(cfg.hasMtlsCert && cfg.hasMtlsKey && !cfg.mtls?.certExpired);
   return {
     success: true,
     applicationId: cfg.applicationId,
     applicationName: cfg.applicationName,
     apiName: cfg.apiName,
     linkedApiLabel: cfg.linkedApiLabel,
+    environment: cfg.environment,
     scope: cfg.scope,
+    scopeSource: cfg.scopeSource,
     scopeOmitted: cfg.scopeOmitted,
     contrato: cfg.contrato,
     numeroContratoPagamento: cfg.numeroContratoPagamento,
@@ -162,7 +269,8 @@ function getPublicPagamentosStatus() {
     hasGwAppKey: cfg.hasGwAppKey,
     hasMtlsCert: cfg.hasMtlsCert,
     hasMtlsKey: cfg.hasMtlsKey,
-    ready: Boolean(cfg.hasClientId && cfg.hasClientSecret && cfg.hasGwAppKey && cfg.hasMtlsCert && cfg.hasMtlsKey),
+    mtlsLoadedInAgent: Boolean(cfg.mtls?.loadedInAgent),
+    ready: Boolean(cfg.hasClientId && cfg.hasClientSecret && cfg.hasGwAppKey && mtlsReady),
   };
 }
 
@@ -494,16 +602,75 @@ function sanitizeOAuthResponseForClient(data) {
   return clone;
 }
 
+async function executeSinglePagamentosOAuthRequest({ config, scopeValue, timeoutMs = 15000 }) {
+  const { clientId, clientSecret, gwAppKey, oauthUrl, isHomolog } = config;
+  const agent = createBBAgent({
+    useMtls: !isHomolog,
+    environment: isHomolog ? 'homologation' : 'production',
+  });
+  const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
+  const formParams = new URLSearchParams();
+  formParams.set('grant_type', 'client_credentials');
+  const trimmedScope = cleanEnvString(scopeValue);
+  if (trimmedScope) {
+    formParams.set('scope', trimmedScope);
+  }
+  const formBody = formParams.toString();
+
+  const parsedOAuth = new URL(oauthUrl);
+  parsedOAuth.searchParams.set('gw-dev-app-key', gwAppKey);
+
+  const bbRes = await executeHttpsJsonOrFormRequest({
+    url: parsedOAuth.toString(),
+    method: 'POST',
+    agent,
+    body: formBody,
+    timeoutMs,
+    headers: {
+      Authorization: `Basic ${basicAuth}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'Content-Length': Buffer.byteLength(formBody),
+      'gw-dev-app-key': gwAppKey,
+      Accept: 'application/json',
+      'User-Agent': 'GlobalExchange-GXPagamentos-V1/1.0',
+    },
+  });
+
+  const ok = bbRes.statusCode >= 200 && bbRes.statusCode < 300 && Boolean(bbRes.data?.access_token);
+  const exactPayload = bbRes.data !== null
+    ? bbRes.data
+    : {
+        httpStatus: bbRes.statusCode,
+        rawPreview: bbRes.raw ? String(bbRes.raw).slice(0, 800) : `HTTP ${bbRes.statusCode}`,
+      };
+
+  return {
+    ok,
+    statusCode: bbRes.statusCode,
+    access_token: ok ? String(bbRes.data.access_token) : '',
+    token_type: bbRes.data?.token_type || 'Bearer',
+    expires_in: bbRes.data?.expires_in ?? null,
+    grantedScope: bbRes.data?.scope || trimmedScope || '',
+    exactPayload,
+    raw: bbRes.raw,
+    errorCode: bbRes.data?.error || '',
+    errorDescription: bbRes.data?.error_description || bbRes.data?.message || '',
+  };
+}
+
 /**
  * Autenticação OAuth 2.0 exclusiva da aplicação GX PAGAMENTOS (ID: 300132)
  * API Vinculada: Pagamentos em Lote (v1)
  * O parâmetro scope é obtido dinamicamente via BB_PAG_SCOPE; quando não definido,
  * é omitido da requisição client_credentials para evitar erro invalid_scope.
- * Reutiliza mTLS (BB_MTLS_CERT e BB_MTLS_KEY)
+ * Quando options.includeForensicProbes === true e o BB retornar HTTP 400 invalid_scope,
+ * executa sondagens controladas e não-destrutivas para identificar a causa exata.
  */
-async function requestPagamentosOAuthToken() {
+async function requestPagamentosOAuthToken(options = {}) {
   const config = getPagamentosConfig();
   const { clientId, clientSecret, gwAppKey, oauthUrl, scope, apiName } = config;
+  const includeForensicProbes = Boolean(options && options.includeForensicProbes);
+  const forensicSnapshot = buildPagamentosForensicSnapshot(config);
 
   if (!clientId || !clientSecret || !gwAppKey) {
     const missing = [];
@@ -522,65 +689,123 @@ async function requestPagamentosOAuthToken() {
       scopeOmitted: !scope,
       bbResponse: { error: 'missing_pagamentos_credentials', error_description: errMsg, missing },
       raw: errMsg,
+      forensic: {
+        ...forensicSnapshot,
+        invalidScopeDetected: false,
+        diagnosisSummary: `Credenciais ausentes no Render: ${missing.join(', ')}.`,
+        probes: [],
+        workingScopeFound: null,
+      },
       message: errMsg,
     };
   }
 
-  const agent = createBBAgent({ useMtls: true, environment: 'production' });
-  const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
-  const formParams = new URLSearchParams();
-  formParams.set('grant_type', 'client_credentials');
-  if (scope) {
-    formParams.set('scope', scope);
-  }
-  const formBody = formParams.toString();
-
-  const parsedOAuth = new URL(oauthUrl);
-  parsedOAuth.searchParams.set('gw-dev-app-key', gwAppKey);
-
   try {
-    const bbRes = await executeHttpsJsonOrFormRequest({
-      url: parsedOAuth.toString(),
-      method: 'POST',
-      agent,
-      body: formBody,
+    const primary = await executeSinglePagamentosOAuthRequest({
+      config,
+      scopeValue: scope,
       timeoutMs: 15000,
-      headers: {
-        Authorization: `Basic ${basicAuth}`,
-        'Content-Type': 'application/x-www-form-urlencoded',
-        'Content-Length': Buffer.byteLength(formBody),
-        'gw-dev-app-key': gwAppKey,
-        Accept: 'application/json',
-        'User-Agent': 'GlobalExchange-GXPagamentos-V1/1.0',
-      },
     });
 
-    const ok = bbRes.statusCode >= 200 && bbRes.statusCode < 300 && Boolean(bbRes.data?.access_token);
-    const exactPayload = bbRes.data !== null
-      ? bbRes.data
-      : {
-          httpStatus: bbRes.statusCode,
-          rawPreview: bbRes.raw ? String(bbRes.raw).slice(0, 800) : `HTTP ${bbRes.statusCode}`,
-        };
+    const isInvalidScope =
+      !primary.ok &&
+      primary.statusCode === 400 &&
+      (String(primary.errorCode).toLowerCase() === 'invalid_scope' ||
+        String(primary.errorDescription).toLowerCase().includes('escopo'));
 
-    const effectiveScope = bbRes.data?.scope || scope || '';
+    let probes = [];
+    let workingScopeFound = null;
+
+    if (includeForensicProbes && isInvalidScope) {
+      const candidateScopes = [];
+      if (scope) {
+        candidateScopes.push('');
+      }
+      candidateScopes.push(
+        'pagamentos-lote.lotes-requisicao',
+        'pagamentos-lote.transferencias-pix-requisicao',
+        'pagamentos-lote.lotes-info pagamentos-lote.lotes-requisicao',
+        'pagamentos-lote.transferencias-pix-info pagamentos-lote.transferencias-pix-requisicao'
+      );
+
+      const seenScopes = new Set([scope || '']);
+      for (const cand of candidateScopes) {
+        if (seenScopes.has(cand)) continue;
+        seenScopes.add(cand);
+        try {
+          const probeRes = await executeSinglePagamentosOAuthRequest({
+            config,
+            scopeValue: cand,
+            timeoutMs: 8000,
+          });
+          probes.push({
+            scopeTested: cand || '(omitido)',
+            scopeOmitted: !cand,
+            httpStatus: probeRes.statusCode,
+            success: probeRes.ok,
+            hasAccessToken: Boolean(probeRes.access_token),
+            grantedScope: probeRes.grantedScope || '',
+            error: probeRes.errorCode || (probeRes.ok ? null : `http_${probeRes.statusCode}`),
+            errorDescription: probeRes.errorDescription || '',
+          });
+          if (probeRes.ok && !workingScopeFound) {
+            workingScopeFound = cand || '(omitido)';
+            break;
+          }
+        } catch (probeErr) {
+          probes.push({
+            scopeTested: cand || '(omitido)',
+            scopeOmitted: !cand,
+            httpStatus: Number(probeErr?.statusCode) || 502,
+            success: false,
+            hasAccessToken: false,
+            grantedScope: '',
+            error: probeErr?.code || 'probe_error',
+            errorDescription: probeErr?.message || 'Falha na sondagem de escopo.',
+          });
+        }
+      }
+    }
+
+    let diagnosisSummary = '';
+    if (primary.ok) {
+      diagnosisSummary = 'Token OAuth 2.0 emitido com sucesso pelo Banco do Brasil.';
+    } else if (forensicSnapshot.clientIdEqualsCobranca) {
+      diagnosisSummary = 'COLISÃO DETECTADA: BB_PAG_CLIENT_ID no Render está idêntico ao BB_CLIENT_ID de Cobrança (App 306878). Substitua pelas credenciais exclusivas da App 300132 (GX PAGAMENTOS).';
+    } else if (workingScopeFound) {
+      diagnosisSummary = `Sondagem automática encontrou escopo aceito pelo BB: "${workingScopeFound}". Atualize BB_PAG_SCOPE no Render para corresponder.`;
+    } else if (isInvalidScope) {
+      diagnosisSummary = scope
+        ? `Escopo configurado (${config.scopeSource}="${scope}") e sondagens oficiais v1 foram rejeitados pelo BB. Verifique no Gerenciador Financeiro BB PJ (aapj.bb.com.br) se a App 300132 está autorizada em Produção para o Contrato ${config.contrato} (CNPJ ${config.companyCnpj}) e remova/ajuste BB_PAG_SCOPE no Render.`
+        : `Requisição sem scope e todas as sondagens v1 retornaram invalid_scope. Confirme no Gerenciador Financeiro BB PJ (aapj.bb.com.br > Segurança > API Banco do Brasil > Autorizar Aplicação) a vinculação da App 300132 ao Contrato ${config.contrato} (CNPJ ${config.companyCnpj}) e no Developers BB se Pagamentos em Lote (v1) está ativa em Produção.`;
+    } else {
+      diagnosisSummary = `OAuth retornou HTTP ${primary.statusCode}${primary.errorCode ? ` (${primary.errorCode})` : ''}.`;
+    }
 
     return {
-      success: ok,
-      statusCode: bbRes.statusCode,
-      httpStatus: bbRes.statusCode,
-      access_token: ok ? String(bbRes.data.access_token) : '',
-      token_type: bbRes.data?.token_type || 'Bearer',
-      expires_in: bbRes.data?.expires_in ?? null,
+      success: primary.ok,
+      statusCode: primary.statusCode,
+      httpStatus: primary.statusCode,
+      access_token: primary.access_token,
+      hasAccessToken: Boolean(primary.access_token),
+      token_type: primary.token_type,
+      expires_in: primary.expires_in,
       apiName,
-      scope: effectiveScope,
+      scope: primary.grantedScope,
       scopeOmitted: !scope,
       oauthUrl,
-      bbResponse: exactPayload,
-      raw: bbRes.raw,
-      message: ok
-        ? `Token OAuth 2.0 GX PAGAMENTOS (App ${BB_PAG_APPLICATION_ID} · ${apiName}) obtido com sucesso (HTTP ${bbRes.statusCode}).`
-        : `Falha OAuth 2.0 GX PAGAMENTOS (HTTP ${bbRes.statusCode})${bbRes.data?.error ? ` [${bbRes.data.error}]` : ''}.`,
+      bbResponse: sanitizeOAuthResponseForClient(primary.exactPayload),
+      raw: primary.ok ? '' : primary.raw,
+      forensic: {
+        ...forensicSnapshot,
+        invalidScopeDetected: isInvalidScope,
+        workingScopeFound,
+        probes,
+        diagnosisSummary,
+      },
+      message: primary.ok
+        ? `Token OAuth 2.0 GX PAGAMENTOS (App ${BB_PAG_APPLICATION_ID} · ${apiName}) obtido com sucesso (HTTP ${primary.statusCode}).`
+        : `Falha OAuth 2.0 GX PAGAMENTOS (HTTP ${primary.statusCode})${primary.errorCode ? ` [${primary.errorCode}]` : ''}.`,
     };
   } catch (err) {
     const statusCode = Number(err?.statusCode) || (err?.code === 'ETIMEDOUT' ? 504 : 502);
@@ -594,12 +819,20 @@ async function requestPagamentosOAuthToken() {
       statusCode,
       httpStatus: statusCode,
       access_token: '',
+      hasAccessToken: false,
       apiName,
       oauthUrl,
       scope: scope || '',
       scopeOmitted: !scope,
       bbResponse: errPayload,
       raw: err?.message || '',
+      forensic: {
+        ...forensicSnapshot,
+        invalidScopeDetected: false,
+        workingScopeFound: null,
+        probes: [],
+        diagnosisSummary: errPayload.message,
+      },
       message: errPayload.message,
     };
   }
@@ -709,7 +942,10 @@ async function executePagamentosPixBatchTransfer(params = {}) {
 
   const sanitizedDisplayUrl = config.transferEndpoint;
   const jsonBody = JSON.stringify(built.payload);
-  const agent = createBBAgent({ useMtls: true, environment: 'production' });
+  const agent = createBBAgent({
+    useMtls: !config.isHomolog,
+    environment: config.isHomolog ? 'homologation' : 'production',
+  });
 
   try {
     const bbRes = await executeHttpsJsonOrFormRequest({
@@ -906,7 +1142,10 @@ async function queryPagamentosBatchStatus(params = {}) {
   queryUrl.searchParams.set('gw-dev-app-key', config.gwAppKey);
 
   const sanitizedDisplayUrl = `https://${baseTransferUrl.hostname}${queryPath}`;
-  const agent = createBBAgent({ useMtls: true, environment: 'production' });
+  const agent = createBBAgent({
+    useMtls: !config.isHomolog,
+    environment: config.isHomolog ? 'homologation' : 'production',
+  });
 
   try {
     const bbRes = await executeHttpsJsonOrFormRequest({
@@ -1038,6 +1277,7 @@ module.exports = {
   normalizePagamentosContrato,
   resolvePagamentosOAuthScope,
   getPagamentosConfig,
+  buildPagamentosForensicSnapshot,
   getPublicPagamentosStatus,
   inferPixKeyDescriptor,
   buildPixBatchTransferPayload,
