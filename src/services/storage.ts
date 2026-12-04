@@ -642,6 +642,8 @@ function getMovementStatusRank(m: Movement): number {
     return 4;
   }
   if (
+    status === 'CONCLUIDO_PAGO_BB' ||
+    bankStatus === 'CONCLUIDO_PAGO_BB' ||
     status === 'CONFIRMADO' ||
     status === 'LIQUIDADO_BANCO_DO_BRASIL' ||
     bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL'
@@ -651,6 +653,8 @@ function getMovementStatusRank(m: Movement): number {
   if (
     status === 'ERRO_BB' ||
     bankStatus === 'ERRO_BANCO_DO_BRASIL' ||
+    status === 'PROCESSANDO_LOTE_BB' ||
+    bankStatus === 'PROCESSANDO_LOTE_BB' ||
     status === 'PROCESSADO_ALCADA_BB' ||
     bankStatus === 'PROCESSADO_ALCADA_BB' ||
     Boolean(m.bbPagamentosProtocol) ||
@@ -713,6 +717,9 @@ function mergeTwoMovements(current: Movement, candidate: Movement): Movement {
     bbPagamentosConvenio: primary.bbPagamentosConvenio || secondary.bbPagamentosConvenio,
     bbPagamentosHttpStatus: primary.bbPagamentosHttpStatus ?? secondary.bbPagamentosHttpStatus,
     bbPagamentosResponse: primary.bbPagamentosResponse ?? secondary.bbPagamentosResponse,
+    bbPagamentosRespondingUrl: primary.bbPagamentosRespondingUrl || secondary.bbPagamentosRespondingUrl,
+    bbStateDetail: primary.bbStateDetail || secondary.bbStateDetail,
+    codigoEstado: primary.codigoEstado ?? secondary.codigoEstado,
     updatedAt: primary.updatedAt || secondary.updatedAt,
     settledAt: winningRank >= 3 ? (primary.settledAt || secondary.settledAt) : primary.settledAt,
     refundedAt: primary.refundedAt || secondary.refundedAt,
@@ -723,7 +730,7 @@ function mergeTwoMovements(current: Movement, candidate: Movement): Movement {
     errorDetail:
       winningRank >= 3
         ? undefined
-        : String(primary.status || '').toUpperCase() === 'PROCESSADO_ALCADA_BB'
+        : ['PROCESSANDO_LOTE_BB', 'PROCESSADO_ALCADA_BB'].includes(String(primary.status || '').toUpperCase())
           ? primary.errorDetail
           : (primary.errorDetail || secondary.errorDetail),
   };
@@ -2609,9 +2616,12 @@ export const StorageService = {
         ? `Chave Pix ${(params.pixKeyType || 'Pix').toUpperCase()}: ${params.pixKey || ''}`
         : `Conta BB Ag: ${params.bankAgency || '0001'} Cc: ${params.bankAccount || ''}${params.accountDigit ? `-${params.accountDigit}` : ''}`;
 
-    const isDirectLiquidated = Boolean(params.isDirectBbApi && params.bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL');
-    const bankStatus = isDirectLiquidated ? 'LIQUIDADO_BANCO_DO_BRASIL' : 'AGUARDANDO_ALCADA_BB';
-    const movementStatus = isDirectLiquidated ? 'CONFIRMADO' : 'PENDENTE_LIBERACAO_BB';
+    const isDirectLiquidated = Boolean(
+      params.isDirectBbApi &&
+      (params.bankStatus === 'CONCLUIDO_PAGO_BB' || params.bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL')
+    );
+    const bankStatus = isDirectLiquidated ? 'CONCLUIDO_PAGO_BB' : 'AGUARDANDO_ALCADA_BB';
+    const movementStatus = isDirectLiquidated ? 'CONCLUIDO_PAGO_BB' : 'PENDENTE_LIBERACAO_BB';
 
     const mov = this.addMovement({
       txid,
@@ -2744,6 +2754,9 @@ export const StorageService = {
     bbPagamentosConvenio?: string;
     bbPagamentosProtocol?: string;
     bbPagamentosIdentificador?: string;
+    bbPagamentosRespondingUrl?: string;
+    bbStateDetail?: string;
+    codigoEstado?: string | number;
   }): {
     success: boolean;
     error?: string;
@@ -2760,8 +2773,8 @@ export const StorageService = {
 
       const nowIso = new Date().toISOString();
       const mov = movements[movIndex];
-      mov.status = 'CONFIRMADO';
-      mov.bankStatus = 'LIQUIDADO_BANCO_DO_BRASIL';
+      mov.status = 'CONCLUIDO_PAGO_BB';
+      mov.bankStatus = 'CONCLUIDO_PAGO_BB';
       if (params.officialEndToEndId && params.officialEndToEndId.trim()) {
         mov.endToEndId = params.officialEndToEndId.trim();
       }
@@ -2783,10 +2796,17 @@ export const StorageService = {
       if (params.bbPagamentosIdentificador) {
         mov.bbPagamentosIdentificador = params.bbPagamentosIdentificador;
       }
+      if (params.bbPagamentosRespondingUrl) {
+        mov.bbPagamentosRespondingUrl = params.bbPagamentosRespondingUrl;
+      }
+      if (params.codigoEstado !== undefined && params.codigoEstado !== null) {
+        mov.codigoEstado = params.codigoEstado;
+      }
+      mov.bbStateDetail = params.bbStateDetail || 'Transferência Concluída · Creditado na Conta Destino';
       mov.errorDetail = undefined;
       mov.settledAt = mov.settledAt || nowIso;
       mov.updatedAt = nowIso;
-      mov.note = params.notes || `Liquidado diretamente pelo operador ${params.operatorEmail || 'Global Exchange'} via GX PAGAMENTOS (App 300132 · Contrato 29076) sem trânsito por conta escrow`;
+      mov.note = params.notes || `Transferência Concluída · Creditado na Conta Destino (${params.operatorEmail || 'Global Exchange'} · GX PAGAMENTOS App 300132 · Contrato 29076)`;
 
       SupabaseBridge.touchFrontendMutation();
       movements[movIndex] = mov;
@@ -2808,6 +2828,9 @@ export const StorageService = {
     bbPagamentosContrato?: string;
     bbPagamentosProtocol?: string;
     bbPagamentosIdentificador?: string;
+    bbPagamentosRespondingUrl?: string;
+    bbStateDetail?: string;
+    codigoEstado?: string | number;
   }): {
     success: boolean;
     error?: string;
@@ -2824,8 +2847,8 @@ export const StorageService = {
 
       const nowIso = new Date().toISOString();
       const mov = movements[movIndex];
-      mov.status = 'PROCESSADO_ALCADA_BB';
-      mov.bankStatus = 'PROCESSADO_ALCADA_BB';
+      mov.status = 'PROCESSANDO_LOTE_BB';
+      mov.bankStatus = 'PROCESSANDO_LOTE_BB';
       if (params.officialEndToEndId && params.officialEndToEndId.trim()) {
         mov.endToEndId = params.officialEndToEndId.trim();
       }
@@ -2843,6 +2866,15 @@ export const StorageService = {
       }
       if (params.bbPagamentosIdentificador) {
         mov.bbPagamentosIdentificador = params.bbPagamentosIdentificador;
+      }
+      if (params.bbPagamentosRespondingUrl) {
+        mov.bbPagamentosRespondingUrl = params.bbPagamentosRespondingUrl;
+      }
+      if (params.codigoEstado !== undefined && params.codigoEstado !== null) {
+        mov.codigoEstado = params.codigoEstado;
+      }
+      if (params.bbStateDetail) {
+        mov.bbStateDetail = params.bbStateDetail;
       }
       mov.settledAt = undefined;
       mov.errorDetail = undefined;
@@ -2871,6 +2903,9 @@ export const StorageService = {
     bbPagamentosContrato?: string;
     bbPagamentosProtocol?: string;
     bbPagamentosIdentificador?: string;
+    bbPagamentosRespondingUrl?: string;
+    bbStateDetail?: string;
+    codigoEstado?: string | number;
   }): {
     success: boolean;
     error?: string;
@@ -2904,6 +2939,13 @@ export const StorageService = {
       if (params.bbPagamentosIdentificador) {
         mov.bbPagamentosIdentificador = params.bbPagamentosIdentificador;
       }
+      if (params.bbPagamentosRespondingUrl) {
+        mov.bbPagamentosRespondingUrl = params.bbPagamentosRespondingUrl;
+      }
+      if (params.codigoEstado !== undefined && params.codigoEstado !== null) {
+        mov.codigoEstado = params.codigoEstado;
+      }
+      mov.bbStateDetail = params.bbStateDetail || params.errorDetail;
       mov.settledAt = undefined;
       mov.errorDetail = params.errorDetail;
       mov.updatedAt = nowIso;
@@ -2928,6 +2970,8 @@ export const StorageService = {
       (m) =>
         (m.type === 'SAQUE BANCÁRIO' || m.type === 'TRANSFERÊNCIA PIX BB') &&
         (m.status === 'PENDENTE_LIBERACAO_BB' ||
+          m.status === 'PROCESSANDO_LOTE_BB' ||
+          m.bankStatus === 'PROCESSANDO_LOTE_BB' ||
           m.bankStatus === 'AGUARDANDO_ALCADA_BB' ||
           m.bankStatus === 'PROCESSADO_ALCADA_BB')
     );

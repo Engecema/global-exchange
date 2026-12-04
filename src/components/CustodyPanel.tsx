@@ -266,7 +266,11 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
   const clientPendingWithdrawals = allClientMovements.filter(
     (m) =>
       (m.type === 'SAQUE BANCÁRIO' || m.type === 'TRANSFERÊNCIA PIX BB') &&
-      (m.status === 'PENDENTE_LIBERACAO_BB' || m.bankStatus === 'AGUARDANDO_ALCADA_BB')
+      (m.status === 'PENDENTE_LIBERACAO_BB' ||
+        m.status === 'PROCESSANDO_LOTE_BB' ||
+        m.bankStatus === 'PROCESSANDO_LOTE_BB' ||
+        m.bankStatus === 'AGUARDANDO_ALCADA_BB' ||
+        m.bankStatus === 'PROCESSADO_ALCADA_BB')
   );
 
   // Localiza a transferência oficial de BTXC ou comprovante de liquidação

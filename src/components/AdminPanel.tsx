@@ -185,6 +185,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [isTestingPagamentosOAuth, setIsTestingPagamentosOAuth] = useState<boolean>(false);
   const [withdrawalsSubTab, setWithdrawalsSubTab] = useState<'fila' | 'historico'>('fila');
   const [queryingBatchTxid, setQueryingBatchTxid] = useState<string | null>(null);
+  const [autoTrackingTxid, setAutoTrackingTxid] = useState<string | null>(null);
+  const autoTrackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Diálogo de Confirmação e Segurança Institucional (Sem window.confirm / prompt para isolamento em iframe/popup)
   interface SecurityDialogState {
@@ -515,6 +517,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     return () => {
       clearTimeout(storageDebounceTimer);
+      if (autoTrackTimerRef.current) {
+        clearTimeout(autoTrackTimerRef.current);
+        autoTrackTimerRef.current = null;
+      }
       if (fetchAbortControllerRef.current) {
         try {
           fetchAbortControllerRef.current.abort();
@@ -781,6 +787,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const status = String(m.status || '').toUpperCase();
       const bankStatus = String(m.bankStatus || '').toUpperCase();
       const isSettled =
+        status === 'CONCLUIDO_PAGO_BB' ||
+        bankStatus === 'CONCLUIDO_PAGO_BB' ||
         status === 'CONFIRMADO' ||
         status === 'LIQUIDADO_BANCO_DO_BRASIL' ||
         bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL';
@@ -980,13 +988,50 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         if (pagRes.success && pagRes.isSettledInBB) {
           showFeedback(
             'success',
-            `Transferência Pix liquidada via GX PAGAMENTOS (App 300132 · Contrato 29076) com HTTP ${pagRes.httpStatus}!`
+            `Transferência Concluída · Creditado na Conta Destino (App 300132 · Contrato 29076 · HTTP ${pagRes.httpStatus})!`
           );
         } else if (pagRes.success) {
           showFeedback(
             'info',
-            `Lote Pix recepcionado pelo BB (HTTP ${pagRes.httpStatus} · estadoRequisicao: ${pagRes.estadoRequisicao ?? '1'} · Req ${pagRes.protocolo || '—'}). Status: Processando Lote BB.`
+            `Lote Pix recepcionado pelo BB (HTTP ${pagRes.httpStatus} · estadoRequisicao: ${pagRes.estadoRequisicao ?? '1'} · Req ${pagRes.protocolo || '—'}). Status: Processando Lote BB — verificação automática GET em 3s.`
           );
+
+          // Verificação Automática Pós-Envio (Auto-Tracking 3s)
+          if (pagRes.protocolo || pagRes.identificadorPagamento) {
+            if (autoTrackTimerRef.current) {
+              clearTimeout(autoTrackTimerRef.current);
+            }
+            const trackedTxid = m.txid || m.id;
+            setAutoTrackingTxid(trackedTxid);
+            autoTrackTimerRef.current = setTimeout(async () => {
+              autoTrackTimerRef.current = null;
+              setQueryingBatchTxid(trackedTxid);
+              const endTrackMutation = beginWithdrawalMutation();
+              try {
+                const trackRes = await queryPagamentosBatchStatusAPI({
+                  txid: trackedTxid,
+                  numeroRequisicao: pagRes.protocolo,
+                  identificadorPagamento: pagRes.identificadorPagamento,
+                  operatorEmail: currentUser.email,
+                });
+                setPagamentosResult(trackRes);
+                loadData({ fromMutation: true });
+                if (trackRes.isSettledInBB) {
+                  showFeedback('success', trackRes.message || `Transferência Concluída · Creditado na Conta Destino (HTTP ${trackRes.httpStatus}).`);
+                } else if (trackRes.isRejectedInBB || !trackRes.success) {
+                  showFeedback('error', trackRes.message || `Consulta automática BB retornou HTTP ${trackRes.httpStatus}.`);
+                } else {
+                  showFeedback('info', trackRes.message || `Auto-Tracking BB: ${trackRes.bbStateDetail || 'Processando Lote BB'}.`);
+                }
+              } catch {
+                // Silent fallback; manual "Consultar Lote BB" remains available
+              } finally {
+                endTrackMutation();
+                setQueryingBatchTxid(null);
+                setAutoTrackingTxid(null);
+              }
+            }, 3000);
+          }
         } else {
           showFeedback(
             'error',
@@ -2076,18 +2121,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           {pagamentosResult && (
             <div
               className={`p-4 rounded-xl border space-y-2.5 text-xs ${
-                pagamentosResult.success
+                pagamentosResult.isSettledInBB
                   ? 'bg-[#02c076]/10 border-[#02c076]/40'
-                  : 'bg-[#cf304a]/10 border-[#cf304a]/40'
+                  : pagamentosResult.success && !pagamentosResult.isRejectedInBB
+                    ? 'bg-[#38bdf8]/10 border-[#38bdf8]/40'
+                    : 'bg-[#cf304a]/10 border-[#cf304a]/40'
               }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <span
                     className={`px-2 py-0.5 rounded font-mono font-bold text-[11px] ${
-                      pagamentosResult.success
+                      pagamentosResult.isSettledInBB
                         ? 'bg-[#02c076] text-black'
-                        : 'bg-[#cf304a] text-white'
+                        : pagamentosResult.success && !pagamentosResult.isRejectedInBB
+                          ? 'bg-[#38bdf8] text-black'
+                          : 'bg-[#cf304a] text-white'
                     }`}
                   >
                     HTTP {pagamentosResult.httpStatus}
@@ -2095,6 +2144,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <span className="font-bold text-[#eaecef]">
                     Retorno Banco do Brasil · GX PAGAMENTOS (App {pagamentosResult.applicationId || '300132'})
                   </span>
+                  {autoTrackingTxid && (
+                    <span className="px-2 py-0.5 rounded bg-[#f0b90b]/20 text-[#f0b90b] border border-[#f0b90b]/40 font-mono text-[10px] font-bold flex items-center gap-1">
+                      <RefreshCw className="w-3 h-3 animate-spin" />
+                      Auto-Tracking GET (3s)...
+                    </span>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -2107,7 +2162,28 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
               <div className="text-[11px] text-[#eaecef]">{pagamentosResult.message}</div>
 
-              {(pagamentosResult.endpoint || pagamentosResult.protocolo || pagamentosResult.identificadorPagamento || pagamentosResult.contrato || pagamentosResult.origemConta) && (
+              {pagamentosResult.bbStateDetail && (
+                <div
+                  className={`p-2 rounded border font-mono text-[11px] ${
+                    pagamentosResult.isSettledInBB
+                      ? 'bg-[#02c076]/15 border-[#02c076]/40 text-[#02c076]'
+                      : pagamentosResult.isRejectedInBB
+                        ? 'bg-[#cf304a]/15 border-[#cf304a]/40 text-[#cf304a]'
+                        : 'bg-[#f0b90b]/10 border-[#f0b90b]/40 text-[#f0b90b]'
+                  }`}
+                >
+                  <strong>Estado Real / Motivo BB:</strong> {pagamentosResult.bbStateDetail}
+                </div>
+              )}
+
+              {pagamentosResult.respondingUrl && (
+                <div className="p-2 bg-[#02c076]/10 border border-[#02c076]/40 rounded font-mono text-[11px] text-[#eaecef] break-all">
+                  <strong className="text-[#02c076] mr-1.5">URL HTTP 200:</strong>
+                  {pagamentosResult.respondingUrl}
+                </div>
+              )}
+
+              {(pagamentosResult.endpoint || pagamentosResult.protocolo || pagamentosResult.identificadorPagamento || pagamentosResult.contrato || pagamentosResult.origemConta || pagamentosResult.endToEndId) && (
                 <div className="flex flex-wrap gap-3 text-[11px] font-mono text-[#848e9c]">
                   {pagamentosResult.endpoint && <span>Endpoint: <strong className="text-[#eaecef] break-all">{pagamentosResult.endpoint}</strong></span>}
                   <span>Operador: <strong className="text-[#eaecef]">{pagamentosResult.operatorName || 'Global Exchange'}</strong></span>
@@ -2117,8 +2193,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   {pagamentosResult.estadoRequisicao !== undefined && pagamentosResult.estadoRequisicao !== null && (
                     <span>Estado Lote: <strong className="text-[#f0b90b]">{String(pagamentosResult.estadoRequisicao)}</strong></span>
                   )}
+                  {pagamentosResult.codigoEstado !== undefined && pagamentosResult.codigoEstado !== null && (
+                    <span>Código Estado: <strong className="text-[#f0b90b]">{String(pagamentosResult.codigoEstado)}</strong></span>
+                  )}
                   {pagamentosResult.estadoPagamento && (
                     <span>Estado Pix: <strong className="text-[#38bdf8]">{pagamentosResult.estadoPagamento}</strong></span>
+                  )}
+                  {pagamentosResult.endToEndId && (
+                    <span>E2E: <strong className="text-[#02c076]">{pagamentosResult.endToEndId}</strong></span>
                   )}
                   {pagamentosResult.origemConta && <span>Origem: <strong className="text-[#38bdf8]">{pagamentosResult.origemConta}</strong></span>}
                   {pagamentosResult.destinoEscolhido && <span>Destino: <strong className="text-[#02c076]">{pagamentosResult.destinoEscolhido}</strong></span>}
@@ -2361,9 +2443,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       const statusUpper = String(m.status || '').toUpperCase();
                       const bankStatusUpper = String(m.bankStatus || '').toUpperCase();
                       const isBbError = statusUpper === 'ERRO_BB' || bankStatusUpper === 'ERRO_BANCO_DO_BRASIL' || Boolean(m.errorDetail);
-                      const isProcessingBatch = !isBbError && (statusUpper === 'PROCESSADO_ALCADA_BB' || bankStatusUpper === 'PROCESSADO_ALCADA_BB' || Boolean(m.bbPagamentosProtocol));
+                      const isProcessingBatch =
+                        !isBbError &&
+                        (statusUpper === 'PROCESSANDO_LOTE_BB' ||
+                          bankStatusUpper === 'PROCESSANDO_LOTE_BB' ||
+                          statusUpper === 'PROCESSADO_ALCADA_BB' ||
+                          bankStatusUpper === 'PROCESSADO_ALCADA_BB' ||
+                          Boolean(m.bbPagamentosProtocol));
                       const badgeText = isBbError
-                        ? 'Estornado / Erro BB'
+                        ? 'Ocorrência / Erro BB'
                         : isProcessingBatch
                           ? 'Processando Lote BB'
                           : 'Pendente Liberação BB';
@@ -2374,6 +2462,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           : 'bg-[#f0b90b]/20 text-[#f0b90b]';
                       const cardTxid = m.txid || m.id;
                       const isQueryingThisCard = queryingBatchTxid === cardTxid;
+                      const isAutoTrackingThisCard = autoTrackingTxid === cardTxid;
 
                       return (
                       <div
@@ -2390,6 +2479,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${badgeCls}`}>
                               {badgeText}
                             </span>
+                            {isAutoTrackingThisCard && (
+                              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#f0b90b]/20 text-[#f0b90b] flex items-center gap-1">
+                                <RefreshCw className="w-2.5 h-2.5 animate-spin" />
+                                Verificação Auto (3s)
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11px] text-[#eaecef] bg-[#14171c] border border-[#2f343b] rounded px-2.5 py-1.5">
                             <span className="text-[#38bdf8] font-semibold">Origem:</span> {originText}{' '}
@@ -2399,6 +2494,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           <div className="text-xs text-[#848e9c]">
                             {m.description}
                           </div>
+                          {m.bbStateDetail && (
+                            <div className="text-[11px] font-mono text-[#38bdf8]">
+                              Estado Real BB: {m.bbStateDetail}
+                            </div>
+                          )}
                           {m.errorDetail && (
                             <div className="text-[11px] font-mono text-[#cf304a]">
                               Motivo BB: {m.errorDetail}

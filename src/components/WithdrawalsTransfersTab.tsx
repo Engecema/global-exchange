@@ -64,6 +64,8 @@ function classifyWithdrawalOrder(m: Movement): {
   }
 
   if (
+    status === 'CONCLUIDO_PAGO_BB' ||
+    bankStatus === 'CONCLUIDO_PAGO_BB' ||
     status === 'CONFIRMADO' ||
     status === 'LIQUIDADO_BANCO_DO_BRASIL' ||
     bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL'
@@ -85,13 +87,15 @@ function classifyWithdrawalOrder(m: Movement): {
       category: 'ESTORNADO_ERRO',
       label:
         status === 'ERRO_BB' || bankStatus === 'ERRO_BANCO_DO_BRASIL'
-          ? 'Estornado/Erro BB'
-          : `Estornado/Erro (HTTP ${m.bbPagamentosHttpStatus || 'API'})`,
+          ? 'Ocorrência / Erro BB'
+          : `Erro API (HTTP ${m.bbPagamentosHttpStatus || 'API'})`,
       badgeClass: 'bg-[#cf304a]/15 text-[#cf304a] border border-[#cf304a]/30',
     };
   }
 
   if (
+    status === 'PROCESSANDO_LOTE_BB' ||
+    bankStatus === 'PROCESSANDO_LOTE_BB' ||
     status === 'PROCESSADO_ALCADA_BB' ||
     bankStatus === 'PROCESSADO_ALCADA_BB' ||
     Boolean(m.bbPagamentosProtocol)
@@ -157,6 +161,8 @@ function downloadMovementReceiptFile(m: Movement): void {
     m.bbPagamentosProtocol ? `Protocolo Lote BB: ${m.bbPagamentosProtocol}` : '',
     `Contrato BB Pag:   ${flow.contrato}`,
     m.bbPagamentosHttpStatus ? `HTTP Retorno BB:   ${m.bbPagamentosHttpStatus}` : '',
+    m.bbPagamentosRespondingUrl ? `URL HTTP 200 BB:   ${m.bbPagamentosRespondingUrl}` : '',
+    m.bbStateDetail ? `Estado Real BB:    ${m.bbStateDetail}` : '',
     `Descrição:         ${m.description || '—'}`,
     m.note ? `Observação:        ${m.note}` : '',
     m.errorDetail ? `Detalhe do Erro:   ${m.errorDetail}` : '',
@@ -377,10 +383,10 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
                 }`}
               >
                 {activeQueryResult.isSettledInBB
-                  ? 'Concluído / Pago BB'
+                  ? 'Concluído / Pago BB · Creditado na Conta Destino'
                   : activeQueryResult.isRejectedInBB || !activeQueryResult.success
-                    ? 'Estornado / Erro BB'
-                    : 'Processando Lote BB'}
+                    ? 'Ocorrência / Erro BB'
+                    : 'Processando Lote / Aguardando Liquidação Destino'}
               </span>
               <span className="font-bold text-xs text-[#eaecef]">
                 Retorno Banco do Brasil · Consulta Lote V1 (Contrato {normalizePagamentosContrato(activeQueryResult.contrato)})
@@ -412,22 +418,63 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
 
           <div className="text-xs text-[#eaecef] font-medium">{activeQueryResult.message}</div>
 
-          {activeQueryResult.rejectionReason && (
+          {activeQueryResult.bbStateDetail && (
+            <div
+              className={`p-2.5 rounded-lg text-xs font-mono border ${
+                activeQueryResult.isSettledInBB
+                  ? 'bg-[#02c076]/15 border-[#02c076]/40 text-[#02c076]'
+                  : activeQueryResult.isRejectedInBB
+                    ? 'bg-[#cf304a]/15 border-[#cf304a]/40 text-[#cf304a]'
+                    : 'bg-[#f0b90b]/10 border-[#f0b90b]/40 text-[#f0b90b]'
+              }`}
+            >
+              <strong>Estado Real / Motivo BB:</strong> {activeQueryResult.bbStateDetail}
+            </div>
+          )}
+
+          {activeQueryResult.rejectionReason && activeQueryResult.rejectionReason !== activeQueryResult.bbStateDetail && (
             <div className="p-2.5 bg-[#cf304a]/15 border border-[#cf304a]/40 rounded-lg text-xs font-mono text-[#cf304a]">
               <strong>Motivo exato BB:</strong> {activeQueryResult.rejectionReason}
             </div>
           )}
 
-          {/* URLs consultadas no BB */}
+          {/* URL(s) que responderam HTTP 200 */}
+          {Array.isArray(activeQueryResult.respondingUrls) && activeQueryResult.respondingUrls.length > 0 ? (
+            <div className="p-2.5 bg-[#02c076]/10 border border-[#02c076]/40 rounded-lg space-y-1 text-[11px] font-mono">
+              <span className="text-[10px] font-bold uppercase text-[#02c076] block">
+                URL(s) Oficial(is) que Responderam HTTP 200 no Gateway BB:
+              </span>
+              {activeQueryResult.respondingUrls.map((ru, idx) => (
+                <div key={`${ru.url}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 text-[#eaecef] break-all">
+                  <span>
+                    <strong className="text-[#02c076] mr-1.5">[{ru.tipo}]</strong>
+                    {ru.url}
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded bg-[#02c076] text-black font-bold text-[10px]">
+                    HTTP {ru.httpStatus}
+                  </span>
+                </div>
+              ))}
+            </div>
+          ) : activeQueryResult.respondingUrl ? (
+            <div className="p-2.5 bg-[#02c076]/10 border border-[#02c076]/40 rounded-lg text-[11px] font-mono text-[#eaecef] break-all">
+              <strong className="text-[#02c076] mr-1.5">URL HTTP 200:</strong>
+              {activeQueryResult.respondingUrl}
+            </div>
+          ) : null}
+
+          {/* Todas as URLs testadas na consulta resiliente */}
           <div className="space-y-1.5 text-[11px] font-mono">
             {Array.isArray(activeQueryResult.queriedEndpoints) && activeQueryResult.queriedEndpoints.length > 0 ? (
               activeQueryResult.queriedEndpoints.map((ep, idx) => (
                 <div
                   key={`${ep.url}-${idx}`}
-                  className="bg-[#0b0e11] border border-[#2f343b] rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                  className={`bg-[#0b0e11] border rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 ${
+                    ep.httpStatus >= 200 && ep.httpStatus < 300 ? 'border-[#02c076]/40' : 'border-[#2f343b]'
+                  }`}
                 >
                   <div className="break-all text-[#eaecef]">
-                    <span className="text-[#38bdf8] font-bold mr-2">GET</span>
+                    <span className="text-[#38bdf8] font-bold mr-2">GET [{ep.tipo}]</span>
                     <span>{ep.url}</span>
                   </div>
                   <span
@@ -459,9 +506,12 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
               <strong className="text-[#38bdf8] break-all">{activeQueryResult.identificadorPagamento || '—'}</strong>
             </div>
             <div className="bg-[#0b0e11] border border-[#2f343b] rounded p-2">
-              <span className="text-[10px] text-[#848e9c] block">estadoRequisicao / Pix:</span>
+              <span className="text-[10px] text-[#848e9c] block">Estado Lote / Pix:</span>
               <strong className="text-[#eaecef]">
                 {activeQueryResult.estadoRequisicao ?? '—'}
+                {activeQueryResult.codigoEstado !== undefined && activeQueryResult.codigoEstado !== null
+                  ? ` · cod ${String(activeQueryResult.codigoEstado)}`
+                  : ''}
                 {activeQueryResult.estadoPagamento ? ` · ${activeQueryResult.estadoPagamento}` : ''}
               </strong>
             </div>
@@ -761,6 +811,11 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
                           {classified.category === 'ESTORNADO_ERRO' && <AlertTriangle className="w-3 h-3" />}
                           {classified.label}
                         </span>
+                        {m.bbStateDetail && (
+                          <div className="text-[10px] text-[#38bdf8] font-mono mt-1 max-w-[220px] break-words">
+                            {m.bbStateDetail}
+                          </div>
+                        )}
                         {m.note && (
                           <div className="text-[10px] text-[#848e9c] mt-1 max-w-[200px] line-clamp-2" title={m.note}>
                             {m.note}

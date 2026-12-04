@@ -969,11 +969,16 @@ function extractIdentificadorPagamento(data) {
     data.codigoIdentificadorPagamento,
     data.listaTransferencias?.[0]?.identificadorPagamento,
     data.listaTransferencias?.[0]?.codigoIdentificadorPagamento,
+    data.transferencias?.[0]?.identificadorPagamento,
     data.pagamentos?.[0]?.identificadorPagamento,
     data.listaPagamentos?.[0]?.identificadorPagamento,
+    data.itens?.[0]?.identificadorPagamento,
     data.lote?.identificadorPagamento,
     data.lote?.listaTransferencias?.[0]?.identificadorPagamento,
+    data.solicitacao?.identificadorPagamento,
+    data.solicitacao?.listaTransferencias?.[0]?.identificadorPagamento,
     data.transferenciaPix?.identificadorPagamento,
+    data.pagamentoPix?.identificadorPagamento,
   ];
   for (const cand of candidates) {
     const cleaned = String(cand || '').trim();
@@ -994,7 +999,7 @@ function extractBBTransferErrors(data) {
         messages.push(item.trim());
         continue;
       }
-      const code = item.codigo || item.codigoErro || item.codigoOcorrencia || item.codigoMotivo || '';
+      const code = item.codigo || item.codigoErro || item.codigoOcorrencia || item.codigoMotivo || item.codigoCritica || '';
       const msg =
         item.mensagem ||
         item.mensagemErro ||
@@ -1004,6 +1009,8 @@ function extractBBTransferErrors(data) {
         item.descricaoOcorrencia ||
         item.motivo ||
         item.ocorrencia ||
+        item.critica ||
+        item.detalhe ||
         '';
       const combined = [code ? `[${code}]` : '', String(msg || '').trim()].filter(Boolean).join(' ').trim();
       if (combined) messages.push(combined);
@@ -1012,16 +1019,21 @@ function extractBBTransferErrors(data) {
 
   collectFromList(data.erros);
   collectFromList(data.listaErros);
+  collectFromList(data.errors);
   collectFromList(data.ocorrencias);
   collectFromList(data.listaOcorrencias);
   collectFromList(data.devolucoes);
   collectFromList(data.listaDevolucao);
+  collectFromList(data.criticas);
+  collectFromList(data.listaCriticas);
+  collectFromList(data.errosValidacao);
 
   const directMsg =
     data.mensagemErro ||
     data.textoErro ||
     data.motivoRejeicao ||
     data.motivoDevolucao ||
+    data.motivoInconsistencia ||
     data.descricaoErro ||
     '';
   if (String(directMsg || '').trim()) {
@@ -1034,16 +1046,28 @@ function extractBBTransferErrors(data) {
   return Array.from(new Set(messages.filter(Boolean))).join(' | ');
 }
 
+function normalizeTextUpperNoAccents(val) {
+  return String(val || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .trim();
+}
+
 function evaluatePagamentosStatus({ batchData, transferData, httpOk, httpStatus, stage }) {
   const firstTransfer =
     (Array.isArray(batchData?.listaTransferencias) ? batchData.listaTransferencias[0] : null) ||
     (Array.isArray(batchData?.pagamentos) ? batchData.pagamentos[0] : null) ||
     (Array.isArray(batchData?.listaPagamentos) ? batchData.listaPagamentos[0] : null) ||
+    (Array.isArray(batchData?.transferencias) ? batchData.transferencias[0] : null) ||
+    (Array.isArray(batchData?.itens) ? batchData.itens[0] : null) ||
+    (Array.isArray(batchData?.solicitacao?.listaTransferencias) ? batchData.solicitacao.listaTransferencias[0] : null) ||
     null;
 
   const estadoRequisicaoRaw =
     batchData?.estadoRequisicao ??
     batchData?.codigoEstadoRequisicao ??
+    batchData?.solicitacao?.estadoRequisicao ??
     transferData?.estadoRequisicao ??
     null;
   const estadoRequisicaoNum =
@@ -1051,19 +1075,33 @@ function evaluatePagamentosStatus({ batchData, transferData, httpOk, httpStatus,
       ? Number(estadoRequisicaoRaw)
       : null;
 
+  const codigoEstadoRaw =
+    transferData?.codigoEstado ??
+    firstTransfer?.codigoEstado ??
+    batchData?.codigoEstado ??
+    null;
+
   const estadoPagamentoRaw = String(
     transferData?.estadoPagamento ||
       transferData?.textoEstado ||
       transferData?.descricaoEstado ||
       transferData?.situacao ||
+      transferData?.estado ||
+      (typeof transferData?.codigoEstado === 'string' ? transferData.codigoEstado : '') ||
       firstTransfer?.estadoPagamento ||
       firstTransfer?.textoEstado ||
       firstTransfer?.descricaoEstado ||
+      firstTransfer?.situacao ||
+      firstTransfer?.estado ||
+      (typeof firstTransfer?.codigoEstado === 'string' ? firstTransfer.codigoEstado : '') ||
       batchData?.estadoPagamento ||
       batchData?.textoEstado ||
+      batchData?.descricaoEstado ||
+      batchData?.situacao ||
+      (typeof batchData?.codigoEstado === 'string' ? batchData.codigoEstado : '') ||
       ''
   ).trim();
-  const estadoPagamentoUpper = estadoPagamentoRaw.toUpperCase();
+  const estadoPagamentoNorm = normalizeTextUpperNoAccents(estadoPagamentoRaw);
 
   const bbErrorText =
     extractBBTransferErrors(transferData) ||
@@ -1073,107 +1111,143 @@ function evaluatePagamentosStatus({ batchData, transferData, httpOk, httpStatus,
   const officialE2E = String(
     transferData?.endToEndId ||
       transferData?.e2eId ||
+      transferData?.idEndToEnd ||
+      transferData?.codigoIdentificadorEndToEnd ||
       transferData?.autenticacaoBancaria ||
+      transferData?.codigoAutenticacao ||
       firstTransfer?.endToEndId ||
       firstTransfer?.e2eId ||
+      firstTransfer?.idEndToEnd ||
+      firstTransfer?.autenticacaoBancaria ||
       batchData?.endToEndId ||
       batchData?.e2eId ||
       ''
   ).trim();
 
-  // No POST inicial (lotes-transferencias-pix), HTTP 201 com estadoRequisicao 1 ou 2 indica recepção assíncrona ("Processando Lote BB")
+  // Etapa 2 (POST /lotes-transferencias-pix): HTTP 201 / recepção assíncrona -> OBRIGATORIAMENTE PROCESSANDO_LOTE_BB.
+  // NUNCA marcar como concluído neste passo; a liquidação real só é confirmada via consulta GET até a conta destino.
   if (stage === 'transfer') {
     if (!httpOk) {
       const errReason = bbErrorText || batchData?.message || batchData?.error || `Banco do Brasil retornou HTTP ${httpStatus}`;
       return {
         estadoRequisicao: estadoRequisicaoRaw,
+        codigoEstado: codigoEstadoRaw,
         estadoPagamento: estadoPagamentoRaw,
         officialE2E,
         isSettledInBB: false,
         isProcessingInBB: false,
         isRejectedInBB: true,
         rejectionReason: errReason,
+        bbStateDetail: errReason,
       };
     }
 
-    const isAsyncReceived = estadoRequisicaoNum === 1 || estadoRequisicaoNum === 2 || estadoRequisicaoNum === 4 || estadoRequisicaoNum === 5 || estadoRequisicaoNum === 8;
     const isRejectedOnPost =
-      !isAsyncReceived &&
-      (
-        (estadoRequisicaoNum !== null && [3, 7, 9].includes(estadoRequisicaoNum)) ||
-        /REJEITAD|DEVOLVID|CANCELAD|INCONSISTENT|RECUSAD|ESTORNAD|NAO\s+PAG|NÃO\s+PAG|IMPEDID|FALH|ERRO|BLOQUEAD/i.test(estadoPagamentoUpper) ||
-        Boolean(bbErrorText)
-      );
+      (estadoRequisicaoNum !== null && [3, 7, 9].includes(estadoRequisicaoNum)) ||
+      /\b(REJEITAD[OA]?|DEVOLVID[OA]?|CANCELAD[OA]?|INCONSISTENTE|RECUSAD[OA]?|ESTORNAD[OA]?|NAO\s+PAG[OA]?|IMPEDID[OA]?|FALH[OA]?|ERRO|BLOQUEAD[OA]?)\b/i.test(estadoPagamentoNorm) ||
+      Boolean(bbErrorText);
 
     if (isRejectedOnPost) {
+      const reason = bbErrorText || estadoPagamentoRaw || `Lote rejeitado pelo BB (estadoRequisicao: ${estadoRequisicaoRaw})`;
       return {
         estadoRequisicao: estadoRequisicaoRaw,
+        codigoEstado: codigoEstadoRaw,
         estadoPagamento: estadoPagamentoRaw,
         officialE2E,
         isSettledInBB: false,
         isProcessingInBB: false,
         isRejectedInBB: true,
-        rejectionReason: bbErrorText || estadoPagamentoRaw || `Lote rejeitado pelo BB (estadoRequisicao: ${estadoRequisicaoRaw})`,
+        rejectionReason: reason,
+        bbStateDetail: reason,
       };
     }
 
-    const isPaidOnPost =
-      !isAsyncReceived &&
-      !/NAO\s+PAG|NÃO\s+PAG/i.test(estadoPagamentoUpper) &&
-      (/PAGO|PAGAMENTO\s+EFETUADO|EFETIVAD|LIQUIDAD|CONCLUID/i.test(estadoPagamentoUpper) || estadoRequisicaoNum === 6) &&
-      !bbErrorText;
+    const detail =
+      estadoRequisicaoNum === 4
+        ? 'Lote recepcionado, aguardando assinatura/liberação no convênio 29076 (BB PJ)'
+        : `Processando Lote / Aguardando Liquidação Destino (estadoRequisicao: ${estadoRequisicaoRaw ?? '1'})`;
 
     return {
       estadoRequisicao: estadoRequisicaoRaw,
+      codigoEstado: codigoEstadoRaw,
       estadoPagamento: estadoPagamentoRaw,
       officialE2E,
-      isSettledInBB: isPaidOnPost,
-      isProcessingInBB: !isPaidOnPost,
+      isSettledInBB: false,
+      isProcessingInBB: true,
       isRejectedInBB: false,
       rejectionReason: '',
+      bbStateDetail: detail,
     };
   }
 
-  // Na consulta GET (lotes-transferencias-pix/{numeroRequisicao} e transferencias-pix/{identificadorPagamento})
-  const isRejectedKeyword = /REJEITAD|DEVOLVID|CANCELAD|INCONSISTENT|RECUSAD|ESTORNAD|NAO\s+PAG|NÃO\s+PAG|IMPEDID|FALH|ERRO|BLOQUEAD/i.test(estadoPagamentoUpper);
+  // Etapa 3 (Consulta GET): só conclui quando confirmar liquidação real na conta destino
+  const isRejectedKeyword =
+    /\b(REJEITAD[OA]?|DEVOLVID[OA]?|CANCELAD[OA]?|INCONSISTENTE|RECUSAD[OA]?|ESTORNAD[OA]?|NAO\s+PAG[OA]?|NAO\s+EFETIVAD[OA]?|IMPEDID[OA]?|FALH[OA]?|ERRO|BLOQUEAD[OA]?|INVALID[OA]?)\b/i.test(estadoPagamentoNorm);
   const isRejectedReqCode = estadoRequisicaoNum !== null && [3, 7, 9].includes(estadoRequisicaoNum);
-  const isProcessingKeyword = /AGUARDAND|PROCESSAND|AGENDAD|PENDENT|CONSISTENT|PREPARANDO|EM\s+PROCESSAMENTO/i.test(estadoPagamentoUpper);
+
+  const isWaitingKeyword =
+    /AGUARDAND|DEBITO|SALDO|PENDENT|PROCESSAND|AGENDAD|CONSISTENT|PREPARANDO|ASSINATURA|ALCADA|LIBERACAO|EM\s+PROCESSAMENTO|NAO\s+LIBERAD|INICIAD/i.test(estadoPagamentoNorm) &&
+    !/\bDEBITAD[OA]\b/i.test(estadoPagamentoNorm);
+
   const isPaidKeyword =
-    !/NAO\s+PAG|NÃO\s+PAG/i.test(estadoPagamentoUpper) &&
-    /PAGO|PAGAMENTO\s+EFETUADO|EFETIVAD|LIQUIDAD|DEBITAD|CONCLUID/i.test(estadoPagamentoUpper);
+    !/AGUARDAND|NAO\s+PAG|NAO\s+EFETIVAD|PENDENT/i.test(estadoPagamentoNorm) &&
+    /\b(PAGO|PAGAMENTO\s+EFETUADO|EFETIVAD[OA]?|CREDITAD[OA]?|LIQUIDAD[OA]?|CONCLUID[OA]?)\b/i.test(estadoPagamentoNorm);
 
   const isRejectedInBB = isRejectedKeyword || isRejectedReqCode || Boolean(bbErrorText);
 
   if (isRejectedInBB) {
-    const rejectionReason =
-      bbErrorText ||
-      estadoPagamentoRaw ||
-      (estadoRequisicaoRaw !== null && estadoRequisicaoRaw !== undefined
-        ? `Transferência rejeitada/devolvida pelo BB (estadoRequisicao: ${estadoRequisicaoRaw})`
-        : `Erro na consulta BB (HTTP ${httpStatus})`);
+    const stateLabel = estadoPagamentoRaw || (estadoRequisicaoRaw !== null ? `estadoRequisicao ${estadoRequisicaoRaw}` : `HTTP ${httpStatus}`);
+    const rejectionReason = bbErrorText
+      ? `${stateLabel}${stateLabel ? ' · ' : ''}${bbErrorText}`
+      : (estadoPagamentoRaw ||
+          (estadoRequisicaoRaw !== null && estadoRequisicaoRaw !== undefined
+            ? `Transferência rejeitada/devolvida pelo BB (estadoRequisicao: ${estadoRequisicaoRaw})`
+            : `Erro na consulta BB (HTTP ${httpStatus})`));
     return {
       estadoRequisicao: estadoRequisicaoRaw,
+      codigoEstado: codigoEstadoRaw,
       estadoPagamento: estadoPagamentoRaw,
       officialE2E,
       isSettledInBB: false,
       isProcessingInBB: false,
       isRejectedInBB: true,
       rejectionReason,
+      bbStateDetail: `Rejeitado / Devolvido no BB: ${rejectionReason}`,
     };
   }
 
   const isSettledInBB =
     Boolean(httpOk) &&
-    (isPaidKeyword || (estadoRequisicaoNum === 6 && !isProcessingKeyword));
+    !isWaitingKeyword &&
+    (isPaidKeyword || (estadoRequisicaoNum === 6 && Boolean(officialE2E)));
+
+  let bbStateDetail = '';
+  if (isSettledInBB) {
+    bbStateDetail = `Transferência Concluída · Creditado na Conta Destino${estadoPagamentoRaw ? ` (${estadoPagamentoRaw})` : ''}${officialE2E ? ` · E2E ${officialE2E}` : ''}`;
+  } else if (httpOk) {
+    if (estadoRequisicaoNum === 4) {
+      bbStateDetail = `Pendente de assinatura/liberação no convênio ${transferData?.numeroContratoPagamento || 29076} (Gerenciador Financeiro BB PJ · estadoRequisicao: 4)${estadoPagamentoRaw ? ` · ${estadoPagamentoRaw}` : ''}`;
+    } else if (isWaitingKeyword || estadoPagamentoRaw) {
+      bbStateDetail = `Estado real BB: ${estadoPagamentoRaw}${estadoRequisicaoRaw !== null ? ` (estadoRequisicao: ${estadoRequisicaoRaw})` : ''} — Aguardando liquidação final na conta destino`;
+    } else if (estadoRequisicaoRaw !== null) {
+      bbStateDetail = `Processando Lote / Aguardando Liquidação Destino (estadoRequisicao: ${estadoRequisicaoRaw})`;
+    } else {
+      bbStateDetail = 'Processando Lote / Aguardando Liquidação Destino';
+    }
+  } else {
+    bbStateDetail = `Consulta BB retornou HTTP ${httpStatus}`;
+  }
 
   return {
     estadoRequisicao: estadoRequisicaoRaw,
+    codigoEstado: codigoEstadoRaw,
     estadoPagamento: estadoPagamentoRaw,
     officialE2E,
     isSettledInBB,
     isProcessingInBB: Boolean(httpOk) && !isSettledInBB,
     isRejectedInBB: false,
     rejectionReason: '',
+    bbStateDetail,
   };
 }
 
@@ -1192,7 +1266,12 @@ async function executePagamentosPixBatchTransfer(params = {}) {
   if (cleanTxid) {
     existingMov = (dataSnapshot.movements || []).find((m) => m.txid === cleanTxid || m.id === cleanTxid) || null;
     if (existingMov) {
-      if (existingMov.status === 'CONFIRMADO' || existingMov.bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL') {
+      if (
+        existingMov.status === 'CONCLUIDO_PAGO_BB' ||
+        existingMov.status === 'CONFIRMADO' ||
+        existingMov.bankStatus === 'CONCLUIDO_PAGO_BB' ||
+        existingMov.bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL'
+      ) {
         return {
           success: false,
           statusCode: 409,
@@ -1371,35 +1450,26 @@ async function executePagamentosPixBatchTransfer(params = {}) {
             }
             mov.updatedAt = new Date().toISOString();
 
-            if (evalStatus.isSettledInBB) {
-              mov.status = 'CONFIRMADO';
-              mov.bankStatus = 'LIQUIDADO_BANCO_DO_BRASIL';
-              if (officialE2E) mov.endToEndId = officialE2E;
-              mov.settledAt = new Date().toISOString();
-              mov.errorDetail = undefined;
-              mov.note = `Liquidado via Global Exchange · GX PAGAMENTOS (App ${BB_PAG_APPLICATION_ID} · Contrato ${built.contrato} · Req ${protocolId} · HTTP ${httpStatus}) | Origem: ${built.origemConta} -> Destino: ${built.destinoEscolhido} (Liquidação direta sem trânsito por conta escrow)`;
-            } else if (ok && !evalStatus.isRejectedInBB) {
-              // HTTP 201 com estadoRequisicao 1/2: recepcionado para processamento assíncrono — NÃO marcar como pago
-              mov.status = 'PROCESSADO_ALCADA_BB';
-              mov.bankStatus = 'PROCESSADO_ALCADA_BB';
+            if (ok && !evalStatus.isRejectedInBB) {
+              // Etapa 2 (HTTP 201 com estadoRequisicao 1/2): OBRIGATORIAMENTE PROCESSANDO_LOTE_BB — NUNCA marcar como concluído neste passo
+              mov.status = 'PROCESSANDO_LOTE_BB';
+              mov.bankStatus = 'PROCESSANDO_LOTE_BB';
+              mov.bbStateDetail = evalStatus.bbStateDetail;
               mov.settledAt = undefined;
               mov.errorDetail = undefined;
-              mov.note = `Lote recepcionado pelo Banco do Brasil (Global Exchange · App ${BB_PAG_APPLICATION_ID} · Contrato ${built.contrato} · Req ${protocolId}${identificadorPagamento ? ` · ID ${identificadorPagamento}` : ''} · estadoRequisicao: ${evalStatus.estadoRequisicao ?? '1'} · HTTP ${httpStatus}) — Processando Lote BB (aguardando liquidação final)`;
+              mov.note = `Processando Lote / Aguardando Liquidação Destino (Global Exchange · App ${BB_PAG_APPLICATION_ID} · Contrato ${built.contrato} · Req ${protocolId}${identificadorPagamento ? ` · ID ${identificadorPagamento}` : ''} · estadoRequisicao: ${evalStatus.estadoRequisicao ?? '1'} · HTTP ${httpStatus})`;
             } else {
               mov.status = 'ERRO_BB';
               mov.bankStatus = 'ERRO_BANCO_DO_BRASIL';
+              mov.bbStateDetail = evalStatus.bbStateDetail;
               mov.settledAt = undefined;
               mov.errorDetail = evalStatus.rejectionReason || `BB Pagamentos V1 HTTP ${httpStatus}`;
               mov.note = `Falha/Rejeição BB Pagamentos V1 (Contrato ${built.contrato} · Req ${protocolId} · HTTP ${httpStatus}): ${mov.errorDetail}`;
             }
 
             const ledgerEntry = data.ledger.find((l) => l.txid === cleanTxid);
-            if (ledgerEntry) {
-              if (evalStatus.isSettledInBB) {
-                ledgerEntry.status = `Liquidado Global Exchange · BB Pagamentos V1 (Contrato ${built.contrato} · Req ${protocolId})`;
-              } else if (ok && !evalStatus.isRejectedInBB) {
-                ledgerEntry.status = `Processando Lote BB · Global Exchange (Contrato ${built.contrato} · Req ${protocolId})`;
-              }
+            if (ledgerEntry && ok && !evalStatus.isRejectedInBB) {
+              ledgerEntry.status = `Processando Lote / Aguardando Liquidação Destino (Contrato ${built.contrato} · Req ${protocolId})`;
             }
 
             writeGxDataAtomic(data);
@@ -1408,6 +1478,24 @@ async function executePagamentosPixBatchTransfer(params = {}) {
           console.error('[GX Pagamentos V1] Erro ao persistir resposta BB:', persistErr?.message);
         }
       });
+    }
+
+    const shouldScheduleAutoTrack = Boolean(
+      ok && !evalStatus.isRejectedInBB && (protocolId || identificadorPagamento)
+    );
+    if (shouldScheduleAutoTrack) {
+      const autoTimer = setTimeout(() => {
+        queryPagamentosBatchStatus({
+          txid: cleanTxid || undefined,
+          numeroRequisicao: protocolId || undefined,
+          identificadorPagamento: identificadorPagamento || undefined,
+        }).catch((trackErr) => {
+          console.warn('[GX Pagamentos V1 Auto-Tracking] Erro na consulta automática após 3s:', trackErr?.message);
+        });
+      }, 3000);
+      if (typeof autoTimer.unref === 'function') {
+        autoTimer.unref();
+      }
     }
 
     return {
@@ -1427,9 +1515,11 @@ async function executePagamentosPixBatchTransfer(params = {}) {
       protocolo: protocolId,
       identificadorPagamento: identificadorPagamento || undefined,
       estadoRequisicao: evalStatus.estadoRequisicao,
+      codigoEstado: evalStatus.codigoEstado ?? undefined,
       estadoPagamento: evalStatus.estadoPagamento || undefined,
-      isSettledInBB: evalStatus.isSettledInBB,
-      isProcessingInBB: evalStatus.isProcessingInBB,
+      bbStateDetail: evalStatus.bbStateDetail || undefined,
+      isSettledInBB: false,
+      isProcessingInBB: ok && !evalStatus.isRejectedInBB,
       isRejectedInBB: evalStatus.isRejectedInBB,
       rejectionReason: evalStatus.rejectionReason || undefined,
       endToEndId: officialE2E || undefined,
@@ -1437,13 +1527,13 @@ async function executePagamentosPixBatchTransfer(params = {}) {
       destinoEscolhido: built.destinoEscolhido,
       directWithdrawalDescription: built.directWithdrawalDescription,
       liquidationMode: 'SAQUE_DIRETO_SEM_ESCROW',
+      autoTrackingScheduled: shouldScheduleAutoTrack,
+      autoTrackingDelayMs: shouldScheduleAutoTrack ? 3000 : undefined,
       bbResponse: exactBbJson,
       raw: bbRes.raw,
-      message: evalStatus.isSettledInBB
-        ? `Transferência Pix liquidada no Banco do Brasil (Global Exchange · App ${BB_PAG_APPLICATION_ID} · Contrato ${built.contrato}) com HTTP ${httpStatus}.`
-        : ok && !evalStatus.isRejectedInBB
-          ? `Lote Pix recepcionado pelo Banco do Brasil (HTTP ${httpStatus} · estadoRequisicao: ${evalStatus.estadoRequisicao ?? '1'} · Req ${protocolId}). Status: Processando Lote BB — clique em "Consultar Lote BB" para confirmar a liquidação.`
-          : `Banco do Brasil retornou ${evalStatus.rejectionReason || `HTTP ${httpStatus}`} (Global Exchange · App ${BB_PAG_APPLICATION_ID} · Contrato ${built.contrato}).`,
+      message: ok && !evalStatus.isRejectedInBB
+        ? `Lote Pix enviado ao Banco do Brasil (HTTP ${httpStatus} · estadoRequisicao: ${evalStatus.estadoRequisicao ?? '1'} · Req ${protocolId}). Status: PROCESSANDO_LOTE_BB ("Processando Lote / Aguardando Liquidação Destino") — verificação automática GET agendada para 3s.`
+        : `Banco do Brasil retornou ${evalStatus.rejectionReason || `HTTP ${httpStatus}`} (Global Exchange · App ${BB_PAG_APPLICATION_ID} · Contrato ${built.contrato}).`,
     };
   } catch (err) {
     const statusCode = Number(err?.statusCode) || (err?.code === 'ETIMEDOUT' ? 504 : 502);
@@ -1477,11 +1567,71 @@ async function executePagamentosPixBatchTransfer(params = {}) {
   }
 }
 
+async function executeResilientBBGetCandidates({ candidates, accessToken, gwAppKey, agent, queriedEndpoints }) {
+  let winningResult = null;
+  let lastResult = null;
+
+  for (const candidate of candidates) {
+    const reqUrl = new URL(candidate.url);
+    reqUrl.searchParams.set('gw-dev-app-key', gwAppKey);
+
+    const bbRes = await executeHttpsJsonOrFormRequest({
+      url: reqUrl.toString(),
+      method: 'GET',
+      agent,
+      timeoutMs: 15000,
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'gw-dev-app-key': gwAppKey,
+        Accept: 'application/json',
+        'User-Agent': 'GlobalExchange-GXPagamentos-V1/1.0',
+      },
+    });
+
+    const exactJson =
+      bbRes.data !== null
+        ? bbRes.data
+        : {
+            httpStatus: bbRes.statusCode,
+            rawPreview: bbRes.raw ? String(bbRes.raw).slice(0, 1200) : `HTTP ${bbRes.statusCode}`,
+          };
+
+    const isHttp2xx = bbRes.statusCode >= 200 && bbRes.statusCode < 300;
+    queriedEndpoints.push({
+      tipo: candidate.tipo,
+      url: candidate.url,
+      httpStatus: bbRes.statusCode,
+      matched200: isHttp2xx,
+      bbResponse: exactJson,
+    });
+
+    const entry = {
+      url: candidate.url,
+      tipo: candidate.tipo,
+      res: bbRes,
+      exactJson,
+      ok: isHttp2xx,
+    };
+    lastResult = entry;
+
+    if (isHttp2xx) {
+      winningResult = entry;
+      break;
+    }
+  }
+
+  return winningResult || lastResult;
+}
+
 /**
- * Consulta o status real de um lote e da transferência Pix individual na API Pagamentos em Lote (v1)
- * (Global Exchange · GX PAGAMENTOS · App 300132 · Contrato 29076)
- * 1) GET https://api-ip.bb.com.br/pagamentos-lote/v1/lotes-transferencias-pix/{numeroRequisicao}?gw-dev-app-key=...
- * 2) Se houver identificadorPagamento: GET https://api-ip.bb.com.br/pagamentos-lote/v1/transferencias-pix/{identificadorPagamento}?gw-dev-app-key=...
+ * Consulta resiliente do status real do lote/solicitação e do pagamento individual até a conta destino
+ * na API Pagamentos em Lote (v1) (Global Exchange · GX PAGAMENTOS · App 300132 · Contrato 29076):
+ * 1) Lote / Solicitação:
+ *    - Primária:  GET /pagamentos-lote/v1/lotes-transferencias-pix/{numeroRequisicao}/solicitacao
+ *    - Fallback:  GET /pagamentos-lote/v1/solicitacoes-transferencias-pix/{numeroRequisicao}
+ * 2) Pagamento individual até a conta destino:
+ *    - Primária:  GET /pagamentos-lote/v1/pagamentos-pix/{identificadorPagamento}
+ *    - Fallback:  GET /pagamentos-lote/v1/transferencias/{identificadorPagamento}
  */
 async function queryPagamentosBatchStatus(params = {}) {
   const config = getPagamentosConfig();
@@ -1571,104 +1721,109 @@ async function queryPagamentosBatchStatus(params = {}) {
   });
 
   const queriedEndpoints = [];
-  let batchRes = null;
-  let batchDisplayUrl = '';
-  let transferRes = null;
-  let transferDisplayUrl = '';
+  let batchAttempt = null;
+  let transferAttempt = null;
 
   try {
     if (rawReqId) {
-      batchDisplayUrl = `https://${baseTransferUrl.hostname}${lotesPath}/${encodeURIComponent(rawReqId)}`;
-      const batchUrl = new URL(batchDisplayUrl);
-      batchUrl.searchParams.set('gw-dev-app-key', config.gwAppKey);
-
-      batchRes = await executeHttpsJsonOrFormRequest({
-        url: batchUrl.toString(),
-        method: 'GET',
-        agent,
-        timeoutMs: 15000,
-        headers: {
-          Authorization: `Bearer ${oauthResult.access_token}`,
-          'gw-dev-app-key': config.gwAppKey,
-          Accept: 'application/json',
-          'User-Agent': 'GlobalExchange-GXPagamentos-V1/1.0',
+      const encodedReq = encodeURIComponent(rawReqId);
+      const batchCandidates = [
+        {
+          tipo: 'LOTE_SOLICITACAO',
+          url: `https://${baseTransferUrl.hostname}${v1RootPath}/lotes-transferencias-pix/${encodedReq}/solicitacao`,
         },
+        {
+          tipo: 'LOTE_SOLICITACAO_FALLBACK',
+          url: `https://${baseTransferUrl.hostname}${v1RootPath}/solicitacoes-transferencias-pix/${encodedReq}`,
+        },
+      ];
+
+      batchAttempt = await executeResilientBBGetCandidates({
+        candidates: batchCandidates,
+        accessToken: oauthResult.access_token,
+        gwAppKey: config.gwAppKey,
+        agent,
+        queriedEndpoints,
       });
 
-      const batchExactJson =
-        batchRes.data !== null
-          ? batchRes.data
-          : {
-              httpStatus: batchRes.statusCode,
-              rawPreview: batchRes.raw ? String(batchRes.raw).slice(0, 1200) : `HTTP ${batchRes.statusCode}`,
-            };
-
-      queriedEndpoints.push({
-        tipo: 'LOTE',
-        url: batchDisplayUrl,
-        httpStatus: batchRes.statusCode,
-        bbResponse: batchExactJson,
-      });
-
-      if (!rawIdentificador && batchRes.data) {
-        rawIdentificador = extractIdentificadorPagamento(batchRes.data);
+      if (!rawIdentificador && batchAttempt?.res?.data) {
+        rawIdentificador = extractIdentificadorPagamento(batchAttempt.res.data);
       }
     }
 
     if (rawIdentificador) {
-      transferDisplayUrl = `https://${baseTransferUrl.hostname}${v1RootPath}/transferencias-pix/${encodeURIComponent(rawIdentificador)}`;
-      const transferUrl = new URL(transferDisplayUrl);
-      transferUrl.searchParams.set('gw-dev-app-key', config.gwAppKey);
-
-      transferRes = await executeHttpsJsonOrFormRequest({
-        url: transferUrl.toString(),
-        method: 'GET',
-        agent,
-        timeoutMs: 15000,
-        headers: {
-          Authorization: `Bearer ${oauthResult.access_token}`,
-          'gw-dev-app-key': config.gwAppKey,
-          Accept: 'application/json',
-          'User-Agent': 'GlobalExchange-GXPagamentos-V1/1.0',
+      const encodedId = encodeURIComponent(rawIdentificador);
+      const transferCandidates = [
+        {
+          tipo: 'PAGAMENTO_PIX',
+          url: `https://${baseTransferUrl.hostname}${v1RootPath}/pagamentos-pix/${encodedId}`,
         },
-      });
+        {
+          tipo: 'TRANSFERENCIA_FALLBACK',
+          url: `https://${baseTransferUrl.hostname}${v1RootPath}/transferencias/${encodedId}`,
+        },
+      ];
 
-      const transferExactJson =
-        transferRes.data !== null
-          ? transferRes.data
-          : {
-              httpStatus: transferRes.statusCode,
-              rawPreview: transferRes.raw ? String(transferRes.raw).slice(0, 1200) : `HTTP ${transferRes.statusCode}`,
-            };
-
-      queriedEndpoints.push({
-        tipo: 'TRANSFERENCIA_PIX',
-        url: transferDisplayUrl,
-        httpStatus: transferRes.statusCode,
-        bbResponse: transferExactJson,
+      transferAttempt = await executeResilientBBGetCandidates({
+        candidates: transferCandidates,
+        accessToken: oauthResult.access_token,
+        gwAppKey: config.gwAppKey,
+        agent,
+        queriedEndpoints,
       });
     }
 
-    const batchOk = Boolean(batchRes && batchRes.statusCode >= 200 && batchRes.statusCode < 300);
-    const transferOk = Boolean(transferRes && transferRes.statusCode >= 200 && transferRes.statusCode < 300);
+    const batchRes = batchAttempt?.res || null;
+    const transferRes = transferAttempt?.res || null;
+    const batchOk = Boolean(batchAttempt?.ok);
+    const transferOk = Boolean(transferAttempt?.ok);
     const ok = batchOk || transferOk;
-    const httpStatus = transferRes && !batchRes
-      ? transferRes.statusCode
-      : batchRes && !transferRes
-        ? batchRes.statusCode
-        : (transferOk && !batchOk ? transferRes.statusCode : (batchRes?.statusCode || transferRes?.statusCode || 500));
 
-    const exactBbJson =
-      batchRes && transferRes
-        ? {
-            lote: queriedEndpoints[0].bbResponse,
-            transferenciaPix: queriedEndpoints[1].bbResponse,
-          }
-        : (queriedEndpoints[0]?.bbResponse || { httpStatus });
+    const respondingUrls = queriedEndpoints
+      .filter((ep) => ep.httpStatus >= 200 && ep.httpStatus < 300)
+      .map((ep) => ({
+        tipo: ep.tipo,
+        url: ep.url,
+        httpStatus: ep.httpStatus,
+      }));
+    const respondingUrl = respondingUrls.length > 0 ? respondingUrls[respondingUrls.length - 1].url : null;
+
+    const httpStatus = transferAttempt && !batchAttempt
+      ? transferRes.statusCode
+      : batchAttempt && !transferAttempt
+        ? batchRes.statusCode
+        : transferOk && !batchOk
+          ? transferRes.statusCode
+          : batchOk && !transferOk
+            ? batchRes.statusCode
+            : (transferRes?.statusCode || batchRes?.statusCode || 500);
+
+    let exactBbJson;
+    if (batchAttempt && transferAttempt) {
+      exactBbJson = {
+        respondingUrls,
+        lote: {
+          url: batchAttempt.url,
+          httpStatus: batchRes.statusCode,
+          payload: batchAttempt.exactJson,
+        },
+        pagamentoPix: {
+          url: transferAttempt.url,
+          httpStatus: transferRes.statusCode,
+          payload: transferAttempt.exactJson,
+        },
+      };
+    } else if (transferAttempt) {
+      exactBbJson = transferAttempt.exactJson;
+    } else if (batchAttempt) {
+      exactBbJson = batchAttempt.exactJson;
+    } else {
+      exactBbJson = { httpStatus };
+    }
 
     const evalStatus = evaluatePagamentosStatus({
-      batchData: batchRes?.data || null,
-      transferData: transferRes?.data || null,
+      batchData: batchAttempt?.ok ? batchRes?.data : (batchRes?.data || null),
+      transferData: transferAttempt?.ok ? transferRes?.data : (transferRes?.data || null),
       httpOk: ok,
       httpStatus,
       stage: 'query_batch',
@@ -1689,15 +1844,17 @@ async function queryPagamentosBatchStatus(params = {}) {
             mov.bbPagamentosContrato = config.contrato;
             if (rawReqId) mov.bbPagamentosProtocol = rawReqId;
             if (rawIdentificador) mov.bbPagamentosIdentificador = rawIdentificador;
+            if (respondingUrl) mov.bbPagamentosRespondingUrl = respondingUrl;
+            mov.bbStateDetail = evalStatus.bbStateDetail || mov.bbStateDetail;
             mov.updatedAt = new Date().toISOString();
             if (officialE2E) mov.endToEndId = officialE2E;
 
             if (evalStatus.isSettledInBB) {
-              mov.status = 'CONFIRMADO';
-              mov.bankStatus = 'LIQUIDADO_BANCO_DO_BRASIL';
+              mov.status = 'CONCLUIDO_PAGO_BB';
+              mov.bankStatus = 'CONCLUIDO_PAGO_BB';
               mov.settledAt = mov.settledAt || new Date().toISOString();
               mov.errorDetail = undefined;
-              mov.note = `Liquidado e confirmado via consulta Lote V1 (Global Exchange · App ${BB_PAG_APPLICATION_ID} · Contrato ${config.contrato} · Req ${rawReqId || '—'}${rawIdentificador ? ` · ID ${rawIdentificador}` : ''} · HTTP ${httpStatus}) | Liquidação direta sem trânsito por conta escrow`;
+              mov.note = `Transferência Concluída · Creditado na Conta Destino (Global Exchange · App ${BB_PAG_APPLICATION_ID} · Contrato ${config.contrato} · Req ${rawReqId || '—'}${rawIdentificador ? ` · ID ${rawIdentificador}` : ''} · HTTP ${httpStatus}${officialE2E ? ` · E2E ${officialE2E}` : ''}) | Liquidação direta sem trânsito por conta escrow`;
             } else if (evalStatus.isRejectedInBB) {
               mov.status = 'ERRO_BB';
               mov.bankStatus = 'ERRO_BANCO_DO_BRASIL';
@@ -1705,16 +1862,22 @@ async function queryPagamentosBatchStatus(params = {}) {
               mov.errorDetail = evalStatus.rejectionReason;
               mov.note = `Rejeição/Devolução confirmada pelo BB (Contrato ${config.contrato} · Req ${rawReqId || '—'} · HTTP ${httpStatus}): ${evalStatus.rejectionReason}`;
             } else if (ok) {
-              mov.status = 'PROCESSADO_ALCADA_BB';
-              mov.bankStatus = 'PROCESSADO_ALCADA_BB';
+              mov.status = 'PROCESSANDO_LOTE_BB';
+              mov.bankStatus = 'PROCESSANDO_LOTE_BB';
               mov.settledAt = undefined;
               mov.errorDetail = undefined;
-              mov.note = `Processando Lote BB (Contrato ${config.contrato} · Req ${rawReqId || '—'}${rawIdentificador ? ` · ID ${rawIdentificador}` : ''} · estadoRequisicao: ${evalStatus.estadoRequisicao ?? '—'}${evalStatus.estadoPagamento ? ` · ${evalStatus.estadoPagamento}` : ''} · HTTP ${httpStatus})`;
+              mov.note = `${evalStatus.bbStateDetail || 'Processando Lote / Aguardando Liquidação Destino'} (Contrato ${config.contrato} · Req ${rawReqId || '—'}${rawIdentificador ? ` · ID ${rawIdentificador}` : ''} · HTTP ${httpStatus})`;
             }
 
             const ledgerEntry = data.ledger.find((l) => l.txid === cleanTxid);
-            if (ledgerEntry && evalStatus.isSettledInBB) {
-              ledgerEntry.status = `Liquidado Global Exchange · BB Pagamentos V1 (Contrato ${config.contrato} · Req ${rawReqId || rawIdentificador})`;
+            if (ledgerEntry) {
+              if (evalStatus.isSettledInBB) {
+                ledgerEntry.status = `Transferência Concluída · Creditado na Conta Destino (Contrato ${config.contrato} · Req ${rawReqId || rawIdentificador})`;
+              } else if (evalStatus.isRejectedInBB) {
+                ledgerEntry.status = `Rejeição/Ocorrência BB (Contrato ${config.contrato} · Req ${rawReqId || rawIdentificador})`;
+              } else if (ok) {
+                ledgerEntry.status = `Processando Lote / Aguardando Liquidação Destino (Contrato ${config.contrato} · Req ${rawReqId || rawIdentificador})`;
+              }
             }
 
             writeGxDataAtomic(data);
@@ -1725,7 +1888,12 @@ async function queryPagamentosBatchStatus(params = {}) {
       });
     }
 
-    const displayEndpoint = [batchDisplayUrl, transferDisplayUrl].filter(Boolean).join('  |  ');
+    const batchDisplayUrl = batchAttempt?.url || '';
+    const transferDisplayUrl = transferAttempt?.url || '';
+    const displayEndpoint =
+      respondingUrls.length > 0
+        ? respondingUrls.map((r) => r.url).join('  |  ')
+        : [batchDisplayUrl, transferDisplayUrl].filter(Boolean).join('  |  ');
 
     return {
       success: ok && !evalStatus.isRejectedInBB,
@@ -1740,6 +1908,8 @@ async function queryPagamentosBatchStatus(params = {}) {
       numeroContratoPagamento: config.numeroContratoPagamento,
       oauthUrl: oauthResult.oauthUrl,
       endpoint: displayEndpoint,
+      respondingUrl,
+      respondingUrls,
       batchEndpoint: batchDisplayUrl || undefined,
       transferQueryEndpoint: transferDisplayUrl || undefined,
       queriedEndpoints,
@@ -1747,7 +1917,9 @@ async function queryPagamentosBatchStatus(params = {}) {
       protocolo: rawReqId || undefined,
       identificadorPagamento: rawIdentificador || undefined,
       estadoRequisicao: evalStatus.estadoRequisicao,
+      codigoEstado: evalStatus.codigoEstado ?? undefined,
       estadoPagamento: evalStatus.estadoPagamento || undefined,
+      bbStateDetail: evalStatus.bbStateDetail || undefined,
       isSettledInBB: evalStatus.isSettledInBB,
       isProcessingInBB: evalStatus.isProcessingInBB,
       isRejectedInBB: evalStatus.isRejectedInBB,
@@ -1756,11 +1928,11 @@ async function queryPagamentosBatchStatus(params = {}) {
       bbResponse: exactBbJson,
       raw: transferRes?.raw || batchRes?.raw || '',
       message: evalStatus.isSettledInBB
-        ? `Liquidação confirmada no Banco do Brasil (HTTP ${httpStatus} · Contrato ${config.contrato}${evalStatus.estadoPagamento ? ` · ${evalStatus.estadoPagamento}` : ''}).`
+        ? `Transferência Concluída · Creditado na Conta Destino (HTTP ${httpStatus} · Contrato ${config.contrato}${evalStatus.estadoPagamento ? ` · ${evalStatus.estadoPagamento}` : ''}${officialE2E ? ` · E2E ${officialE2E}` : ''}).`
         : evalStatus.isRejectedInBB
-          ? `Rejeição/Erro informado pelo Banco do Brasil (HTTP ${httpStatus} · Contrato ${config.contrato}): ${evalStatus.rejectionReason}`
+          ? `Ocorrência/Rejeição informada pelo Banco do Brasil (HTTP ${httpStatus} · Contrato ${config.contrato}): ${evalStatus.rejectionReason}`
           : ok
-            ? `Lote em processamento no Banco do Brasil (HTTP ${httpStatus} · estadoRequisicao: ${evalStatus.estadoRequisicao ?? '—'}${evalStatus.estadoPagamento ? ` · ${evalStatus.estadoPagamento}` : ''}).`
+            ? `${evalStatus.bbStateDetail || 'Processando Lote / Aguardando Liquidação Destino'} (HTTP ${httpStatus}${respondingUrl ? ` · ${respondingUrl}` : ''}).`
             : `Banco do Brasil retornou HTTP ${httpStatus} ao consultar o Lote ${rawReqId || rawIdentificador}.`,
     };
   } catch (err) {
@@ -1780,9 +1952,11 @@ async function queryPagamentosBatchStatus(params = {}) {
       operatorName: BB_PAG_OPERATOR_NAME,
       apiName: config.apiName,
       contrato: config.contrato,
-      endpoint: [batchDisplayUrl, transferDisplayUrl].filter(Boolean).join('  |  ') || config.transferEndpoint,
-      batchEndpoint: batchDisplayUrl || undefined,
-      transferQueryEndpoint: transferDisplayUrl || undefined,
+      endpoint: [batchAttempt?.url, transferAttempt?.url].filter(Boolean).join('  |  ') || config.transferEndpoint,
+      respondingUrl: null,
+      respondingUrls: [],
+      batchEndpoint: batchAttempt?.url || undefined,
+      transferQueryEndpoint: transferAttempt?.url || undefined,
       queriedEndpoints,
       txid: cleanTxid || undefined,
       protocolo: rawReqId || undefined,

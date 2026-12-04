@@ -62,20 +62,27 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               Status: CRÉDITO DE ESTORNO LIQUIDADO NA CUSTÓDIA
             </div>
           ) : movement.type === 'SAQUE BANCÁRIO' || movement.type === 'TRANSFERÊNCIA PIX BB' ? (
-            movement.bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL' || movement.status === 'CONFIRMADO' ? (
+            movement.status === 'CONCLUIDO_PAGO_BB' ||
+            movement.bankStatus === 'CONCLUIDO_PAGO_BB' ||
+            movement.bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL' ||
+            movement.status === 'CONFIRMADO' ? (
               <div className="inline-flex items-center gap-1 text-[11px] font-bold text-[#02c076] mt-2 bg-[#02c076]/10 px-2.5 py-0.5 rounded border border-[#02c076]/20">
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                Status: CONCLUÍDO / PAGO NO BANCO DO BRASIL
+                Status: CONCLUÍDO / PAGO BB · CREDITADO NA CONTA DESTINO
               </div>
             ) : movement.status === 'ERRO_BB' || movement.bankStatus === 'ERRO_BANCO_DO_BRASIL' || Boolean(movement.errorDetail) ? (
               <div className="inline-flex items-center gap-1 text-[11px] font-bold text-[#cf304a] mt-2 bg-[#cf304a]/10 px-2.5 py-0.5 rounded border border-[#cf304a]/30">
                 <ShieldCheck className="w-3.5 h-3.5 text-[#cf304a]" />
                 Status: ESTORNADO / ERRO BANCO DO BRASIL
               </div>
-            ) : movement.status === 'PROCESSADO_ALCADA_BB' || movement.bankStatus === 'PROCESSADO_ALCADA_BB' || Boolean(movement.bbPagamentosProtocol) ? (
+            ) : movement.status === 'PROCESSANDO_LOTE_BB' ||
+              movement.bankStatus === 'PROCESSANDO_LOTE_BB' ||
+              movement.status === 'PROCESSADO_ALCADA_BB' ||
+              movement.bankStatus === 'PROCESSADO_ALCADA_BB' ||
+              Boolean(movement.bbPagamentosProtocol) ? (
               <div className="inline-flex items-center gap-1 text-[11px] font-bold text-[#38bdf8] mt-2 bg-[#38bdf8]/10 px-2.5 py-0.5 rounded border border-[#38bdf8]/30">
                 <ShieldCheck className="w-3.5 h-3.5 text-[#38bdf8]" />
-                Status: PROCESSANDO LOTE BB (AGUARDANDO LIQUIDAÇÃO FINAL)
+                Status: PROCESSANDO LOTE / AGUARDANDO LIQUIDAÇÃO DESTINO
               </div>
             ) : (
               <div className="inline-flex items-center gap-1 text-[11px] font-bold text-[#f0b90b] mt-2 bg-[#f0b90b]/10 px-2.5 py-0.5 rounded border border-[#f0b90b]/30">
@@ -191,6 +198,11 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   Identificador Pagamento BB: <strong className="text-[#38bdf8]">{movement.bbPagamentosIdentificador}</strong>
                 </div>
               )}
+              {movement.bbStateDetail && (
+                <div className="text-[11px] font-mono text-[#38bdf8]">
+                  Estado Real BB: <strong>{movement.bbStateDetail}</strong>
+                </div>
+              )}
               {movement.errorDetail && (
                 <div className="text-[11px] font-mono text-[#cf304a]">
                   Motivo / Ocorrência BB: <strong>{movement.errorDetail}</strong>
@@ -211,7 +223,11 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               <strong className="text-[#38bdf8] block mb-0.5">Nota de Estorno da Conta Individual:</strong>
               Esta ordem de saque foi estornada. O valor integral de R$ {movement.value.toFixed(2)} foi restituído de imediato para o Saldo Real com Liquidez do cliente na Global Exchange. {movement.note || ''}
             </div>
-          ) : (movement.type === 'SAQUE BANCÁRIO' || movement.type === 'TRANSFERÊNCIA PIX BB') && movement.bankStatus !== 'LIQUIDADO_BANCO_DO_BRASIL' && movement.status !== 'CONFIRMADO' ? (
+          ) : (movement.type === 'SAQUE BANCÁRIO' || movement.type === 'TRANSFERÊNCIA PIX BB') &&
+            movement.status !== 'CONCLUIDO_PAGO_BB' &&
+            movement.bankStatus !== 'CONCLUIDO_PAGO_BB' &&
+            movement.bankStatus !== 'LIQUIDADO_BANCO_DO_BRASIL' &&
+            movement.status !== 'CONFIRMADO' ? (
             <div className="p-2.5 bg-[#f0b90b]/10 border border-[#f0b90b]/30 rounded text-[11px] text-[#eaecef] leading-relaxed">
               <strong className="text-[#f0b90b] block mb-0.5">Nota Operacional Global Exchange (Liquidação Direta · Contrato 29076):</strong>
               O montante foi debitado diretamente da conta individual do cliente na Global Exchange (PF/PJ), sem trânsito por conta escrow, e aguarda a liquidação final para a chave Pix ou conta escolhida pelo cliente via GX PAGAMENTOS (App 300132). Caso deseje, você pode solicitar o estorno imediato no painel.

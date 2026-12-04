@@ -1153,10 +1153,11 @@ export async function executeInstantPixWithdrawalAPI(params: {
   // Se a operação já foi registrada no storage local pelo chamador (params.txid fornecido),
   // apenas atualizamos status de liquidação se recebido do backend
   if (params.txid) {
-    if (backendResult?.isDirectBbApi && backendResult?.endToEndId) {
+    if (backendResult?.isSettledInBB === true && backendResult?.endToEndId) {
       StorageService.confirmWithdrawalSettlement({
         txid: params.txid,
         officialEndToEndId: backendResult.endToEndId,
+        bbStateDetail: backendResult?.bbStateDetail,
       });
     }
     return {
@@ -1175,10 +1176,10 @@ export async function executeInstantPixWithdrawalAPI(params: {
     clientDocument: params.recipientDoc,
     txid: backendResult?.txid,
     endToEndId: backendResult?.endToEndId,
-    isDirectBbApi: backendResult?.isDirectBbApi || false,
+    isDirectBbApi: backendResult?.isSettledInBB === true,
     bankStatus:
       backendResult?.apiStatus ||
-      (backendResult?.isDirectBbApi ? 'LIQUIDADO_BANCO_DO_BRASIL' : 'AGUARDANDO_ALCADA_BB'),
+      (backendResult?.isSettledInBB === true ? 'CONCLUIDO_PAGO_BB' : 'AGUARDANDO_ALCADA_BB'),
     errorDetail: backendResult?.apiErrorDetail,
   });
 
@@ -1298,11 +1299,30 @@ export async function retryWithdrawalAPI(params: {
     });
     const data = await parseSafeJson<any>(res);
     if (res.ok && data?.success) {
-      StorageService.confirmWithdrawalSettlement({
+      if (data?.isSettledInBB === true) {
+        StorageService.confirmWithdrawalSettlement({
+          txid: params.txid,
+          officialEndToEndId: data?.endToEndId || undefined,
+          bbPagamentosProtocol: data?.protocolo ? String(data.protocolo) : undefined,
+          bbPagamentosIdentificador: data?.identificadorPagamento ? String(data.identificadorPagamento) : undefined,
+          bbStateDetail: data?.bbStateDetail,
+          notes: 'Transferência Concluída · Creditado na Conta Destino (Retentativa BB)',
+        });
+        return { success: true, message: data.message || 'Transferência Concluída · Creditado na Conta Destino!' };
+      }
+      StorageService.markWithdrawalProcessingInBB({
         txid: params.txid,
-        notes: 'Liquidado via retentativa na API oficial Banco do Brasil',
+        bbPagamentosHttpStatus: Number(data?.httpStatus || res.status),
+        bbPagamentosResponse: data?.bbResponse,
+        bbPagamentosProtocol: data?.protocolo ? String(data.protocolo) : undefined,
+        bbPagamentosIdentificador: data?.identificadorPagamento ? String(data.identificadorPagamento) : undefined,
+        bbStateDetail: data?.bbStateDetail || 'Processando Lote / Aguardando Liquidação Destino',
+        notes: data?.message || 'Lote enviado ao BB (Processando Lote / Aguardando Liquidação Destino)',
       });
-      return { success: true, message: data.message || 'Liquidado no Banco do Brasil com sucesso!' };
+      return {
+        success: true,
+        message: data.message || 'Lote enviado para processamento no Banco do Brasil (Processando Lote / Aguardando Liquidação Destino).',
+      };
     }
     return {
       success: false,
@@ -1482,17 +1502,28 @@ export interface PagamentosTransferResult {
   liquidationMode?: string;
   missingParams?: string[];
   estadoRequisicao?: any;
+  codigoEstado?: string | number;
   estadoPagamento?: string;
+  bbStateDetail?: string;
   isSettledInBB?: boolean;
   isProcessingInBB?: boolean;
   isRejectedInBB?: boolean;
   rejectionReason?: string;
+  autoTrackingScheduled?: boolean;
+  autoTrackingDelayMs?: number;
+  respondingUrl?: string | null;
+  respondingUrls?: Array<{
+    tipo: string;
+    url: string;
+    httpStatus: number;
+  }>;
   batchEndpoint?: string;
   transferQueryEndpoint?: string;
   queriedEndpoints?: Array<{
     tipo: string;
     url: string;
     httpStatus: number;
+    matched200?: boolean;
     bbResponse: any;
   }>;
   bbResponse: any;
@@ -1612,8 +1643,10 @@ export async function executePagamentosPixTransferAPI(params: {
           bbPagamentosContrato: resolvedContrato,
           bbPagamentosProtocol: resolvedProtocol,
           bbPagamentosIdentificador: resolvedIdentificador ? String(resolvedIdentificador) : undefined,
+          bbStateDetail: data?.bbStateDetail,
+          codigoEstado: data?.codigoEstado,
           operatorEmail: params.operatorEmail,
-          notes: `Liquidado via Global Exchange · GX PAGAMENTOS (App 300132 · Contrato ${resolvedContrato} · Req ${resolvedProtocol || '—'} · HTTP ${httpStatus}) · Origem: ${data?.origemConta || 'Conta Individual Cliente Global Exchange (PF/PJ)'} -> Destino: ${data?.destinoEscolhido || params.pixKey} (Liquidação direta sem trânsito por conta escrow)`,
+          notes: `Transferência Concluída · Creditado na Conta Destino (Global Exchange · App 300132 · Contrato ${resolvedContrato} · Req ${resolvedProtocol || '—'} · HTTP ${httpStatus}) · Origem: ${data?.origemConta || 'Conta Individual Cliente Global Exchange (PF/PJ)'} -> Destino: ${data?.destinoEscolhido || params.pixKey}`,
         });
       } else if (ok && !data?.isRejectedInBB) {
         StorageService.markWithdrawalProcessingInBB({
@@ -1624,7 +1657,9 @@ export async function executePagamentosPixTransferAPI(params: {
           bbPagamentosContrato: resolvedContrato,
           bbPagamentosProtocol: resolvedProtocol,
           bbPagamentosIdentificador: resolvedIdentificador ? String(resolvedIdentificador) : undefined,
-          notes: `Lote recepcionado pelo Banco do Brasil (Global Exchange · App 300132 · Contrato ${resolvedContrato} · Req ${resolvedProtocol || '—'}${resolvedIdentificador ? ` · ID ${resolvedIdentificador}` : ''} · estadoRequisicao: ${data?.estadoRequisicao ?? '1'} · HTTP ${httpStatus}) — Processando Lote BB`,
+          bbStateDetail: data?.bbStateDetail || `Processando Lote / Aguardando Liquidação Destino (estadoRequisicao: ${data?.estadoRequisicao ?? '1'})`,
+          codigoEstado: data?.codigoEstado,
+          notes: `Processando Lote / Aguardando Liquidação Destino (Global Exchange · App 300132 · Contrato ${resolvedContrato} · Req ${resolvedProtocol || '—'}${resolvedIdentificador ? ` · ID ${resolvedIdentificador}` : ''} · estadoRequisicao: ${data?.estadoRequisicao ?? '1'} · HTTP ${httpStatus})`,
         });
       } else if (data?.isRejectedInBB || httpStatus >= 400) {
         StorageService.markWithdrawalErrorInBB({
@@ -1635,6 +1670,8 @@ export async function executePagamentosPixTransferAPI(params: {
           bbPagamentosContrato: resolvedContrato,
           bbPagamentosProtocol: resolvedProtocol,
           bbPagamentosIdentificador: resolvedIdentificador ? String(resolvedIdentificador) : undefined,
+          bbStateDetail: data?.bbStateDetail || data?.rejectionReason || data?.message,
+          codigoEstado: data?.codigoEstado,
           notes: `Falha/Rejeição BB Pagamentos V1 (Contrato ${resolvedContrato} · HTTP ${httpStatus}): ${data?.rejectionReason || data?.message || 'Erro no lote'}`,
         });
       }
@@ -1658,11 +1695,15 @@ export async function executePagamentosPixTransferAPI(params: {
       protocolo: resolvedProtocol,
       identificadorPagamento: resolvedIdentificador ? String(resolvedIdentificador) : undefined,
       estadoRequisicao: data?.estadoRequisicao,
+      codigoEstado: data?.codigoEstado,
       estadoPagamento: data?.estadoPagamento,
+      bbStateDetail: data?.bbStateDetail,
       isSettledInBB: Boolean(data?.isSettledInBB),
       isProcessingInBB: Boolean(data?.isProcessingInBB ?? (ok && !data?.isSettledInBB && !data?.isRejectedInBB)),
       isRejectedInBB: Boolean(data?.isRejectedInBB),
       rejectionReason: data?.rejectionReason,
+      autoTrackingScheduled: Boolean(data?.autoTrackingScheduled),
+      autoTrackingDelayMs: data?.autoTrackingDelayMs,
       endToEndId: data?.endToEndId,
       origemConta: data?.origemConta,
       destinoEscolhido: data?.destinoEscolhido,

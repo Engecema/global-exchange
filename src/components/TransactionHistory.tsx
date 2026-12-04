@@ -578,16 +578,31 @@ export const TransactionHistory: React.FC<TransactionHistoryProps> = ({
                             className={`text-[9px] font-bold px-1.5 py-0.5 rounded border ${
                               m.status === 'ESTORNADO' || m.bankStatus === 'ESTORNADO_CUSTODIA'
                                 ? 'bg-[#38bdf8]/10 text-[#38bdf8] border-[#38bdf8]/30'
-                                : m.bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL' || m.status === 'CONFIRMADO'
+                                : m.status === 'CONCLUIDO_PAGO_BB' ||
+                                  m.bankStatus === 'CONCLUIDO_PAGO_BB' ||
+                                  m.bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL' ||
+                                  m.status === 'CONFIRMADO'
                                 ? 'bg-[#02c076]/10 text-[#02c076] border-[#02c076]/30'
+                                : m.status === 'ERRO_BB' || m.bankStatus === 'ERRO_BANCO_DO_BRASIL'
+                                ? 'bg-[#cf304a]/10 text-[#cf304a] border-[#cf304a]/30'
                                 : 'bg-[#f0b90b]/10 text-[#f0b90b] border-[#f0b90b]/30'
                             }`}
                           >
                             {m.status === 'ESTORNADO' || m.bankStatus === 'ESTORNADO_CUSTODIA'
                               ? 'ESTORNADO'
-                              : m.bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL' || m.status === 'CONFIRMADO'
-                              ? 'LIQUIDADO BB'
-                              : 'ALÇADA BB PJ'}
+                              : m.status === 'CONCLUIDO_PAGO_BB' ||
+                                m.bankStatus === 'CONCLUIDO_PAGO_BB' ||
+                                m.bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL' ||
+                                m.status === 'CONFIRMADO'
+                              ? 'CONCLUÍDO / PAGO BB'
+                              : m.status === 'ERRO_BB' || m.bankStatus === 'ERRO_BANCO_DO_BRASIL'
+                              ? 'ERRO / OCORRÊNCIA BB'
+                              : m.status === 'PROCESSANDO_LOTE_BB' ||
+                                m.bankStatus === 'PROCESSANDO_LOTE_BB' ||
+                                m.status === 'PROCESSADO_ALCADA_BB' ||
+                                m.bankStatus === 'PROCESSADO_ALCADA_BB'
+                              ? 'PROCESSANDO LOTE BB'
+                              : 'PENDENTE LIBERAÇÃO BB'}
                           </span>
                         )}
                       </div>

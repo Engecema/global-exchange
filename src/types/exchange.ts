@@ -64,7 +64,9 @@ export interface Movement {
     | 'CONFIRMADO'
     | 'PENDENTE'
     | 'PENDENTE_LIBERACAO_BB'
+    | 'PROCESSANDO_LOTE_BB'
     | 'PROCESSADO_ALCADA_BB'
+    | 'CONCLUIDO_PAGO_BB'
     | 'LIQUIDADO_BANCO_DO_BRASIL'
     | 'ERRO_BB'
     | 'CANCELADO'
@@ -87,12 +89,15 @@ export interface Movement {
   cancelledAt?: string;
   refundedAt?: string;
   errorDetail?: string;
+  bbStateDetail?: string;
   bbPagamentosHttpStatus?: number;
   bbPagamentosResponse?: any;
   bbPagamentosContrato?: string;
   bbPagamentosConvenio?: string;
   bbPagamentosProtocol?: string;
   bbPagamentosIdentificador?: string;
+  bbPagamentosRespondingUrl?: string;
+  codigoEstado?: string | number;
   updatedAt?: string;
   clientDocument?: string;
   accountType?: 'PF' | 'PJ' | string;

@@ -3797,7 +3797,11 @@ export function pixApiDevPlugin(): Plugin {
               if (mov.status === 'ESTORNADO' || mov.bankStatus === 'ESTORNADO_CUSTODIA') {
                 return sendJson(409, { success: false, error: 'Este saque já foi estornado anteriormente.' });
               }
-              if (mov.bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL') {
+              if (
+                mov.status === 'CONCLUIDO_PAGO_BB' ||
+                mov.bankStatus === 'CONCLUIDO_PAGO_BB' ||
+                mov.bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL'
+              ) {
                 return sendJson(409, { success: false, error: 'Saque já liquidado no Banco do Brasil não pode ser estornado automaticamente.' });
               }
 
@@ -3881,8 +3885,16 @@ export function pixApiDevPlugin(): Plugin {
             if (mov.status === 'ESTORNADO') {
               return sendJson(409, { success: false, error: 'Saque já estornado não pode ser marcado como liquidado.' });
             }
-            mov.status = 'CONFIRMADO';
-            mov.bankStatus = 'LIQUIDADO_BANCO_DO_BRASIL';
+            if (
+              mov.status === 'CONCLUIDO_PAGO_BB' ||
+              mov.bankStatus === 'CONCLUIDO_PAGO_BB' ||
+              mov.bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL'
+            ) {
+              return sendJson(409, { success: false, error: 'Saque já foi confirmado e liquidado anteriormente.' });
+            }
+            mov.status = 'CONCLUIDO_PAGO_BB';
+            mov.bankStatus = 'CONCLUIDO_PAGO_BB';
+            mov.bbStateDetail = 'Transferência Concluída · Baixa Manual Confirmada';
             if (officialEndToEndId) mov.endToEndId = officialEndToEndId;
             mov.settledAt = new Date().toISOString();
             mov.note = notes || 'Liquidado via Banco do Brasil';
