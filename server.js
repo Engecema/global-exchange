@@ -2723,19 +2723,7 @@ function verifyBBWebhookAuth(req) {
   return { authorized: true, hasConfiguredSecret: true };
 }
 
-app.all([
-  '/webhook/bb-pix',
-  '/api/webhook/bb-pix',
-  '/api/webhook/pagamentos',
-  '/api/webhook/pix',
-  '/pix/webhook',
-  '/api/webhook/bb',
-  '/api/webhook',
-  '/webhook/pix',
-  '/webhook/pagamentos',
-  '/webhook/bb',
-  '/webhook',
-], async (req, res) => {
+async function handleBBPixWebhook(req, res) {
   const config = getBBConfig();
   const contractStr = pixService.normalizeBBContractNumber
     ? pixService.normalizeBBContractNumber(config.numeroContrato || '99069', '99069')
@@ -2745,7 +2733,7 @@ app.all([
   const webhookIdentificador = pixService.normalizeBBContractNumber
     ? pixService.normalizeBBContractNumber(config.webhookIdentificador || contractStr || '99069', contractStr)
     : contractStr;
-  const webhookCallbackUrl = config.webhookCallbackUrl || process.env.BB_WEBHOOK_CALLBACK_URL || 'https://global-exchange-zecy.onrender.com/api/webhook/pix';
+  const webhookCallbackUrl = config.webhookCallbackUrl || process.env.BB_WEBHOOK_CALLBACK_URL || 'https://global-exchange-zecy.onrender.com/webhook/bb-pix';
   const corporateName = String(config.corporateName || 'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA').trim();
   const companyCnpj = String(config.companyCnpj || '05368602000110').trim();
   const applicationId = pixService.normalizeBBApplicationId
@@ -2819,7 +2807,10 @@ app.all([
   }
 
   const reqPathClean = (req.path || req.url || '').split('?')[0];
-  const isBBPixPublicWebhook = reqPathClean === '/webhook/bb-pix' || reqPathClean === '/api/webhook/bb-pix';
+  const isBBPixPublicWebhook =
+    reqPathClean === '/webhook/bb-pix' ||
+    reqPathClean === '/api/webhook/bb-pix' ||
+    reqPathClean === '/api/webhook/pix';
   const headerSecret = String(req.headers['x-webhook-secret'] || req.headers['x-bb-webhook-secret'] || req.headers['x-bitx-secret'] || '').trim();
   const bearerToken = String(req.headers['authorization'] || '').match(/^Bearer\s+(\S+)$/i)?.[1]?.trim() || '';
   const hasExplicitAuthMaterial = hasQueryTokenParam || Boolean(headerSecret || bearerToken);
@@ -3034,7 +3025,21 @@ app.all([
       gxApplicationId: applicationId,
     });
   }
-});
+}
+
+app.all([
+  '/webhook/bb-pix',
+  '/api/webhook/pix',
+  '/api/webhook/bb-pix',
+  '/api/webhook/pagamentos',
+  '/pix/webhook',
+  '/api/webhook/bb',
+  '/api/webhook',
+  '/webhook/pix',
+  '/webhook/pagamentos',
+  '/webhook/bb',
+  '/webhook',
+], handleBBPixWebhook);
 
 // =========================================================================
 // 2. CRIAÇÃO DE COBRANÇA PIX COM VÍNCULO AO CLIENTE
@@ -3525,7 +3530,7 @@ app.get('/api/pix/diagnostics', async (_req, res) => {
   const appName = pub.applicationName || 'GX PIX28 I99069';
   const rawIdent = String(config.webhookIdentificador || contractStr || '99069').trim();
   const webhookIdentificador = !rawIdent || rawIdent === '306878' ? contractStr : rawIdent;
-  const webhookCallbackUrl = pub.webhookCallbackUrl || 'https://global-exchange-zecy.onrender.com/api/webhook/pix';
+  const webhookCallbackUrl = pub.webhookCallbackUrl || 'https://global-exchange-zecy.onrender.com/webhook/bb-pix';
   const resolvedPixBase = pub.endpoints?.pixBaseUrl || (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2');
   const bankWebhooksUrl = pub.endpoints?.webhooksUrl || `${resolvedPixBase}/webhook/05368602000110`;
   const webhookSecretConfigured = Boolean(pub.webhookSecretConfigured);
@@ -4315,7 +4320,7 @@ app.post(['/api/pix/webhook/generate-test', '/api/webhook/generate-test'], async
   if (webhookSecret) {
     try {
       const localPort = req.socket?.localPort || process.env.PORT || 3000;
-      const dispatchUrl = `http://127.0.0.1:${localPort}/api/webhook/pix?token=${encodeURIComponent(webhookSecret)}`;
+      const dispatchUrl = `http://127.0.0.1:${localPort}/webhook/bb-pix?token=${encodeURIComponent(webhookSecret)}`;
       const dispatchRes = await fetch(dispatchUrl, {
         method: 'POST',
         headers: {
@@ -5003,7 +5008,7 @@ app.get('*', (_req, res) => {
 
 app.listen(PORT, HOST, () => {
   console.log(`Global Exchange API & Frontend rodando em http://${HOST}:${PORT}`);
-  console.log(`Endpoint Webhook Pix BB: http://${HOST}:${PORT}/api/webhook/pix`);
+  console.log(`Endpoint Webhook Pix BB: http://${HOST}:${PORT}/webhook/bb-pix`);
 
   // Disparo periódico e contínuo de sincronização da cotação e dólar dinâmico com a BitX Core
   const syncRatesPeriodically = async () => {

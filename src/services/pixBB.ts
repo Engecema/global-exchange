@@ -9,7 +9,7 @@
  *   - Gateway BB: https://api.bb.com.br
  *   - OAuth 2.0: https://oauth.bb.com.br/oauth/token
  *   - Pix (V2): https://api-pix.bb.com.br/pix/v2
- *   - Webhook Pix (V2): https://global-exchange-zecy.onrender.com/api/webhook/pix (Evento: PIX)
+ *   - Webhook Pix (V2): https://global-exchange-zecy.onrender.com/webhook/bb-pix (Evento: PIX)
  */
 
 import { StorageService } from './storage';
@@ -77,7 +77,7 @@ export const PIX_BB_CONFIG: PixBBConfig = {
   apiEndpoint: "https://api.bb.com.br",
   pagamentosEndpoint: "https://api-pix.bb.com.br/pix/v2",
   webhooksEndpoint: "https://api-pix.bb.com.br/pix/v2/webhook/05368602000110",
-  webhookCallbackUrl: "https://global-exchange-zecy.onrender.com/api/webhook/pix",
+  webhookCallbackUrl: "https://global-exchange-zecy.onrender.com/webhook/bb-pix",
   scope: "cob.write cob.read pix.write pix.read",
   applicationId: "306878",
   gxApplicationId: "306878",
@@ -893,7 +893,7 @@ export function normalizeBBApplicationName(name?: string | null): string {
   return str;
 }
 
-export const EXCLUSIVE_BB_WEBHOOK_URL = 'https://global-exchange-zecy.onrender.com/api/webhook/pix';
+export const EXCLUSIVE_BB_WEBHOOK_URL = 'https://global-exchange-zecy.onrender.com/webhook/bb-pix';
 
 /**
  * API: Cadastra URL do Webhook no Banco do Brasil utilizando ID de aplicação 306878 (Contrato / Identificador: 99069)

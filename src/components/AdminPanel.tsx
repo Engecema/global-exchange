@@ -202,7 +202,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [bbScope, setBbScope] = useState<string>('cob.write cob.read pix.write pix.read');
   const [bbApplicationId, setBbApplicationId] = useState<string>('306878');
   const [bbApplicationName, setBbApplicationName] = useState<string>('GX PIX28 I99069');
-  const [webhookUrlInput, setWebhookUrlInput] = useState<string>('https://global-exchange-zecy.onrender.com/api/webhook/pix');
+  const [webhookUrlInput, setWebhookUrlInput] = useState<string>('https://global-exchange-zecy.onrender.com/webhook/bb-pix');
   const [bbWebhooksUrl, setBbWebhooksUrl] = useState<string>('https://api-pix.bb.com.br/pix/v2/webhook/05368602000110');
   const [bbContractNumber, setBbContractNumber] = useState<string>('99069');
 
@@ -507,7 +507,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             diag.webhookCallbackUrl ||
             diag.endpoints?.webhookCallbackUrl ||
             diag.webhook?.webhookCallbackUrl ||
-            'https://global-exchange-zecy.onrender.com/api/webhook/pix'
+            'https://global-exchange-zecy.onrender.com/webhook/bb-pix'
           );
         }
         if (diag.numeroContrato || diag.contractNumber || diag.bbContractId) {
@@ -3540,7 +3540,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <div>
                     <span className="text-[10px] text-[#848e9c] block font-mono">BB_WEBHOOK_CALLBACK_URL:</span>
                     <span className="font-mono font-bold text-[#02c076] text-[10px] break-all">
-                      {webhookUrlInput || 'https://global-exchange-zecy.onrender.com/api/webhook/pix'}
+                      {webhookUrlInput || 'https://global-exchange-zecy.onrender.com/webhook/bb-pix'}
                     </span>
                   </div>
                   <div>
@@ -3577,7 +3577,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-3 gap-2 font-mono text-[11px]">
                 <div className="p-2 bg-[#1e2329] rounded border border-[#2f343b]">
                   <span className="text-[#848e9c] text-[10px] block">1. URL Callback (BB_WEBHOOK_CALLBACK_URL):</span>
-                  <span className="text-[#02c076] select-all break-all">{webhookUrlInput || 'https://global-exchange-zecy.onrender.com/api/webhook/pix'}</span>
+                  <span className="text-[#02c076] select-all break-all">{webhookUrlInput || 'https://global-exchange-zecy.onrender.com/webhook/bb-pix'}</span>
                 </div>
                 <div className="p-2 bg-[#1e2329] rounded border border-[#2f343b]">
                   <span className="text-[#848e9c] text-[10px] block">2. API / Evento:</span>
@@ -3627,7 +3627,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    navigator.clipboard.writeText(webhookUrlInput.trim() || 'https://global-exchange-zecy.onrender.com/api/webhook/pix');
+                    navigator.clipboard.writeText(webhookUrlInput.trim() || 'https://global-exchange-zecy.onrender.com/webhook/bb-pix');
                     showFeedback('success', 'URL do Webhook copiada!');
                   }}
                   className="px-3 py-1.5 bg-[#1e2329] hover:bg-[#2b3139] text-[#eaecef] border border-[#2f343b] rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1"
@@ -3805,7 +3805,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
                   <div className="space-y-1">
                     <label className="text-[11px] text-[#848e9c] font-medium block">
-                      Conteúdo JSON Recebido pelo Endpoint /api/webhook/pix:
+                      Conteúdo JSON Recebido pelo Endpoint /webhook/bb-pix:
                     </label>
                     <pre className="p-3 bg-[#0b0e11] border border-[#2f343b] rounded-lg text-xs font-mono text-[#02c076] overflow-x-auto max-h-72 select-all">
                       {JSON.stringify(

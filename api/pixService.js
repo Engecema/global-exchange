@@ -218,9 +218,9 @@ function resolveBBWebhooksEndpoint(isHomolog, candidate, _pixBaseUrl, pixKey) {
 function getCanonicalWebhookCallbackUrl() {
   const pub = (process.env.GX_PUBLIC_URL || '').trim().replace(/\/+$/, '');
   if (pub && /^https:\/\//i.test(pub)) {
-    return `${pub}/api/webhook/pix`;
+    return `${pub}/webhook/bb-pix`;
   }
-  return 'https://global-exchange-zecy.onrender.com/api/webhook/pix';
+  return 'https://global-exchange-zecy.onrender.com/webhook/bb-pix';
 }
 
 function sanitizeWebhookCallbackUrl(url) {
