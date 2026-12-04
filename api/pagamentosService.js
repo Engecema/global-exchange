@@ -1699,7 +1699,7 @@ async function executeResilientBBGetCandidates({ candidates, accessToken, gwAppK
  *    - Primária:  GET /pagamentos-lote/v1/lotes-transferencias-pix/{numeroRequisicao}/solicitacao
  *    - Fallback:  GET /pagamentos-lote/v1/solicitacoes-transferencias-pix/{numeroRequisicao}
  * 2) Pagamento individual até a conta destino (escopo pagamentos-lote.transferencias-pix-info):
- *    - Oficial:   GET /pagamentos-lote/v1/pagamentos-pix/{identificadorPagamento}
+ *    - Oficial:   GET https://api-ip.bb.com.br/pagamentos-lote/v1/transferencias-pix/{identificadorPagamento}
  */
 async function queryPagamentosBatchStatus(params = {}) {
   const config = getPagamentosConfig();
@@ -1824,7 +1824,7 @@ async function queryPagamentosBatchStatus(params = {}) {
       const transferCandidates = [
         {
           tipo: 'PAGAMENTO_PIX',
-          url: `https://${baseTransferUrl.hostname}${v1RootPath}/pagamentos-pix/${encodedId}`,
+          url: `https://${baseTransferUrl.hostname}${v1RootPath}/transferencias-pix/${encodedId}`,
         },
       ];
 
