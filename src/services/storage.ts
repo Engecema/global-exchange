@@ -642,6 +642,8 @@ function getMovementStatusRank(m: Movement): number {
     return 4;
   }
   if (
+    status === 'CONCLUIDO' ||
+    bankStatus === 'CONCLUIDO' ||
     status === 'CONCLUIDO_PAGO_BB' ||
     bankStatus === 'CONCLUIDO_PAGO_BB' ||
     status === 'CONFIRMADO' ||
@@ -653,10 +655,13 @@ function getMovementStatusRank(m: Movement): number {
   if (
     status === 'ERRO_BB' ||
     bankStatus === 'ERRO_BANCO_DO_BRASIL' ||
+    status === 'AGUARDANDO_COMPENSACAO_SPI' ||
+    bankStatus === 'AGUARDANDO_COMPENSACAO_SPI' ||
     status === 'PROCESSANDO_LOTE_BB' ||
     bankStatus === 'PROCESSANDO_LOTE_BB' ||
     status === 'PROCESSADO_ALCADA_BB' ||
     bankStatus === 'PROCESSADO_ALCADA_BB' ||
+    Boolean(m.endToEndId) ||
     Boolean(m.bbPagamentosProtocol) ||
     Boolean(m.errorDetail) ||
     (m.bbPagamentosHttpStatus !== undefined && m.bbPagamentosHttpStatus >= 400)
@@ -730,7 +735,7 @@ function mergeTwoMovements(current: Movement, candidate: Movement): Movement {
     errorDetail:
       winningRank >= 3
         ? undefined
-        : ['PROCESSANDO_LOTE_BB', 'PROCESSADO_ALCADA_BB'].includes(String(primary.status || '').toUpperCase())
+        : ['AGUARDANDO_COMPENSACAO_SPI', 'PROCESSANDO_LOTE_BB', 'PROCESSADO_ALCADA_BB'].includes(String(primary.status || '').toUpperCase())
           ? primary.errorDetail
           : (primary.errorDetail || secondary.errorDetail),
   };
@@ -2594,9 +2599,8 @@ export const StorageService = {
     this.setCustodyBrlBalance(cleanEmail, newBrlBal);
 
     const client = this.getClients().find((c) => c.email.toLowerCase() === cleanEmail);
-    const dateStr = new Date().toISOString().replace(/\D/g, '').slice(0, 14);
     const txid = params.txid || generateTxid();
-    const endToEndId = params.endToEndId || `E00000000${dateStr}${generateTxid().slice(2, 12).toUpperCase()}`;
+    const endToEndId = params.endToEndId ? String(params.endToEndId).trim() : undefined;
 
     const clientDoc = String(params.clientDocument || params.recipientDoc || client?.document || '').trim();
     const docDigits = clientDoc.replace(/\D/g, '');
@@ -2618,10 +2622,22 @@ export const StorageService = {
 
     const isDirectLiquidated = Boolean(
       params.isDirectBbApi &&
-      (params.bankStatus === 'CONCLUIDO_PAGO_BB' || params.bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL')
+      (params.bankStatus === 'CONCLUIDO' || params.bankStatus === 'CONCLUIDO_PAGO_BB' || params.bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL')
     );
-    const bankStatus = isDirectLiquidated ? 'CONCLUIDO_PAGO_BB' : 'AGUARDANDO_ALCADA_BB';
-    const movementStatus = isDirectLiquidated ? 'CONCLUIDO_PAGO_BB' : 'PENDENTE_LIBERACAO_BB';
+    const isAwaitingSpi = Boolean(
+      !isDirectLiquidated &&
+      (params.bankStatus === 'AGUARDANDO_COMPENSACAO_SPI' || Boolean(endToEndId))
+    );
+    const bankStatus = isDirectLiquidated
+      ? 'CONCLUIDO'
+      : isAwaitingSpi
+        ? 'AGUARDANDO_COMPENSACAO_SPI'
+        : (params.bankStatus || 'AGUARDANDO_DISPARO_GX');
+    const movementStatus = isDirectLiquidated
+      ? 'CONCLUIDO'
+      : isAwaitingSpi
+        ? 'AGUARDANDO_COMPENSACAO_SPI'
+        : 'PENDENTE_LIBERACAO_BB';
 
     const mov = this.addMovement({
       txid,
@@ -2648,8 +2664,10 @@ export const StorageService = {
       accountDigit: params.accountDigit,
       errorDetail: params.errorDetail,
       note: isDirectLiquidated
-        ? `Liquidado diretamente via Global Exchange · Trilho Pix Direto sem trânsito por conta escrow`
-        : `Origem: ${origemConta} -> Destino: ${destDesc} (Liquidação direta Global Exchange sem trânsito por conta escrow)`,
+        ? `CONCLUIDO · Liquidado diretamente via Global Exchange e confirmado no Banco do Brasil`
+        : isAwaitingSpi
+          ? `AGUARDANDO_COMPENSACAO_SPI · Saque enviado pela Global Exchange (E2E ${endToEndId || '—'}) · Em trânsito no BACEN / SPI`
+          : `Origem: ${origemConta} -> Destino: ${destDesc} (Aguardando disparo pela API Global Exchange)`,
     });
 
     return {
@@ -2773,8 +2791,8 @@ export const StorageService = {
 
       const nowIso = new Date().toISOString();
       const mov = movements[movIndex];
-      mov.status = 'CONCLUIDO_PAGO_BB';
-      mov.bankStatus = 'CONCLUIDO_PAGO_BB';
+      mov.status = 'CONCLUIDO';
+      mov.bankStatus = 'CONCLUIDO';
       if (params.officialEndToEndId && params.officialEndToEndId.trim()) {
         mov.endToEndId = params.officialEndToEndId.trim();
       }
@@ -2802,11 +2820,11 @@ export const StorageService = {
       if (params.codigoEstado !== undefined && params.codigoEstado !== null) {
         mov.codigoEstado = params.codigoEstado;
       }
-      mov.bbStateDetail = params.bbStateDetail || 'Transferência Concluída · Creditado na Conta Destino';
+      mov.bbStateDetail = params.bbStateDetail || 'CONCLUIDO · Pix compensado e confirmado no Banco do Brasil';
       mov.errorDetail = undefined;
       mov.settledAt = mov.settledAt || nowIso;
       mov.updatedAt = nowIso;
-      mov.note = params.notes || `Transferência Concluída · Creditado na Conta Destino (${params.operatorEmail || 'Global Exchange'} · Global Exchange · Trilho Pix Direto)`;
+      mov.note = params.notes || `CONCLUIDO · Compensado e confirmado no Banco do Brasil (${params.operatorEmail || 'Global Exchange'})`;
 
       SupabaseBridge.touchFrontendMutation();
       movements[movIndex] = mov;
@@ -2818,8 +2836,8 @@ export const StorageService = {
     }
   },
 
-  // Marca o lote como recepcionado/em processamento assíncrono no Banco do Brasil (HTTP 201 com estadoRequisicao 1/2)
-  markWithdrawalProcessingInBB(params: {
+  // Marca o saque como enviado pela Global Exchange e em trânsito no BACEN / SPI (HTTP 404 na consulta E2E BB Pix v2)
+  markWithdrawalAwaitingSpi(params: {
     txid: string;
     officialEndToEndId?: string;
     notes?: string;
@@ -2847,8 +2865,8 @@ export const StorageService = {
 
       const nowIso = new Date().toISOString();
       const mov = movements[movIndex];
-      mov.status = 'PROCESSANDO_LOTE_BB';
-      mov.bankStatus = 'PROCESSANDO_LOTE_BB';
+      mov.status = 'AGUARDANDO_COMPENSACAO_SPI';
+      mov.bankStatus = 'AGUARDANDO_COMPENSACAO_SPI';
       if (params.officialEndToEndId && params.officialEndToEndId.trim()) {
         mov.endToEndId = params.officialEndToEndId.trim();
       }
@@ -2873,9 +2891,9 @@ export const StorageService = {
       if (params.codigoEstado !== undefined && params.codigoEstado !== null) {
         mov.codigoEstado = params.codigoEstado;
       }
-      if (params.bbStateDetail) {
-        mov.bbStateDetail = params.bbStateDetail;
-      }
+      mov.bbStateDetail =
+        params.bbStateDetail ||
+        `AGUARDANDO_COMPENSACAO_SPI · Em trânsito no BACEN / SPI${mov.endToEndId ? ` (E2E ${mov.endToEndId})` : ''}`;
       mov.settledAt = undefined;
       mov.errorDetail = undefined;
       mov.updatedAt = nowIso;
@@ -2889,8 +2907,29 @@ export const StorageService = {
 
       return { success: true, movement: mov };
     } catch (err: any) {
-      return { success: false, error: err?.message || 'Falha ao atualizar status de processamento.' };
+      return { success: false, error: err?.message || 'Falha ao atualizar status SPI.' };
     }
+  },
+
+  // Alias retrocompatível para atualizações em trânsito no SPI
+  markWithdrawalProcessingInBB(params: {
+    txid: string;
+    officialEndToEndId?: string;
+    notes?: string;
+    bbPagamentosHttpStatus?: number;
+    bbPagamentosResponse?: any;
+    bbPagamentosContrato?: string;
+    bbPagamentosProtocol?: string;
+    bbPagamentosIdentificador?: string;
+    bbPagamentosRespondingUrl?: string;
+    bbStateDetail?: string;
+    codigoEstado?: string | number;
+  }): {
+    success: boolean;
+    error?: string;
+    movement?: Movement;
+  } {
+    return this.markWithdrawalAwaitingSpi(params);
   },
 
   // Marca a ordem com rejeição/erro real retornado pelo Banco do Brasil
@@ -2969,7 +3008,9 @@ export const StorageService = {
     return movements.filter(
       (m) =>
         (m.type === 'SAQUE BANCÁRIO' || m.type === 'TRANSFERÊNCIA PIX BB') &&
-        (m.status === 'PENDENTE_LIBERACAO_BB' ||
+        (m.status === 'AGUARDANDO_COMPENSACAO_SPI' ||
+          m.bankStatus === 'AGUARDANDO_COMPENSACAO_SPI' ||
+          m.status === 'PENDENTE_LIBERACAO_BB' ||
           m.status === 'PROCESSANDO_LOTE_BB' ||
           m.bankStatus === 'PROCESSANDO_LOTE_BB' ||
           m.bankStatus === 'AGUARDANDO_ALCADA_BB' ||

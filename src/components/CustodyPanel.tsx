@@ -262,11 +262,13 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
     return acc;
   }, 0);
 
-  // Ordens de saque pendentes de liquidação bancária do cliente
+  // Ordens de saque pendentes / em compensação SPI do cliente
   const clientPendingWithdrawals = allClientMovements.filter(
     (m) =>
       (m.type === 'SAQUE BANCÁRIO' || m.type === 'TRANSFERÊNCIA PIX BB') &&
       (m.status === 'PENDENTE_LIBERACAO_BB' ||
+        m.status === 'AGUARDANDO_COMPENSACAO_SPI' ||
+        m.bankStatus === 'AGUARDANDO_COMPENSACAO_SPI' ||
         m.status === 'PROCESSANDO_LOTE_BB' ||
         m.bankStatus === 'PROCESSANDO_LOTE_BB' ||
         m.bankStatus === 'AGUARDANDO_ALCADA_BB' ||
@@ -592,25 +594,39 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
         return;
       }
 
-      executeInstantPixWithdrawalAPI({
-        amount,
-        clientEmail: currentUser.email,
-        clientName: currentUser.name,
-        recipientDoc: currentUser.document,
-        destinationType: withdrawDestType,
-        pixKey: withdrawPixKey.trim(),
-        pixKeyType: withdrawPixType,
-        bankAgency: withdrawAgency.trim(),
-        bankAccount: withdrawAccount.trim(),
-        accountDigit: withdrawAccountDigit.trim(),
-        txid: res.txid,
-      }).catch(() => {});
+      let apiResult: Awaited<ReturnType<typeof executeInstantPixWithdrawalAPI>> | null = null;
+      try {
+        apiResult = await executeInstantPixWithdrawalAPI({
+          amount,
+          clientEmail: currentUser.email,
+          clientName: currentUser.name,
+          recipientDoc: currentUser.document,
+          destinationType: withdrawDestType,
+          pixKey: withdrawPixKey.trim(),
+          pixKeyType: withdrawPixType,
+          bankAgency: withdrawAgency.trim(),
+          bankAccount: withdrawAccount.trim(),
+          accountDigit: withdrawAccountDigit.trim(),
+          txid: res.txid,
+        });
+      } catch {
+        // Fallback: local order already persisted and queued for admin dispatch / reconciliation
+      }
 
-      onBalanceChange(res.newBalance || 0, res.movement, 'BRL');
+      const refreshedMovement =
+        StorageService.getMovements(currentUser.email).find((mv) => mv.txid === res.txid) ||
+        res.movement;
+
+      onBalanceChange(res.newBalance || 0, refreshedMovement, 'BRL');
       setWithdrawAmount('');
-      showToast('success', `Ordem de saque de R$ ${amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} gerada com sucesso! TXID: ${res.txid?.slice(0, 10)}...`);
+      showToast(
+        'success',
+        apiResult?.endToEndId
+          ? `Saque disparado via Global Exchange (E2E ${apiResult.endToEndId}) · Aguardando compensação SPI no Banco do Brasil.`
+          : `Ordem de saque de R$ ${amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} gerada com sucesso! TXID: ${res.txid?.slice(0, 10)}...`
+      );
 
-      if (onOpenReceipt) onOpenReceipt(res.movement);
+      if (onOpenReceipt) onOpenReceipt(refreshedMovement);
     } catch (err: any) {
       showToast('error', 'Falha ao solicitar saque: ' + err.message);
     } finally {
@@ -1506,7 +1522,15 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
                           {mov.type}
                         </span>
 
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#02c076]/20 text-[#02c076] border border-[#02c076]/30 font-bold">
+                        <span
+                          className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold border ${
+                            mov.status === 'AGUARDANDO_COMPENSACAO_SPI' || mov.status === 'PENDENTE_LIBERACAO_BB'
+                              ? 'bg-[#38bdf8]/20 text-[#38bdf8] border-[#38bdf8]/30'
+                              : mov.status === 'ESTORNADO' || mov.status === 'CANCELADO' || mov.status === 'ERRO_BB'
+                                ? 'bg-[#cf304a]/20 text-[#cf304a] border-[#cf304a]/30'
+                                : 'bg-[#02c076]/20 text-[#02c076] border-[#02c076]/30'
+                          }`}
+                        >
                           {mov.status || 'CONFIRMADO'}
                         </span>
 
@@ -2035,53 +2059,86 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
             </span>
           </div>
 
-          {/* Alerta de Saque Aguardando Liberação / Alçada BB PJ */}
-          {clientPendingWithdrawals.length > 0 && (
-            <div className="p-3.5 bg-[#f0b90b]/10 border border-[#f0b90b]/40 rounded-xl space-y-2.5">
-              <div className="flex items-center justify-between text-xs flex-wrap gap-2">
-                <div className="flex items-center gap-2 font-bold text-[#f0b90b]">
-                  <Clock className="w-4 h-4 text-[#f0b90b]" />
-                  <span>Ordem de Saque Aguardando Liberação BB PJ</span>
-                </div>
-                <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-[#f0b90b]/20 text-[#f0b90b] border border-[#f0b90b]/30">
-                  {clientPendingWithdrawals[0].bankStatus || 'AGUARDANDO_ALCADA_BB'}
-                </span>
-              </div>
-
-              <div className="text-xs text-[#eaecef]">
-                Solicitação de saque de <strong className="text-[#02c076] font-mono">R$ {Number(clientPendingWithdrawals[0].value).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</strong> para{' '}
-                <span className="text-[#38bdf8] font-mono">{clientPendingWithdrawals[0].recipient}</span>.
-              </div>
-
-              <p className="text-[11px] text-[#848e9c] leading-relaxed">
-                ℹ️ <strong>Status Operacional:</strong> O valor foi debitado diretamente da sua conta individual na Global Exchange (sem trânsito por conta escrow) e aguarda liquidação final para o destino escolhido por você via Global Exchange · Trilho Pix Direto. Caso não deseje aguardar, você pode cancelar e estornar o valor imediatamente para o seu saldo:
-              </p>
-
-              <div className="pt-1 flex items-center justify-between gap-2 flex-wrap text-xs">
-                <span className="font-mono text-[11px] text-[#848e9c]">
-                  TXID: {clientPendingWithdrawals[0].txid?.slice(0, 16)}...
-                </span>
-                <div className="flex items-center gap-2">
-                  {onOpenReceipt && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenReceipt(clientPendingWithdrawals[0])}
-                      className="px-2.5 py-1 bg-[#2b3139] hover:bg-[#383f4a] text-[#38bdf8] rounded font-semibold text-[11px] transition cursor-pointer"
-                    >
-                      Ver Recibo Oficial
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => handleRefundClientWithdrawal(clientPendingWithdrawals[0].txid)}
-                    className="px-2.5 py-1 bg-[#cf304a]/20 hover:bg-[#cf304a]/30 text-[#cf304a] border border-[#cf304a]/40 rounded font-bold text-[11px] transition cursor-pointer"
+          {/* Alerta de Saque em Compensação SPI / Aguardando Disparo */}
+          {clientPendingWithdrawals.length > 0 && (() => {
+            const pending = clientPendingWithdrawals[0];
+            const isSpiTransit =
+              pending.status === 'AGUARDANDO_COMPENSACAO_SPI' ||
+              pending.bankStatus === 'AGUARDANDO_COMPENSACAO_SPI';
+            return (
+              <div
+                className={`p-3.5 rounded-xl space-y-2.5 border ${
+                  isSpiTransit
+                    ? 'bg-[#38bdf8]/10 border-[#38bdf8]/40'
+                    : 'bg-[#f0b90b]/10 border-[#f0b90b]/40'
+                }`}
+              >
+                <div className="flex items-center justify-between text-xs flex-wrap gap-2">
+                  <div className={`flex items-center gap-2 font-bold ${isSpiTransit ? 'text-[#38bdf8]' : 'text-[#f0b90b]'}`}>
+                    <Clock className={`w-4 h-4 ${isSpiTransit ? 'text-[#38bdf8]' : 'text-[#f0b90b]'}`} />
+                    <span>
+                      {isSpiTransit
+                        ? 'Saque Pix em Compensação no BACEN (SPI)'
+                        : 'Ordem de Saque Registrada na Global Exchange'}
+                    </span>
+                  </div>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${
+                      isSpiTransit
+                        ? 'bg-[#38bdf8]/20 text-[#38bdf8] border-[#38bdf8]/30'
+                        : 'bg-[#f0b90b]/20 text-[#f0b90b] border-[#f0b90b]/30'
+                    }`}
                   >
-                    Estornar para Saldo com Liquidez
-                  </button>
+                    {pending.bankStatus || pending.status || 'AGUARDANDO_COMPENSACAO_SPI'}
+                  </span>
+                </div>
+
+                <div className="text-xs text-[#eaecef]">
+                  Solicitação de saque de <strong className="text-[#02c076] font-mono">R$ {Number(pending.value).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</strong> para{' '}
+                  <span className="text-[#38bdf8] font-mono">{pending.recipient}</span>.
+                </div>
+
+                {pending.endToEndId && (
+                  <div className="text-[11px] font-mono text-[#02c076] break-all">
+                    EndToEnd ID (E2E): <strong>{pending.endToEndId}</strong>
+                  </div>
+                )}
+
+                <p className="text-[11px] text-[#848e9c] leading-relaxed">
+                  ℹ️ <strong>Status Operacional:</strong>{' '}
+                  {isSpiTransit
+                    ? 'O saque já foi disparado pela Global Exchange e está em trânsito no SPI (BACEN). Assim que o Banco do Brasil confirmar a entrada (HTTP 200 / Webhook), o status mudará automaticamente para CONCLUIDO.'
+                    : 'O valor foi debitado da sua conta individual na Global Exchange e aguarda disparo Pix para o destino escolhido por você.'}
+                </p>
+
+                <div className="pt-1 flex items-center justify-between gap-2 flex-wrap text-xs">
+                  <span className="font-mono text-[11px] text-[#848e9c]">
+                    TXID: {pending.txid?.slice(0, 16)}...
+                  </span>
+                  <div className="flex items-center gap-2">
+                    {onOpenReceipt && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenReceipt(pending)}
+                        className="px-2.5 py-1 bg-[#2b3139] hover:bg-[#383f4a] text-[#38bdf8] rounded font-semibold text-[11px] transition cursor-pointer"
+                      >
+                        Ver Recibo Oficial
+                      </button>
+                    )}
+                    {!isSpiTransit && (
+                      <button
+                        type="button"
+                        onClick={() => handleRefundClientWithdrawal(pending.txid)}
+                        className="px-2.5 py-1 bg-[#cf304a]/20 hover:bg-[#cf304a]/30 text-[#cf304a] border border-[#cf304a]/40 rounded font-bold text-[11px] transition cursor-pointer"
+                      >
+                        Estornar para Saldo com Liquidez
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           <div>
             <div className="flex justify-between items-center mb-1">
@@ -2646,20 +2703,33 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
                           showToast('error', res.error || 'Erro ao processar saque.');
                           return;
                         }
-                        executeInstantPixWithdrawalAPI({
-                          amount,
-                          clientEmail: currentUser.email,
-                          clientName: currentUser.name,
-                          recipientDoc: currentUser.document,
-                          destinationType: 'pix',
-                          pixKey: modalPixKey.trim(),
-                          pixKeyType: modalPixType,
-                          txid: res.txid,
-                        }).catch(() => {});
-                        onBalanceChange(res.newBalance || 0, res.movement, 'BRL');
-                        showToast('success', `✅ Ordem de saque de R$ ${amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} gerada com sucesso!`);
+                        let apiResult: Awaited<ReturnType<typeof executeInstantPixWithdrawalAPI>> | null = null;
+                        try {
+                          apiResult = await executeInstantPixWithdrawalAPI({
+                            amount,
+                            clientEmail: currentUser.email,
+                            clientName: currentUser.name,
+                            recipientDoc: currentUser.document,
+                            destinationType: 'pix',
+                            pixKey: modalPixKey.trim(),
+                            pixKeyType: modalPixType,
+                            txid: res.txid,
+                          });
+                        } catch {
+                          // Fallback local order stays queued for admin dispatch
+                        }
+                        const refreshedMovement =
+                          StorageService.getMovements(currentUser.email).find((mv) => mv.txid === res.txid) ||
+                          res.movement;
+                        onBalanceChange(res.newBalance || 0, refreshedMovement, 'BRL');
+                        showToast(
+                          'success',
+                          apiResult?.endToEndId
+                            ? `✅ Saque disparado via Global Exchange (E2E ${apiResult.endToEndId}) · Aguardando compensação SPI.`
+                            : `✅ Ordem de saque de R$ ${amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} gerada com sucesso!`
+                        );
                         setManageModal(null);
-                        if (onOpenReceipt) onOpenReceipt(res.movement);
+                        if (onOpenReceipt) onOpenReceipt(refreshedMovement);
                       } finally {
                         setIsModalProcessing(false);
                       }

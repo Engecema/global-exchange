@@ -244,7 +244,7 @@ function sanitizeWebhookCallbackUrl(url) {
     console.warn(`[Segurança Anti-SSRF] Callback webhook fora do host canônico rejeitado: ${host}`);
     return fallback;
   }
-  if (!parsed.pathname.startsWith('/api/webhook/')) {
+  if (!parsed.pathname.startsWith('/api/webhook/') && !parsed.pathname.startsWith('/webhook/')) {
     return fallback;
   }
   return parsed.toString().replace(/\/+$/, '');
@@ -1210,6 +1210,8 @@ function initWebhookEventsFromDisk() {
     if (Array.isArray(raw.webhookEvents) && raw.webhookEvents.length > 0) {
       webhookEvents.push(...raw.webhookEvents);
       raw.webhookEvents.forEach((ev) => {
+        const st = String(ev?.status || '').toUpperCase();
+        if (st === 'AGUARDANDO_COMPENSACAO_SPI') return;
         if (ev.endToEndId) processedPaymentIds.add(String(ev.endToEndId));
         if (ev.txid) processedPaymentIds.add(String(ev.txid));
         if (ev.codigoIdentificadorPagamento) processedPaymentIds.add(String(ev.codigoIdentificadorPagamento));
@@ -1217,6 +1219,20 @@ function initWebhookEventsFromDisk() {
     }
     if (Array.isArray(raw.movements)) {
       raw.movements.forEach((m) => {
+        const st = String(m?.status || '').toUpperCase();
+        const bst = String(m?.bankStatus || '').toUpperCase();
+        const isTerminal =
+          st === 'CONCLUIDO' ||
+          bst === 'CONCLUIDO' ||
+          st === 'CONCLUIDO_PAGO_BB' ||
+          bst === 'CONCLUIDO_PAGO_BB' ||
+          st === 'CONFIRMADO' ||
+          st === 'LIQUIDADO_BANCO_DO_BRASIL' ||
+          bst === 'LIQUIDADO_BANCO_DO_BRASIL' ||
+          st === 'ESTORNADO' ||
+          st === 'CANCELADO' ||
+          bst === 'ESTORNADO_CUSTODIA';
+        if (!isTerminal) return;
         if (m.endToEndId) processedPaymentIds.add(String(m.endToEndId));
         if (m.txid) processedPaymentIds.add(String(m.txid));
       });
@@ -2113,11 +2129,166 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
   }
 }
 
+// Dá baixa automática em saque/transferência pendente pelo endToEndId via Webhook BB Pix (/webhook/bb-pix)
+async function settleWithdrawalByEndToEndId(pixItem = {}) {
+  const rawE2E = String(
+    pixItem.endToEndId ||
+      pixItem.e2eid ||
+      pixItem.e2eId ||
+      pixItem.e2e ||
+      pixItem.endToEnd ||
+      ''
+  ).trim();
+  const rawTxid = String(pixItem.txid || '').trim();
+  if (!rawE2E && !rawTxid) {
+    return { matched: false, settled: false };
+  }
+
+  const paidAt = pixItem.horario || pixItem.dataPagamento || new Date().toISOString();
+  const amountVal = parseFloat(pixItem.valor || pixItem.valorPagamento || pixItem.amount || 0);
+
+  return withGxDataLock(async () => {
+    const data = readGxData();
+    if (!Array.isArray(data.movements) || data.movements.length === 0) {
+      return { matched: false, settled: false };
+    }
+
+    const mov = data.movements.find((m) => {
+      const movType = String(m?.type || '').toUpperCase();
+      const isOutgoingWithdrawal =
+        movType.includes('SAQUE') ||
+        movType.includes('TRANSFERÊNCIA') ||
+        movType.includes('TRANSFERENCIA') ||
+        m?.destinationType === 'pix' ||
+        m?.destinationType === 'bb_account';
+      if (!isOutgoingWithdrawal) return false;
+      const e2eMatch =
+        rawE2E &&
+        m.endToEndId &&
+        String(m.endToEndId).trim().toLowerCase() === rawE2E.toLowerCase();
+      const txidMatch = rawTxid && (m.txid === rawTxid || m.id === rawTxid);
+      return Boolean(e2eMatch || txidMatch);
+    });
+
+    if (!mov) {
+      return { matched: false, settled: false };
+    }
+
+    const effectiveE2E = rawE2E || mov.endToEndId || '';
+    const st = String(mov.status || '').toUpperCase();
+    const bst = String(mov.bankStatus || '').toUpperCase();
+
+    if (st === 'ESTORNADO' || st === 'CANCELADO' || bst === 'ESTORNADO_CUSTODIA') {
+      return {
+        matched: true,
+        settled: false,
+        ignored: true,
+        status: mov.status,
+        txid: mov.txid || mov.id,
+        endToEndId: effectiveE2E,
+      };
+    }
+
+    const alreadySettled =
+      st === 'CONCLUIDO' ||
+      bst === 'CONCLUIDO' ||
+      st === 'CONCLUIDO_PAGO_BB' ||
+      bst === 'CONCLUIDO_PAGO_BB' ||
+      st === 'CONFIRMADO' ||
+      st === 'LIQUIDADO_BANCO_DO_BRASIL' ||
+      bst === 'LIQUIDADO_BANCO_DO_BRASIL';
+
+    if (alreadySettled) {
+      if (effectiveE2E) processedPaymentIds.add(effectiveE2E);
+      if (mov.txid) processedPaymentIds.add(mov.txid);
+      const dupEvent = {
+        id: crypto.randomUUID ? crypto.randomUUID() : `ev_${Date.now()}`,
+        endToEndId: effectiveE2E,
+        txid: mov.txid || mov.id,
+        amount: Number.isFinite(amountVal) && amountVal > 0 ? amountVal : Number(mov.value || 0),
+        paidAt: mov.settledAt || paidAt,
+        tipo: 'SAQUE_PIX_WEBHOOK_DUPLICADO',
+        tipoEvento: 'PIX',
+        evento: 'PIX',
+        receivedAt: new Date().toISOString(),
+        status: 'CONCLUIDO',
+        note: 'Notificação webhook idempotente para saque já concluído.',
+      };
+      saveWebhookEvent(dupEvent);
+      return {
+        matched: true,
+        settled: true,
+        alreadySettled: true,
+        status: 'CONCLUIDO',
+        txid: mov.txid || mov.id,
+        endToEndId: effectiveE2E,
+        eventRecord: dupEvent,
+      };
+    }
+
+    mov.endToEndId = effectiveE2E || mov.endToEndId;
+    mov.status = 'CONCLUIDO';
+    mov.bankStatus = 'CONCLUIDO';
+    mov.settledAt = paidAt;
+    mov.updatedAt = new Date().toISOString();
+    mov.bbPagamentosHttpStatus = 200;
+    mov.bbPagamentosResponse = pixItem;
+    mov.errorDetail = undefined;
+    mov.bbStateDetail = `CONCLUIDO · Baixa automática confirmada via Webhook BB Pix v2 (/webhook/bb-pix · E2E ${effectiveE2E || 'N/I'})`;
+    mov.note = `CONCLUIDO · Saque compensado e baixado automaticamente via Webhook BB Pix v2 (E2E ${effectiveE2E || 'N/I'})`;
+
+    if (Array.isArray(data.ledger)) {
+      const ledgerEntry = data.ledger.find((l) => l.txid && (l.txid === mov.txid || l.txid === mov.id));
+      if (ledgerEntry) {
+        ledgerEntry.status = `Concluído · Compensado via Webhook BB Pix v2 (E2E ${effectiveE2E || 'N/I'})`;
+      }
+    }
+
+    writeGxData(data);
+
+    if (effectiveE2E) processedPaymentIds.add(effectiveE2E);
+    if (mov.txid) processedPaymentIds.add(mov.txid);
+
+    const eventRecord = {
+      id: crypto.randomUUID ? crypto.randomUUID() : `ev_${Date.now()}`,
+      endToEndId: effectiveE2E,
+      txid: mov.txid || mov.id,
+      amount: Number.isFinite(amountVal) && amountVal > 0 ? amountVal : Number(mov.value || 0),
+      paidAt,
+      payerName: mov.clientName || pixItem.pagador?.nome || 'Favorecido Global Exchange',
+      tipo: 'SAQUE_PIX_WEBHOOK_BAIXA',
+      tipoEvento: 'PIX',
+      evento: 'PIX',
+      applicationId: '306878',
+      gxApplicationId: '306878',
+      receivedAt: new Date().toISOString(),
+      status: 'CONCLUIDO',
+      note: `Baixa automática realizada em saque via /webhook/bb-pix (E2E ${effectiveE2E}).`,
+    };
+    saveWebhookEvent(eventRecord);
+
+    return {
+      matched: true,
+      settled: true,
+      alreadySettled: false,
+      status: 'CONCLUIDO',
+      txid: mov.txid || mov.id,
+      endToEndId: effectiveE2E,
+      eventRecord,
+    };
+  });
+}
+
 // Processa notificação recebida de Pix (do Webhook oficial do BB ou homologado) com proteção Anti-Replay
-function processIncomingPixNotification(pixItem) {
+async function processIncomingPixNotification(pixItem) {
+  const withdrawalSettlement = await settleWithdrawalByEndToEndId(pixItem);
+  if (withdrawalSettlement?.matched && withdrawalSettlement?.eventRecord) {
+    return withdrawalSettlement.eventRecord;
+  }
+
   const config = getBBConfig();
   const contractStr = normalizeBBContractNumber(config.numeroContrato || '99069');
-  const endToEndId = pixItem.endToEndId || `E${Date.now()}${crypto.randomBytes(6).toString('hex')}`;
+  const endToEndId = pixItem.endToEndId || pixItem.e2eid || pixItem.e2e || `E${Date.now()}${crypto.randomBytes(6).toString('hex')}`;
   const txid = pixItem.txid || '';
   const amount = parseFloat(pixItem.valor || pixItem.amount || 0);
   const paidAt = pixItem.horario || new Date().toISOString();
@@ -2264,6 +2435,8 @@ function processIncomingPixNotification(pixItem) {
 }
 
 // Executa Transferência Instantânea Direta / Saque Pix para a conta do cliente
+// Etapa 1 (Saída): Reserva saldo atomicamente e dispara via API da Global Exchange capturando o endToEndId real.
+// Etapa 2 (Entrada BB): Consulta/Webhook BB Pix v2 confirma CONCLUIDO ou mantém AGUARDANDO_COMPENSACAO_SPI (404).
 async function executeBBPixTransfer({
   amount,
   clientEmail,
@@ -2284,14 +2457,10 @@ async function executeBBPixTransfer({
     return { success: false, error: 'Valor de transferência inválido ou fora do limite operacional permitido.' };
   }
 
-  const config = getBBConfig();
-  const contractStr = normalizeBBContractNumber(config.numeroContrato || '99069');
-  const contractNum = parseInt(contractStr, 10);
-
   const txid = existingTxid || `0x${crypto.randomBytes(16).toString('hex')}`;
   const now = new Date();
-  const dateStr = now.toISOString().replace(/\D/g, '').slice(0, 14);
-  const endToEndId = `E00000000${dateStr}${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
+  let resolvedClientId = clientEmail || '';
+  let resolvedClientDoc = recipientDoc || '';
 
   // Fase 1: Verificação e reserva atômica sob mutex antes de disparar pagamento externo (anti-race condition / anti-overdraft)
   if (!skipDebit) {
@@ -2302,7 +2471,11 @@ async function executeBBPixTransfer({
         if (!cleanEmail) {
           return { ok: false, error: 'E-mail do titular é obrigatório para reserva de saque.' };
         }
-        const isGeoni = cleanEmail.includes('geoni') || cleanEmail.includes('matos') || cleanEmail === 'geonimatos31@hotmail.com' || cleanEmail === 'geonimatos31@gmail.com';
+        const isGeoni =
+          cleanEmail.includes('geoni') ||
+          cleanEmail.includes('matos') ||
+          cleanEmail === 'geonimatos31@hotmail.com' ||
+          cleanEmail === 'geonimatos31@gmail.com';
         const geoniEmails = [
           'geonimatos31@hotmail.com',
           'geonimatos31@gmail.com',
@@ -2316,6 +2489,9 @@ async function executeBBPixTransfer({
         if (!Array.isArray(data.movements)) data.movements = [];
 
         const clientRec = data.clients.find((c) => (c.email || '').toLowerCase().trim() === cleanEmail);
+        resolvedClientId = clientRec?.id || cleanEmail;
+        resolvedClientDoc = recipientDoc || clientRec?.document || '';
+
         const recordedBal = data.brlBalances[cleanEmail] ?? clientRec?.balanceBrl;
         const availableBal = Number(recordedBal ?? 0);
         if (recordedBal !== undefined && recordedBal !== null && numAmount > availableBal + 0.001) {
@@ -2348,20 +2524,21 @@ async function executeBBPixTransfer({
         const destDesc =
           destinationType === 'pix'
             ? `Chave Pix ${pixKey} (${pixKeyType || 'Pix'})`
-            : `Conta Corrente BB Ag: ${bankAgency || 'N/A'} Conta: ${bankAccount || 'N/A'}${accountDigit ? `-${accountDigit}` : ''}`;
+            : `Conta Corrente Ag: ${bankAgency || 'N/A'} Conta: ${bankAccount || 'N/A'}${accountDigit ? `-${accountDigit}` : ''}`;
 
         data.movements.unshift({
           id: txid,
           txid,
-          clientId: clientEmail,
-          clientEmail,
-          clientName: recipientName || clientName || clientEmail,
+          clientId: resolvedClientId,
+          clientEmail: cleanEmail,
+          clientName: recipientName || clientName || cleanEmail,
+          clientDocument: resolvedClientDoc || undefined,
           type: 'SAQUE BANCÁRIO',
-          description: `Transferência Instantânea Direta Banco do Brasil: Saque de R$ ${numAmount.toFixed(2)} para ${destDesc}`,
+          description: `Saque Direto Global Exchange: R$ ${numAmount.toFixed(2)} para ${destDesc}`,
           value: numAmount,
           currency: 'BRL',
           status: 'PENDENTE_LIBERACAO_BB',
-          bankStatus: 'PROCESSANDO_BB',
+          bankStatus: 'AGUARDANDO_DISPARO_GX',
           recipient: destDesc,
           destinationType,
           pixKey,
@@ -2369,22 +2546,21 @@ async function executeBBPixTransfer({
           bankAgency,
           bankAccount,
           accountDigit,
-          endToEndId,
           createdAt: now.toISOString(),
-          note: 'Fundos reservados em custódia. Transmitindo instrução de pagamento ao Banco do Brasil...',
+          note: 'Fundos reservados em custódia. Disparando envio Pix na API da Global Exchange...',
         });
 
         data.ledger.unshift({
           id: `LEDGER-SAQUE-${Date.now()}`,
-          type: 'Saque Bancário Pix BB',
-          counterparty: `Custódia Engecema -> ${recipientName || clientName || clientEmail}`,
+          type: 'Saque Bancário Pix',
+          counterparty: `Conta Individual Global Exchange -> ${recipientName || clientName || cleanEmail}`,
           amountGx: 0,
           amountBrl: -numAmount,
           amountUsdt: -Number((numAmount / usdBrlRate).toFixed(2)),
           txid,
           timestamp: new Date().toLocaleString('pt-BR'),
-          status: 'Reservado · Processando BB',
-          beneficiaryEmail: clientEmail,
+          status: 'Reservado · Disparando Global Exchange',
+          beneficiaryEmail: cleanEmail,
           notes: `Saque de R$ ${numAmount.toFixed(2)} via Pix (${destDesc})`,
         });
 
@@ -2400,278 +2576,91 @@ async function executeBBPixTransfer({
     }
   }
 
-  let isDirectBbApi = false;
-  let bbResponse = null;
-  let apiStatus = 'AGUARDANDO_ALCADA_BB';
-  let apiErrorDetail = '';
-
-  // Se credenciais do Banco do Brasil estiverem configuradas, executa no barramento Pix do BB (Produção com mTLS ou Homologação sem mTLS)
-  const environment = normalizeBBEnvironment(config.env || 'production');
-  const isHomolog = environment === 'homologation';
-  const activePixBase = resolvePixBaseUrl(isHomolog);
-
-  if (config.clientId && config.clientSecret && config.gwAppKey) {
+  // Fase 2: Disparo real via API da Global Exchange (captura endToEndId real sem marcar CONCLUIDO)
+  if (destinationType === 'pix' && pixKey) {
     try {
-      const tokenRes = await requestBBOAuthTokenDetailed(undefined, { environment });
-      if (!tokenRes.success || !tokenRes.access_token) {
-        isDirectBbApi = false;
-        apiStatus = 'AGUARDANDO_ALCADA_BB';
-        apiErrorDetail = tokenRes.message || `HTTP ${tokenRes.httpStatus || 401}`;
-        bbResponse = {
-          success: false,
-          httpStatus: tokenRes.httpStatus || 401,
-          statusCode: tokenRes.httpStatus || 401,
-          environment,
-          mtlsUsed: !isHomolog,
-          error: apiErrorDetail,
-          bbResponse: tokenRes.bbResponse,
+      const { executeGlobalExchangePixWithdraw } = require('./pagamentosService');
+      const gxRes = await executeGlobalExchangePixWithdraw({
+        txid,
+        amount: numAmount,
+        pixKey,
+        pixKeyType,
+        recipientName: recipientName || clientName,
+        recipientDoc: resolvedClientDoc,
+        clientId: resolvedClientId,
+        clientEmail,
+      });
+
+      if (gxRes.success && gxRes.endToEndId) {
+        return {
+          success: true,
+          bankSettled: false,
+          status: 'AGUARDANDO_COMPENSACAO_SPI',
+          txid,
+          endToEndId: gxRes.endToEndId,
+          amount: numAmount,
+          isDirectBbApi: false,
+          isProcessingInBB: true,
+          apiStatus: 'AGUARDANDO_COMPENSACAO_SPI',
+          apiErrorDetail: '',
+          bbResponse: gxRes.bbResponse,
+          autoTrackingScheduled: gxRes.autoTrackingScheduled,
+          executedAt: now.toISOString(),
+          message: gxRes.message,
         };
-      } else {
-        const token = tokenRes.access_token;
-        const agent = createBBAgent({ useMtls: !isHomolog, environment });
-
-        // Monta payload oficial da API Pix (V2) do Banco do Brasil
-        const isPix = destinationType === 'pix' && pixKey;
-        const numRequisicao = crypto.randomInt(100000, 1000000);
-
-        const pixPayload = {
-          numeroRequisicao: numRequisicao,
-          numeroContrato: contractNum,
-          numeroContratoPagamento: contractNum,
-          contrato: contractStr,
-          origem: 'GLOBAL_EXCHANGE',
-          dataPagamento: now.toISOString().slice(0, 10).replace(/-/g, ''),
-          listaPagamentos: [
-            isPix
-              ? {
-                  numeroDocumentoDebito: config.pixKey,
-                  numeroContrato: contractNum,
-                  numeroContratoPagamento: contractNum,
-                  valorPagamento: numAmount.toFixed(2),
-                  formaPagamento: 128, // 128 = Pix (V2) no padrão Banco do Brasil
-                  chavePix: String(pixKey).trim(),
-                  cpfCnpjFavorecido: (recipientDoc || '').replace(/\D/g, '') || undefined,
-                  nomeFavorecido: recipientName || clientName || 'Cliente Global Exchange',
-                  identificacaoPagamento: `Saque GX ${txid.slice(0, 10)}`,
-                }
-              : {
-                  numeroDocumentoDebito: config.pixKey,
-                  numeroContrato: contractNum,
-                  numeroContratoPagamento: contractNum,
-                  valorPagamento: numAmount.toFixed(2),
-                  formaPagamento: 1, // Crédito em Conta / TED
-                  agenciaFavorecido: (bankAgency || '0001').replace(/\D/g, ''),
-                  contaCorrenteFavorecido: (bankAccount || '000000').replace(/\D/g, ''),
-                  digitoVerificadorFavorecido: (accountDigit || '0').replace(/\D/g, ''),
-                  nomeFavorecido: recipientName || clientName || 'Cliente Global Exchange',
-                  cpfCnpjFavorecido: (recipientDoc || '').replace(/\D/g, '') || undefined,
-                  identificacaoPagamento: `Saque GX ${txid.slice(0, 10)}`,
-                },
-          ],
-        };
-
-        const postData = JSON.stringify(pixPayload);
-        const targetPath = isPix ? '/pix' : '/transferencias';
-        const parsedUrl = new URL(`${activePixBase}${targetPath}`);
-        const requestPath = `${parsedUrl.pathname}?gw-dev-app-key=${encodeURIComponent(config.gwAppKey)}&numeroContratoPagamento=${contractStr}&numeroContrato=${contractStr}`;
-
-        bbResponse = await new Promise((resolve) => {
-          let settled = false;
-          let req = null;
-          const TIMEOUT_MS = 15000;
-          const timer = setTimeout(() => {
-            if (settled) return;
-            settled = true;
-            const msg = 'Tempo limite de 15s excedido ao enviar pagamento para a API BB.';
-            try { req?.destroy(new Error(msg)); } catch {}
-            resolve({
-              success: false,
-              statusCode: 504,
-              httpStatus: 504,
-              environment,
-              mtlsUsed: !isHomolog,
-              error: msg,
-              bbResponse: { error: 'ETIMEDOUT', message: msg },
-            });
-          }, TIMEOUT_MS);
-
-          const finish = (val) => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            resolve(val);
-          };
-
-          try {
-            req = https.request(
-              {
-                hostname: parsedUrl.hostname,
-                port: 443,
-                path: requestPath,
-                method: 'POST',
-                agent,
-                headers: {
-                  Authorization: `Bearer ${token}`,
-                  'Content-Type': 'application/json',
-                  'Content-Length': Buffer.byteLength(postData),
-                  'gw-dev-app-key': config.gwAppKey,
-                  'X-Numero-Contrato': contractStr,
-                  'X-Numero-Contrato-Pagamento': contractStr,
-                  'numero-contrato': contractStr,
-                  'numero-contrato-pagamento': contractStr,
-                },
-              },
-              (res) => {
-                let body = '';
-                res.on('data', (chunk) => (body += chunk));
-                res.on('end', () => {
-                  let parsedBody = null;
-                  try { parsedBody = body ? JSON.parse(body) : null; } catch {}
-                  if (res.statusCode >= 200 && res.statusCode < 300) {
-                    finish({
-                      success: true,
-                      statusCode: res.statusCode,
-                      httpStatus: res.statusCode,
-                      environment,
-                      mtlsUsed: !isHomolog,
-                      data: parsedBody || body,
-                      bbResponse: parsedBody || body,
-                      numeroContrato: contractStr,
-                    });
-                  } else {
-                    const safeErr = formatBBErrorMessage(res.statusCode, body);
-                    console.warn(`[Saque BB] Retorno HTTP ${res.statusCode} da API BB:`, safeErr);
-                    finish({
-                      success: false,
-                      statusCode: res.statusCode,
-                      httpStatus: res.statusCode,
-                      environment,
-                      mtlsUsed: !isHomolog,
-                      error: safeErr,
-                      bbResponse: parsedBody || (body ? { httpStatus: res.statusCode, raw: body } : { httpStatus: res.statusCode }),
-                      numeroContrato: contractStr,
-                    });
-                  }
-                });
-              }
-            );
-
-            req.setTimeout(TIMEOUT_MS, () => {
-              const msg = 'Tempo limite de 15s excedido ao enviar pagamento para a API BB.';
-              try { req.destroy(new Error(msg)); } catch {}
-              finish({
-                success: false,
-                statusCode: 504,
-                httpStatus: 504,
-                environment,
-                mtlsUsed: !isHomolog,
-                error: msg,
-                bbResponse: { error: 'ETIMEDOUT', message: msg },
-              });
-            });
-
-            req.on('error', (err) => {
-              console.warn('[Saque BB] Erro na requisição com BB:', err.message);
-              finish({
-                success: false,
-                statusCode: 502,
-                httpStatus: 502,
-                environment,
-                mtlsUsed: !isHomolog,
-                error: err.message,
-                bbResponse: { error: err.code || 'network_error', message: err.message },
-              });
-            });
-
-            req.write(postData);
-            req.end();
-          } catch (syncErr) {
-            finish({
-              success: false,
-              statusCode: 502,
-              httpStatus: 502,
-              environment,
-              mtlsUsed: !isHomolog,
-              error: syncErr.message,
-              bbResponse: { error: 'request_init_error', message: syncErr.message },
-            });
-          }
-        });
-
-        isDirectBbApi = Boolean(bbResponse?.success);
-        if (isDirectBbApi) {
-          apiStatus = 'LIQUIDADO_BANCO_DO_BRASIL';
-        } else {
-          apiStatus = 'AGUARDANDO_ALCADA_BB';
-          apiErrorDetail = bbResponse?.error || `HTTP ${bbResponse?.statusCode || 'ERR'}`;
-        }
       }
-    } catch (bbErr) {
-      console.warn('[Saque BB] Falha na comunicação direta:', bbErr.message);
-      isDirectBbApi = false;
-      apiStatus = 'AGUARDANDO_ALCADA_BB';
-      apiErrorDetail = bbErr.message;
+
+      const detail = gxRes.message || gxRes.rejectionReason || 'Aguardando disparo pela API Global Exchange.';
+      return {
+        success: true,
+        bankSettled: false,
+        status: 'PENDENTE_LIBERACAO_BB',
+        txid,
+        endToEndId: gxRes.endToEndId || undefined,
+        amount: numAmount,
+        isDirectBbApi: false,
+        isProcessingInBB: false,
+        apiStatus: gxRes.stage === 'configuration' ? 'AGUARDANDO_DISPARO_GX' : 'ERRO_GLOBAL_EXCHANGE',
+        apiErrorDetail: detail,
+        bbResponse: gxRes.bbResponse,
+        executedAt: now.toISOString(),
+        message: `Saldo reservado (R$ ${numAmount.toFixed(2)}). ${detail}`,
+      };
+    } catch (gxErr) {
+      return {
+        success: true,
+        bankSettled: false,
+        status: 'PENDENTE_LIBERACAO_BB',
+        txid,
+        amount: numAmount,
+        isDirectBbApi: false,
+        isProcessingInBB: false,
+        apiStatus: 'ERRO_GLOBAL_EXCHANGE',
+        apiErrorDetail: gxErr?.message || 'Erro ao acionar API Global Exchange.',
+        bbResponse: { error: 'gx_dispatch_exception', message: gxErr?.message },
+        executedAt: now.toISOString(),
+        message: `Saldo reservado (R$ ${numAmount.toFixed(2)}). Erro ao disparar saque na Global Exchange: ${gxErr?.message}`,
+      };
     }
-  } else {
-    apiStatus = 'AGUARDANDO_ALCADA_BB';
-    apiErrorDetail = 'Credenciais de API do Banco do Brasil (BB_CLIENT_ID, BB_CLIENT_SECRET) não configuradas no servidor.';
   }
-
-  // Fase 2: Atualiza status final da movimentação já reservada em gx-data.json sob mutex
-  await withGxDataLock(async () => {
-    try {
-      const data = readGxData();
-      if (!Array.isArray(data.movements)) data.movements = [];
-      if (!Array.isArray(data.ledger)) data.ledger = [];
-
-      const existingMov = data.movements.find((m) => m.txid === txid || m.id === txid);
-      if (existingMov) {
-        existingMov.status = isDirectBbApi ? 'CONFIRMADO' : 'PENDENTE_LIBERACAO_BB';
-        existingMov.bankStatus = apiStatus;
-        existingMov.endToEndId = isDirectBbApi ? endToEndId : existingMov.endToEndId;
-        existingMov.errorDetail = apiErrorDetail || undefined;
-        existingMov.updatedAt = new Date().toISOString();
-        if (isDirectBbApi) {
-          existingMov.settledAt = new Date().toISOString();
-          existingMov.note = skipDebit
-            ? 'Liquidado via API Banco do Brasil (Retentativa)'
-            : 'Liquidado via API Banco do Brasil';
-        } else if (!skipDebit) {
-          existingMov.note = 'Aguardando efetivação na alçada corporativa do Gerenciador Financeiro BB PJ ou transferência pela Mesa de Operações';
-        }
-      }
-
-      const existingLedger = data.ledger.find((l) => l.txid === txid);
-      if (existingLedger) {
-        existingLedger.status = isDirectBbApi ? 'Liquidado via Pix BB' : 'Pendente Alçada BB PJ';
-      }
-
-      writeGxData(data);
-    } catch (err) {
-      console.error('Erro ao atualizar status final no gx-data.json para saque:', err);
-    }
-  });
-
-  const finalMsg = isDirectBbApi
-    ? 'Transferência Pix liquidada com SUCESSO via API do Banco do Brasil!'
-    : `Ordem de saque registrada na Global Exchange. Débito de R$ ${numAmount.toFixed(2)} reservado. Aguardando liberação na alçada do Gerenciador Financeiro BB PJ ou envio imediato pela Mesa de Operações (${apiErrorDetail ? 'Status BB: ' + apiErrorDetail : 'Aguardando autorização'}).`;
 
   return {
     success: true,
-    bankSettled: isDirectBbApi,
+    bankSettled: false,
+    status: 'PENDENTE_LIBERACAO_BB',
     txid,
-    endToEndId,
     amount: numAmount,
-    isDirectBbApi,
-    apiStatus,
-    apiErrorDetail,
-    bbResponse,
+    isDirectBbApi: false,
+    isProcessingInBB: false,
+    apiStatus: 'AGUARDANDO_DISPARO_GX',
+    apiErrorDetail: 'Transferência registrada na fila operacional para envio manual/mesa.',
+    bbResponse: null,
     executedAt: now.toISOString(),
-    message: finalMsg,
+    message: `Ordem de saque registrada na Global Exchange (R$ ${numAmount.toFixed(2)}). Aguardando disparo/compensação.`,
   };
 }
 
-// Retenta disparo via API BB de uma ordem de saque pendente existente (Idempotente / sem débito duplicado)
+// Retenta disparo via Global Exchange ou consulta E2E no Banco do Brasil Pix v2 (Idempotente / sem débito duplicado)
 async function retryBBPixTransfer(txid) {
   const data = readGxData();
   const mov = (data.movements || []).find((m) => m.txid === txid || m.id === txid);
@@ -2680,39 +2669,50 @@ async function retryBBPixTransfer(txid) {
     return { success: false, error: 'Ordem de saque não encontrada pelo TXID: ' + txid };
   }
 
-  if (mov.status === 'CONFIRMADO' || mov.bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL') {
-    return { success: false, error: 'Ordem já liquidada no Banco do Brasil; retentativa bloqueada para evitar pagamento duplicado.' };
+  const st = String(mov.status || '').toUpperCase();
+  const bst = String(mov.bankStatus || '').toUpperCase();
+  if (
+    st === 'CONCLUIDO' ||
+    bst === 'CONCLUIDO' ||
+    st === 'CONCLUIDO_PAGO_BB' ||
+    bst === 'CONCLUIDO_PAGO_BB' ||
+    st === 'CONFIRMADO' ||
+    st === 'LIQUIDADO_BANCO_DO_BRASIL' ||
+    bst === 'LIQUIDADO_BANCO_DO_BRASIL'
+  ) {
+    return { success: false, error: 'Ordem já concluída/compensada no Banco do Brasil; retentativa bloqueada para evitar duplicidade.' };
   }
-  if (mov.status === 'ESTORNADO' || mov.bankStatus === 'ESTORNADO_CUSTODIA') {
+  if (st === 'ESTORNADO' || st === 'CANCELADO' || bst === 'ESTORNADO_CUSTODIA') {
     return { success: false, error: 'Ordem já estornada para a custódia; não pode ser reenviada.' };
   }
 
-  const config = getBBConfig();
-  if (!config.clientId || !config.clientSecret || !config.gwAppKey) {
-    return {
-      success: false,
-      error: 'Credenciais do Banco do Brasil não configuradas. Configure BB_CLIENT_ID e BB_CLIENT_SECRET nas configurações.',
-    };
+  const { executeGlobalExchangePixWithdraw, queryBBPixV2ByEndToEndId } = require('./pagamentosService');
+
+  if (mov.endToEndId) {
+    try {
+      return await queryBBPixV2ByEndToEndId({
+        txid: mov.txid || mov.id,
+        endToEndId: mov.endToEndId,
+      });
+    } catch (err) {
+      return { success: false, error: 'Erro ao consultar E2E no Banco do Brasil Pix v2: ' + err.message };
+    }
   }
 
   try {
-    return await executeBBPixTransfer({
+    return await executeGlobalExchangePixWithdraw({
+      txid: mov.txid || mov.id,
       amount: Number(mov.value),
-      clientEmail: mov.clientEmail,
-      clientName: mov.clientName,
-      destinationType: mov.destinationType || 'pix',
       pixKey: mov.pixKey,
       pixKeyType: mov.pixKeyType,
-      bankAgency: mov.bankAgency,
-      bankAccount: mov.bankAccount,
-      accountDigit: mov.accountDigit,
-      recipientName: mov.recipientName,
-      recipientDoc: mov.recipientDoc,
-      existingTxid: mov.txid || mov.id,
-      skipDebit: true,
+      recipientName: mov.recipientName || mov.clientName,
+      recipientDoc: mov.recipientDoc || mov.clientDocument,
+      clientId: mov.clientId,
+      clientEmail: mov.clientEmail,
+      accountType: mov.accountType,
     });
   } catch (err) {
-    return { success: false, error: 'Erro ao conectar à API BB: ' + err.message };
+    return { success: false, error: 'Erro ao conectar à API Global Exchange: ' + err.message };
   }
 }
 
@@ -2737,6 +2737,7 @@ module.exports = {
   diagnoseBBOAuthScopes,
   createBBCob,
   registerBBWebhookUrl,
+  settleWithdrawalByEndToEndId,
   processIncomingPixNotification,
   processIncomingPixBatchWebhook,
   clearWebhookEvents,

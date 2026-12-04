@@ -110,7 +110,7 @@ function generateDirectGxSettlementCodes(
     `GX${String(1000000 + (Date.now() % 8999999))}`;
   const endToEndId =
     (existingEndToEndId && String(existingEndToEndId).trim()) ||
-    `E30013200${stamp}${suffix}`;
+    `E00000000${stamp}${suffix}`;
   return { protocolo, endToEndId };
 }
 
@@ -205,7 +205,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [bbWebhooksUrl, setBbWebhooksUrl] = useState<string>('https://api-pix.bb.com.br/pix/v2/webhook/05368602000110');
   const [bbContractNumber, setBbContractNumber] = useState<string>('99069');
 
-  // Módulo Separado: GX PAGAMENTOS (App 300132 · Pagamentos em Lote (v1) · Saques Pix)
+  // Módulo Separado: Saída Global Exchange API + Confirmação BB Pix v2 (App I99069 · 306878)
   const [pagamentosStatus, setPagamentosStatus] = useState<PagamentosStatusResult | null>(null);
   const [pagamentosResult, setPagamentosResult] = useState<PagamentosTransferResult | null>(null);
   const [isTestingPagamentosOAuth, setIsTestingPagamentosOAuth] = useState<boolean>(false);
@@ -806,13 +806,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     });
   };
 
-  // 3. Saques Pendentes (deduplicados e alinhados com classificação oficial de liquidação)
+  // 3. Saques Pendentes / Em Compensação SPI (deduplicados e alinhados com classificação oficial)
   const pendingWithdrawals = useMemo(() => {
     return deduplicateAndSortMovements(movements).filter((m) => {
       if (m.type !== 'SAQUE BANCÁRIO' && m.type !== 'TRANSFERÊNCIA PIX BB') return false;
       const status = String(m.status || '').toUpperCase();
       const bankStatus = String(m.bankStatus || '').toUpperCase();
       const isSettled =
+        status === 'CONCLUIDO' ||
+        bankStatus === 'CONCLUIDO' ||
         status === 'CONCLUIDO_PAGO_BB' ||
         bankStatus === 'CONCLUIDO_PAGO_BB' ||
         status === 'CONFIRMADO' ||
@@ -832,12 +834,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const res = await testPagamentosOAuthAPI();
       setPagamentosResult(res);
       if (res.success) {
-        showFeedback('success', `OAuth 2.0 GX PAGAMENTOS (App 300132) autenticado com HTTP ${res.httpStatus}!`);
+        showFeedback('success', `OAuth 2.0 + mTLS App I99069 (GX PIX28) autenticado com HTTP ${res.httpStatus}!`);
       } else {
-        showFeedback('error', `OAuth 2.0 GX PAGAMENTOS retornou HTTP ${res.httpStatus}: ${res.message}`);
+        showFeedback('error', `OAuth 2.0 App I99069 retornou HTTP ${res.httpStatus}: ${res.message}`);
       }
     } catch (err: any) {
-      showFeedback('error', err?.message || 'Erro ao testar OAuth GX PAGAMENTOS.');
+      showFeedback('error', err?.message || 'Erro ao testar OAuth App I99069.');
     } finally {
       setIsTestingPagamentosOAuth(false);
     }
@@ -845,38 +847,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const handleQueryPagamentosBatch = async (m: Movement): Promise<PagamentosTransferResult | null> => {
     const txid = m.txid || m.id;
-    const rawNumeroReq =
-      m.bbPagamentosProtocol ||
-      (m.bbPagamentosResponse?.numeroRequisicao ? String(m.bbPagamentosResponse.numeroRequisicao) : undefined) ||
-      (m.bbPagamentosResponse?.lote?.numeroRequisicao ? String(m.bbPagamentosResponse.lote.numeroRequisicao) : undefined);
-    const rawIdentificador =
-      m.bbPagamentosIdentificador ||
-      m.bbPagamentosResponse?.listaTransferencias?.[0]?.identificadorPagamento ||
-      m.bbPagamentosResponse?.identificadorPagamento ||
-      m.bbPagamentosResponse?.transferenciaPix?.identificadorPagamento ||
+    const rawE2E =
+      m.endToEndId ||
+      m.bbPagamentosResponse?.endToEndId ||
+      m.bbPagamentosResponse?.e2eid ||
+      m.bbPagamentosResponse?.e2eId ||
       undefined;
+
+    if (!rawE2E) {
+      showFeedback('info', 'Este saque ainda não possui endToEndId (E2E). Dispare o saque pela Global Exchange primeiro.');
+      return null;
+    }
 
     setQueryingBatchTxid(txid);
     const endMutation = beginWithdrawalMutation();
     try {
       const res = await queryPagamentosBatchStatusAPI({
         txid,
-        numeroRequisicao: rawNumeroReq,
-        identificadorPagamento: rawIdentificador ? String(rawIdentificador) : undefined,
+        endToEndId: String(rawE2E).trim(),
         operatorEmail: currentUser.email,
       });
       setPagamentosResult(res);
       loadData({ fromMutation: true });
       if (res.isSettledInBB) {
-        showFeedback('success', res.message || `Liquidação confirmada no BB (HTTP ${res.httpStatus}).`);
+        showFeedback('success', res.message || `CONCLUIDO · Pix compensado no BB (HTTP ${res.httpStatus}).`);
+      } else if (res.httpStatus === 404 || res.status === 'AGUARDANDO_COMPENSACAO_SPI') {
+        showFeedback('info', res.message || `AGUARDANDO_COMPENSACAO_SPI · Em trânsito no BACEN / SPI (HTTP 404).`);
       } else if (res.isRejectedInBB || !res.success) {
         showFeedback('error', res.message || `Consulta retornou HTTP ${res.httpStatus}.`);
       } else {
-        showFeedback('info', res.message || `Lote em processamento no BB (HTTP ${res.httpStatus}).`);
+        showFeedback('info', res.message || `Consulta BB Pix v2 retornou HTTP ${res.httpStatus}.`);
       }
       return res;
     } catch (err: any) {
-      showFeedback('error', err?.message || 'Erro ao consultar status do lote no Banco do Brasil.');
+      showFeedback('error', err?.message || 'Erro ao consultar endToEndId na API Pix v2 do Banco do Brasil.');
       return null;
     } finally {
       endMutation();
@@ -885,19 +889,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleDirectQueryPagamentosBatch = async (params: {
-    numeroRequisicao?: string;
-    identificadorPagamento?: string;
+    endToEndId?: string;
   }): Promise<PagamentosTransferResult | null> => {
     setQueryingBatchTxid('MANUAL_QUERY');
     try {
       const res = await queryPagamentosBatchStatusAPI({
-        numeroRequisicao: params.numeroRequisicao?.trim() || undefined,
-        identificadorPagamento: params.identificadorPagamento?.trim() || undefined,
+        endToEndId: params.endToEndId?.trim() || undefined,
         operatorEmail: currentUser.email,
       });
       setPagamentosResult(res);
       if (res.isSettledInBB) {
         showFeedback('success', res.message);
+      } else if (res.httpStatus === 404 || res.status === 'AGUARDANDO_COMPENSACAO_SPI') {
+        showFeedback('info', res.message);
       } else if (res.isRejectedInBB || !res.success) {
         showFeedback('error', res.message);
       } else {
@@ -905,7 +909,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
       return res;
     } catch (err: any) {
-      showFeedback('error', err?.message || 'Erro ao consultar lote no Banco do Brasil.');
+      showFeedback('error', err?.message || 'Erro ao consultar endToEndId no Banco do Brasil.');
       return null;
     } finally {
       setQueryingBatchTxid(null);
@@ -917,12 +921,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const accountType = m.accountType || (docDigits.length === 14 ? 'PJ' : docDigits.length === 11 ? 'PF' : 'PF/PJ');
     setSecurityDialog({
       type: 'confirm_withdrawal',
-      title: 'Aprovar e Liquidar Saque Direto via BB (Pagamentos em Lote v1)',
-      description: `Envia POST oficial para a API Pagamentos em Lote (v1) (Global Exchange · Trilho Pix Direto) no valor de R$ ${m.value.toFixed(2)}. Origem: Conta Individual Cliente Global Exchange (${accountType} - ${m.clientName}) ➔ Destino escolhido pelo cliente (Liquidação direta sem trânsito por conta escrow).`,
+      title: 'Disparar Saque Direto via API Global Exchange',
+      description: `Envia o disparo Pix diretamente pela API da Global Exchange no valor de R$ ${m.value.toFixed(2)} (Origem: Conta Individual Cliente ${accountType} - ${m.clientName}), capturando o endToEndId (E2E) real em AGUARDANDO_COMPENSACAO_SPI e consultando a entrada no Banco do Brasil (Pix v2 · App I99069).`,
       targetMovement: m,
       inputValue1: m.pixKey || '',
       inputLabel1: 'Chave Pix escolhida pelo Cliente (CPF, CNPJ, E-mail, Telefone ou EVP):',
-      confirmText: 'Enviar Transferência BB (Lote V1)',
+      confirmText: 'Disparar Saque (Global Exchange)',
       confirmVariant: 'primary',
     });
   };
@@ -1014,16 +1018,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         if (pagRes.success && pagRes.isSettledInBB) {
           showFeedback(
             'success',
-            `Transferência Concluída · Creditado na Conta Destino (Global Exchange · Trilho Pix Direto · HTTP ${pagRes.httpStatus})!`
+            `CONCLUIDO · Saque compensado e confirmado (Global Exchange -> BB Pix v2 · HTTP ${pagRes.httpStatus})!`
           );
         } else if (pagRes.success) {
           showFeedback(
             'info',
-            `Lote Pix recepcionado pelo BB (HTTP ${pagRes.httpStatus} · estadoRequisicao: ${pagRes.estadoRequisicao ?? '1'} · Req ${pagRes.protocolo || '—'}). Status: Processando Lote BB — verificação automática GET em 3s.`
+            `Saque disparado pela Global Exchange (HTTP ${pagRes.httpStatus} · E2E ${pagRes.endToEndId || '—'}). Status: AGUARDANDO_COMPENSACAO_SPI — verificação automática no BB Pix v2 em 3s.`
           );
 
-          // Verificação Automática Pós-Envio (Auto-Tracking 3s)
-          if (pagRes.protocolo || pagRes.identificadorPagamento) {
+          // Verificação Automática Pós-Envio no BB Pix v2 (Auto-Tracking 3s)
+          if (pagRes.endToEndId) {
             if (autoTrackTimerRef.current) {
               clearTimeout(autoTrackTimerRef.current);
             }
@@ -1036,21 +1040,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               try {
                 const trackRes = await queryPagamentosBatchStatusAPI({
                   txid: trackedTxid,
-                  numeroRequisicao: pagRes.protocolo,
-                  identificadorPagamento: pagRes.identificadorPagamento,
+                  endToEndId: pagRes.endToEndId,
                   operatorEmail: currentUser.email,
                 });
                 setPagamentosResult(trackRes);
                 loadData({ fromMutation: true });
                 if (trackRes.isSettledInBB) {
-                  showFeedback('success', trackRes.message || `Transferência Concluída · Creditado na Conta Destino (HTTP ${trackRes.httpStatus}).`);
+                  showFeedback('success', trackRes.message || `CONCLUIDO · Pix compensado no BB (HTTP ${trackRes.httpStatus}).`);
+                } else if (trackRes.httpStatus === 404 || trackRes.status === 'AGUARDANDO_COMPENSACAO_SPI') {
+                  showFeedback('info', trackRes.message || `AGUARDANDO_COMPENSACAO_SPI · Em trânsito no BACEN / SPI (HTTP 404).`);
                 } else if (trackRes.isRejectedInBB || !trackRes.success) {
-                  showFeedback('error', trackRes.message || `Consulta automática BB retornou HTTP ${trackRes.httpStatus}.`);
+                  showFeedback('error', trackRes.message || `Consulta automática BB Pix v2 retornou HTTP ${trackRes.httpStatus}.`);
                 } else {
-                  showFeedback('info', trackRes.message || `Auto-Tracking BB: ${trackRes.bbStateDetail || 'Processando Lote BB'}.`);
+                  showFeedback('info', trackRes.message || `Auto-Tracking BB Pix v2: ${trackRes.bbStateDetail || 'Em processamento'}.`);
                 }
               } catch {
-                // Silent fallback; manual "Consultar Lote BB" remains available
+                // Silent fallback; manual "Consultar BB Pix v2 (E2E)" remains available
               } finally {
                 endTrackMutation();
                 setQueryingBatchTxid(null);
@@ -1061,7 +1066,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         } else {
           showFeedback(
             'error',
-            `Banco do Brasil retornou HTTP ${pagRes.httpStatus}: ${pagRes.message || 'verifique o JSON detalhado abaixo.'}`
+            `API Global Exchange retornou HTTP ${pagRes.httpStatus}: ${pagRes.message || 'verifique o JSON detalhado abaixo.'}`
           );
         }
       } else if (securityDialog.type === 'manual_confirm_withdrawal' && securityDialog.targetMovement) {
@@ -2089,10 +2094,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <div>
               <h3 className="text-base font-bold text-[#eaecef] flex items-center gap-2">
                 <ArrowDownLeft className="w-4 h-4 text-[#f0b90b]" />
-                Mesa de Saques & Ordens de Transferência Bancária
+                Mesa de Saques · Saída Global Exchange ➔ Confirmação BB Pix v2
               </h3>
               <p className="text-xs text-[#848e9c]">
-                Módulo exclusivo Global Exchange (Instituição Independente) · Global Exchange · Trilho Pix Direto (documentoDebito=0 · documentoCredito=0) · Origem: Conta Individual Cliente Global Exchange (PF/PJ) ➔ Destino escolhido pelo cliente (100% desvinculado da conta PJ da Engecema / sem escrow)
+                Etapa 1 (Saída Real): API da Global Exchange dispara o Pix e retorna o endToEndId (E2E) · Etapa 2 (Entrada BB): API Pix v2 App I99069 (HTTP 404 = AGUARDANDO_COMPENSACAO_SPI · HTTP 200 / Webhook /webhook/bb-pix = CONCLUIDO)
               </p>
             </div>
 
@@ -2103,7 +2108,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               className="px-3.5 py-2 bg-[#2b3139] hover:bg-[#353c46] text-[#f0b90b] border border-[#f0b90b]/40 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isTestingPagamentosOAuth ? 'animate-spin' : ''}`} />
-              <span>{isTestingPagamentosOAuth ? 'Autenticando...' : 'Testar OAuth 2.0 (App 300132)'}</span>
+              <span>{isTestingPagamentosOAuth ? 'Autenticando...' : 'Testar OAuth 2.0 + mTLS (App I99069)'}</span>
             </button>
           </div>
 
@@ -2125,7 +2130,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               }`}
             >
               <Clock className="w-3.5 h-3.5" />
-              <span>Fila de Liquidação / Lote BB V1</span>
+              <span>Fila de Saques (Global Exchange ➔ BB Pix v2)</span>
               {pendingWithdrawals.length > 0 && (
                 <span className="px-1.5 py-0.5 rounded-full bg-[#cf304a] text-white text-[10px] font-bold">
                   {pendingWithdrawals.length}
@@ -2159,13 +2164,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </button>
           </div>
 
-          {/* Retorno exato HTTP + JSON do Banco do Brasil */}
-          {pagamentosResult && (
+          {/* Retorno exato HTTP + JSON da API (Global Exchange / BB Pix v2) */}
+          {pagamentosResult && (() => {
+            const isSpiTransit =
+              pagamentosResult.httpStatus === 404 ||
+              pagamentosResult.status === 'AGUARDANDO_COMPENSACAO_SPI';
+            const isRealError = !isSpiTransit && (pagamentosResult.isRejectedInBB || !pagamentosResult.success);
+            return (
             <div
               className={`p-4 rounded-xl border space-y-2.5 text-xs ${
                 pagamentosResult.isSettledInBB
                   ? 'bg-[#02c076]/10 border-[#02c076]/40'
-                  : pagamentosResult.success && !pagamentosResult.isRejectedInBB
+                  : !isRealError
                     ? 'bg-[#38bdf8]/10 border-[#38bdf8]/40'
                     : 'bg-[#cf304a]/10 border-[#cf304a]/40'
               }`}
@@ -2176,7 +2186,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     className={`px-2 py-0.5 rounded font-mono font-bold text-[11px] ${
                       pagamentosResult.isSettledInBB
                         ? 'bg-[#02c076] text-black'
-                        : pagamentosResult.success && !pagamentosResult.isRejectedInBB
+                        : isSpiTransit || !isRealError
                           ? 'bg-[#38bdf8] text-black'
                           : 'bg-[#cf304a] text-white'
                     }`}
@@ -2184,12 +2194,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     HTTP {pagamentosResult.httpStatus}
                   </span>
                   <span className="font-bold text-[#eaecef]">
-                    Retorno Banco do Brasil · GX PAGAMENTOS (App {pagamentosResult.applicationId || '300132'})
+                    Retorno Integração · {pagamentosResult.operatorName || 'Global Exchange'} · {pagamentosResult.apiName || 'Pix (V2) App I99069'}
                   </span>
                   {autoTrackingTxid && (
                     <span className="px-2 py-0.5 rounded bg-[#f0b90b]/20 text-[#f0b90b] border border-[#f0b90b]/40 font-mono text-[10px] font-bold flex items-center gap-1">
                       <RefreshCw className="w-3 h-3 animate-spin" />
-                      Auto-Tracking GET (3s)...
+                      Auto-Tracking BB Pix v2 (3s)...
                     </span>
                   )}
                 </div>
@@ -2209,146 +2219,41 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   className={`p-2 rounded border font-mono text-[11px] ${
                     pagamentosResult.isSettledInBB
                       ? 'bg-[#02c076]/15 border-[#02c076]/40 text-[#02c076]'
-                      : pagamentosResult.isRejectedInBB
+                      : isRealError
                         ? 'bg-[#cf304a]/15 border-[#cf304a]/40 text-[#cf304a]'
-                        : 'bg-[#f0b90b]/10 border-[#f0b90b]/40 text-[#f0b90b]'
+                        : 'bg-[#38bdf8]/10 border-[#38bdf8]/40 text-[#38bdf8]'
                   }`}
                 >
-                  <strong>Estado Real / Motivo BB:</strong> {pagamentosResult.bbStateDetail}
+                  <strong>Estado Real:</strong> {pagamentosResult.bbStateDetail}
                 </div>
               )}
 
-              {pagamentosResult.respondingUrl && (
-                <div className="p-2 bg-[#02c076]/10 border border-[#02c076]/40 rounded font-mono text-[11px] text-[#eaecef] break-all">
-                  <strong className="text-[#02c076] mr-1.5">URL HTTP 200:</strong>
-                  {pagamentosResult.respondingUrl}
+              {(pagamentosResult.respondingUrl || pagamentosResult.endpoint) && (
+                <div
+                  className={`p-2 border rounded font-mono text-[11px] text-[#eaecef] break-all ${
+                    isSpiTransit ? 'bg-[#38bdf8]/10 border-[#38bdf8]/40' : 'bg-[#02c076]/10 border-[#02c076]/40'
+                  }`}
+                >
+                  <strong className={`${isSpiTransit ? 'text-[#38bdf8]' : 'text-[#02c076]'} mr-1.5`}>
+                    Endpoint ({isSpiTransit ? 'HTTP 404 · SPI' : `HTTP ${pagamentosResult.httpStatus}`}):
+                  </strong>
+                  {pagamentosResult.respondingUrl || pagamentosResult.endpoint}
                 </div>
               )}
 
-              {(pagamentosResult.endpoint || pagamentosResult.protocolo || pagamentosResult.identificadorPagamento || pagamentosResult.origemConta || pagamentosResult.endToEndId) && (
-                <div className="flex flex-wrap gap-3 text-[11px] font-mono text-[#848e9c]">
-                  {pagamentosResult.endpoint && <span>Endpoint: <strong className="text-[#eaecef] break-all">{pagamentosResult.endpoint}</strong></span>}
-                  <span>Operador: <strong className="text-[#eaecef]">{pagamentosResult.operatorName || 'Global Exchange'}</strong></span>
-                  <span>Trilho: <strong className="text-[#f0b90b]">Global Exchange · Trilho Pix Direto</strong></span>
-                  {pagamentosResult.protocolo && <span>Protocolo/Req: <strong className="text-[#02c076]">{pagamentosResult.protocolo}</strong></span>}
-                  {pagamentosResult.identificadorPagamento && <span>ID Pagamento: <strong className="text-[#38bdf8]">{pagamentosResult.identificadorPagamento}</strong></span>}
-                  {pagamentosResult.estadoRequisicao !== undefined && pagamentosResult.estadoRequisicao !== null && (
-                    <span>Estado Lote: <strong className="text-[#f0b90b]">{String(pagamentosResult.estadoRequisicao)}</strong></span>
-                  )}
-                  {pagamentosResult.codigoEstado !== undefined && pagamentosResult.codigoEstado !== null && (
-                    <span>Código Estado: <strong className="text-[#f0b90b]">{String(pagamentosResult.codigoEstado)}</strong></span>
-                  )}
-                  {pagamentosResult.estadoPagamento && (
-                    <span>Estado Pix: <strong className="text-[#38bdf8]">{pagamentosResult.estadoPagamento}</strong></span>
-                  )}
-                  {pagamentosResult.endToEndId && (
-                    <span>E2E: <strong className="text-[#02c076]">{pagamentosResult.endToEndId}</strong></span>
-                  )}
-                  {pagamentosResult.origemConta && <span>Origem: <strong className="text-[#38bdf8]">{pagamentosResult.origemConta}</strong></span>}
-                  {pagamentosResult.destinoEscolhido && <span>Destino: <strong className="text-[#02c076]">{pagamentosResult.destinoEscolhido}</strong></span>}
-                </div>
-              )}
-
-              {pagamentosResult.forensic && (
-                <div className="p-3 bg-[#0b0e11] border border-[#2f343b] rounded-lg space-y-2.5 text-[11px]">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2f343b]/70 pb-1.5">
-                    <span className="font-bold uppercase tracking-wider text-[10px] text-[#f0b90b]">
-                      Auditoria Forense OAuth 2.0 · App {pagamentosResult.applicationId || '300132'}
-                    </span>
-                    <span className="font-mono text-[10px] text-[#848e9c]">
-                      Scope Source: <strong className="text-[#38bdf8]">{pagamentosResult.forensic.scopeSource || '—'}</strong>
-                    </span>
-                  </div>
-
-                  {(pagamentosResult.forensic.clientIdEqualsCobranca ||
-                    pagamentosResult.forensic.gwAppKeyEqualsCobranca ||
-                    pagamentosResult.forensic.clientIdIsEmail) && (
-                    <div className="p-2.5 bg-[#cf304a]/15 border border-[#cf304a]/40 rounded text-[#cf304a] space-y-1 font-medium">
-                      <div className="font-bold flex items-center gap-1.5">
-                        <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
-                        <span>Alerta Forense Crítico de Credenciais no Render</span>
-                      </div>
-                      {pagamentosResult.forensic.clientIdEqualsCobranca && (
-                        <div>• BB_PAG_CLIENT_ID está idêntico ao BB_CLIENT_ID (Cobrança App 306878). Use o Client ID exclusivo da aplicação GX PAGAMENTOS (App 300132).</div>
-                      )}
-                      {pagamentosResult.forensic.gwAppKeyEqualsCobranca && (
-                        <div>• BB_PAG_GW_APP_KEY está idêntico ao BB_GW_APP_KEY de Cobrança.</div>
-                      )}
-                      {pagamentosResult.forensic.clientIdIsEmail && (
-                        <div>• BB_PAG_CLIENT_ID contém "@" (formato de e-mail inválido).</div>
-                      )}
-                    </div>
-                  )}
-
-                  {pagamentosResult.forensic.diagnosisSummary && (
-                    <div className="p-2 bg-[#14171c] border border-[#2f343b] rounded text-[#eaecef] leading-relaxed">
-                      {pagamentosResult.forensic.diagnosisSummary}
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2 font-mono text-[10px]">
-                    <div className="p-2 bg-[#14171c] rounded border border-[#2f343b]">
-                      <span className="block text-[#848e9c]">Identidade Mascarada (Client ID):</span>
-                      <strong className="text-[#eaecef] break-all">{pagamentosResult.forensic.clientIdHint || '—'}</strong>
-                    </div>
-                    <div className="p-2 bg-[#14171c] rounded border border-[#2f343b]">
-                      <span className="block text-[#848e9c]">Escopo Configurado (BB_PAG_SCOPE):</span>
-                      <strong className="text-[#38bdf8] break-all">{pagamentosResult.forensic.scopeConfigured || '(omitido — padrão App 300132)'}</strong>
-                    </div>
-                    <div className="p-2 bg-[#14171c] rounded border border-[#2f343b]">
-                      <span className="block text-[#848e9c]">Certificado mTLS / Conta Liquidação GX:</span>
-                      <strong className={pagamentosResult.forensic.mtlsStatus === 'LOADED' ? 'text-[#02c076]' : 'text-[#cf304a]'}>
-                        mTLS: {pagamentosResult.forensic.mtlsStatus || '—'} · Conta Débito: {pagamentosResult.forensic.hasDebitAccountConfig ? 'OK' : 'PENDENTE'}
-                      </strong>
-                      {pagamentosResult.forensic.mtlsTlsError && (
-                        <span className="block text-[10px] text-[#cf304a] mt-1 break-all">
-                          TLS: {pagamentosResult.forensic.mtlsTlsError}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-
-                  {Array.isArray(pagamentosResult.forensic.probes) && pagamentosResult.forensic.probes.length > 0 && (
-                    <div className="space-y-1">
-                      <span className="block text-[10px] font-bold uppercase text-[#848e9c]">
-                        Matriz de Sonda OAuth 2.0 (Variações de Escopo v1):
-                      </span>
-                      <div className="overflow-x-auto border border-[#2f343b] rounded">
-                        <table className="w-full text-left font-mono text-[10px]">
-                          <thead className="bg-[#14171c] text-[#848e9c] border-b border-[#2f343b]">
-                            <tr>
-                              <th className="py-1.5 px-2">Escopo Testado</th>
-                              <th className="py-1.5 px-2">HTTP</th>
-                              <th className="py-1.5 px-2">Resultado</th>
-                              <th className="py-1.5 px-2">Detalhe BB</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-[#2f343b]/60">
-                            {pagamentosResult.forensic.probes.map((probe: any, idx: number) => (
-                              <tr key={idx}>
-                                <td className="py-1.5 px-2 text-[#eaecef]">{probe.scope || '(omitido)'}</td>
-                                <td className="py-1.5 px-2 text-[#eaecef]">{probe.httpStatus || '—'}</td>
-                                <td className="py-1.5 px-2">
-                                  <span className={`px-1.5 py-0.5 rounded font-bold ${probe.success ? 'bg-[#02c076]/20 text-[#02c076]' : 'bg-[#cf304a]/20 text-[#cf304a]'}`}>
-                                    {probe.success ? 'AUTORIZADO' : 'ERRO'}
-                                  </span>
-                                </td>
-                                <td className="py-1.5 px-2 text-[#848e9c] break-all">
-                                  {probe.errorDescription || probe.error || '—'}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
+              <div className="flex flex-wrap gap-3 text-[11px] font-mono text-[#848e9c]">
+                <span>Operador Saída: <strong className="text-[#f0b90b]">{pagamentosResult.operatorName || 'Global Exchange'}</strong></span>
+                <span>Status: <strong className={pagamentosResult.isSettledInBB ? 'text-[#02c076]' : 'text-[#38bdf8]'}>{pagamentosResult.status || (isSpiTransit ? 'AGUARDANDO_COMPENSACAO_SPI' : '—')}</strong></span>
+                {pagamentosResult.endToEndId && (
+                  <span>E2E: <strong className="text-[#02c076]">{pagamentosResult.endToEndId}</strong></span>
+                )}
+                {pagamentosResult.origemConta && <span>Origem: <strong className="text-[#38bdf8]">{pagamentosResult.origemConta}</strong></span>}
+                {pagamentosResult.destinoEscolhido && <span>Destino: <strong className="text-[#02c076]">{pagamentosResult.destinoEscolhido}</strong></span>}
+              </div>
 
               <div>
                 <span className="block text-[10px] font-bold uppercase text-[#848e9c] mb-1">
-                  JSON Exato Retornado pelo Banco do Brasil:
+                  JSON Exato Retornado pela API:
                 </span>
                 <pre className="p-3 bg-[#0b0e11] border border-[#2f343b] rounded-lg text-[11px] font-mono text-[#eaecef] overflow-x-auto max-h-60 whitespace-pre-wrap break-all">
                   {typeof pagamentosResult.bbResponse === 'string'
@@ -2357,35 +2262,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </pre>
               </div>
             </div>
-          )}
+            );
+          })()}
 
           {withdrawalsSubTab === 'fila' ? (
             <>
-              {/* Painel de Configuração Exclusiva Global Exchange · Trilho Pix Direto */}
+              {/* Painel de Configuração: Saída Global Exchange + Consulta BB Pix v2 (App I99069) */}
               <div className="p-4 bg-[#0b0e11] border border-[#2f343b] rounded-xl space-y-3 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-bold text-[#eaecef] flex items-center gap-2">
                     <Building2 className="w-4 h-4 text-[#f0b90b]" />
-                    <span>Global Exchange · Trilho Pix Direto · API Vinculada: {pagamentosStatus?.apiName || 'Pagamentos em Lote (v1)'}</span>
+                    <span>Saída: Global Exchange API ➔ Confirmação: Banco do Brasil Pix (V2) · App I99069</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                    <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasGxApiUrl ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
+                      GX_API_URL: {pagamentosStatus?.hasGxApiUrl ? 'OK' : 'AUSENTE'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasGxApiCredentials ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
+                      GX_CREDENTIALS: {pagamentosStatus?.hasGxApiCredentials ? 'OK' : 'AUSENTE'}
+                    </span>
                     <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasClientId ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
-                      BB_PAG_CLIENT_ID: {pagamentosStatus?.hasClientId ? 'OK' : 'AUSENTE'}
+                      BB_CLIENT_ID (I99069): {pagamentosStatus?.hasClientId ? 'OK' : 'AUSENTE'}
                     </span>
                     <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasClientSecret ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
-                      BB_PAG_CLIENT_SECRET: {pagamentosStatus?.hasClientSecret ? 'OK' : 'AUSENTE'}
+                      BB_CLIENT_SECRET: {pagamentosStatus?.hasClientSecret ? 'OK' : 'AUSENTE'}
                     </span>
-                    <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasGwAppKey ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
-                      BB_PAG_GW_APP_KEY: {pagamentosStatus?.hasGwAppKey ? 'OK' : 'AUSENTE'}
-                    </span>
-                    <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasAgencia ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
-                      BB_PAG_AGENCIA: {pagamentosStatus?.hasAgencia ? 'OK' : 'AUSENTE'}
-                    </span>
-                    <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasConta ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
-                      BB_PAG_CONTA: {pagamentosStatus?.hasConta ? 'OK' : 'AUSENTE'}
-                    </span>
-                    <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasContaDv ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
-                      BB_PAG_CONTA_DV: {pagamentosStatus?.hasContaDv ? 'OK' : 'AUSENTE'}
+                    <span className={`px-2 py-0.5 rounded font-bold ${(pagamentosStatus?.hasPixGwAppKey ?? pagamentosStatus?.hasGwAppKey) ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
+                      BB_PIX_GW_APP_KEY: {(pagamentosStatus?.hasPixGwAppKey ?? pagamentosStatus?.hasGwAppKey) ? 'OK' : 'AUSENTE'}
                     </span>
                     {(() => {
                       const pagIsHomolog = pagamentosStatus?.environment === 'homologation';
@@ -2411,36 +2314,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] font-mono text-[#848e9c]">
                   <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
-                    <span className="block text-[10px] text-[#848e9c]">Trilho Global Exchange ({pagamentosStatus?.apiName || 'Pagamentos em Lote (v1)'}):</span>
-                    <strong className="text-[#eaecef]">
-                      Global Exchange · Trilho Pix Direto · Ag {pagamentosStatus?.agenciaMasked || '—'} / Cc {pagamentosStatus?.contaMasked || '—'}
+                    <span className="block text-[10px] text-[#848e9c]">Etapa 1 · Saída (Global Exchange API):</span>
+                    <strong className="text-[#f0b90b] break-all">
+                      {pagamentosStatus?.gxWithdrawEndpoint || 'Configure GX_API_URL / GX_PIX_WITHDRAW_URL'}
                     </strong>
                   </div>
                   <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
-                    <span className="block text-[10px] text-[#848e9c]">API Vinculada / Escopo OAuth 2.0:</span>
+                    <span className="block text-[10px] text-[#848e9c]">Etapa 2 · Consulta E2E (BB Pix v2 · App I99069):</span>
                     <strong className="text-[#38bdf8] break-all">
-                      {pagamentosStatus?.scope
-                        ? `${pagamentosStatus?.apiName || 'Pagamentos em Lote (v1)'} (${pagamentosStatus.scope})`
-                        : `${pagamentosStatus?.apiName || 'Pagamentos em Lote (v1)'} · Vinculado ao Client ID`}
+                      {pagamentosStatus?.pixE2eQueryEndpoint || 'https://api-pix.bb.com.br/pix/v2/pix/{e2eid}'}
                     </strong>
                   </div>
                   <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
-                    <span className="block text-[10px] text-[#848e9c]">Endpoint {pagamentosStatus?.apiName || 'Pagamentos em Lote (v1)'}:</span>
+                    <span className="block text-[10px] text-[#848e9c]">Webhook Baixa Automática:</span>
                     <strong className="text-[#02c076] break-all">
-                      {pagamentosStatus?.transferEndpoint || 'https://api-ip.bb.com.br/pagamentos-lote/v1/lotes-transferencias-pix'}
+                      POST {pagamentosStatus?.webhookPath || '/webhook/bb-pix'} (HTTP 200)
                     </strong>
                   </div>
                 </div>
 
                 <div className="p-2.5 bg-[#14171c] border border-[#38bdf8]/30 rounded text-[11px] text-[#eaecef]">
-                  <strong className="text-[#38bdf8]">Isolamento Total &amp; Fluxo Direto Global Exchange:</strong>{' '}
-                  Origem: <strong>Conta Individual Cliente Global Exchange (PF/PJ)</strong> ➔ Destino: <strong>Chave Pix / Conta escolhida pelo cliente</strong>{' '}
-                  <span className="text-[#848e9c]">(Trilho BB exclusivo Global Exchange · documentoDebito=0 / documentoCredito=0 · 100% desvinculado da conta corrente PJ da Engecema e sem conta escrow)</span>
+                  <strong className="text-[#38bdf8]">Fluxo Separado Ponta a Ponta:</strong>{' '}
+                  1) Saída pela <strong>API da Global Exchange</strong> capturando o <code>endToEndId</code> real (<code>AGUARDANDO_COMPENSACAO_SPI</code>) ➔ 2) Confirmação no <strong>BB Pix v2 (App I99069)</strong>: <code>HTTP 404</code> = em trânsito no BACEN (SPI) e <code>HTTP 200</code> / Webhook <code>/webhook/bb-pix</code> = <code>CONCLUIDO</code>.
                 </div>
 
-                {pagamentosStatus && !pagamentosStatus.hasDebitAccountConfig && (
+                {pagamentosStatus && !pagamentosStatus.gxReady && (
                   <div className="p-2.5 bg-[#f0b90b]/10 border border-[#f0b90b]/40 rounded text-[11px] font-mono text-[#f0b90b]">
-                    Aviso de Trilho BB: Configure BB_PAG_CONTRATO, BB_PAG_AGENCIA, BB_PAG_CONTA e BB_PAG_CONTA_DV da Global Exchange no backend (independente da Engecema) para envio automático ao endpoint /lotes-transferencias-pix — ou conclua diretamente pela Mesa de Operações GX.
+                    Configuração Global Exchange: Defina GX_API_URL (ou GX_PIX_WITHDRAW_URL) e as credenciais da corretora (GX_API_KEY / GX_API_TOKEN / GX_CLIENT_ID) no servidor para disparo automático de saques — ou conclua pela Mesa de Operações GX.
                   </div>
                 )}
 
@@ -2451,16 +2351,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 )}
               </div>
 
-              {/* Ordens Pendentes */}
+              {/* Ordens Pendentes / Em Compensação SPI */}
               <div className="space-y-3">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-[#cf304a] flex items-center gap-2">
                   <Clock className="w-3.5 h-3.5" />
-                  Saques Aguardando Liberação / Liquidação BB ({pendingWithdrawals.length})
+                  Saques Aguardando Disparo / Compensação SPI ({pendingWithdrawals.length})
                 </h4>
 
                 {pendingWithdrawals.length === 0 ? (
                   <div className="p-6 bg-[#0b0e11] border border-[#2f343b] rounded-lg text-center text-xs text-[#848e9c]">
-                    Nenhum saque pendente de liberação no momento. Todos os saques estão 100% liquidados!
+                    Nenhum saque pendente ou em compensação SPI no momento. Todos os saques estão 100% concluídos!
                   </div>
                 ) : (
                   <div className="space-y-2.5">
@@ -2483,22 +2383,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
                       const statusUpper = String(m.status || '').toUpperCase();
                       const bankStatusUpper = String(m.bankStatus || '').toUpperCase();
-                      const isBbError = statusUpper === 'ERRO_BB' || bankStatusUpper === 'ERRO_BANCO_DO_BRASIL' || Boolean(m.errorDetail);
-                      const isProcessingBatch =
-                        !isBbError &&
-                        (statusUpper === 'PROCESSANDO_LOTE_BB' ||
-                          bankStatusUpper === 'PROCESSANDO_LOTE_BB' ||
-                          statusUpper === 'PROCESSADO_ALCADA_BB' ||
-                          bankStatusUpper === 'PROCESSADO_ALCADA_BB' ||
-                          Boolean(m.bbPagamentosProtocol));
+                      const isSpiTransit =
+                        statusUpper === 'AGUARDANDO_COMPENSACAO_SPI' ||
+                        bankStatusUpper === 'AGUARDANDO_COMPENSACAO_SPI' ||
+                        statusUpper === 'PROCESSANDO_LOTE_BB' ||
+                        bankStatusUpper === 'PROCESSANDO_LOTE_BB';
+                      const isBbError =
+                        !isSpiTransit &&
+                        (statusUpper === 'ERRO_BB' ||
+                          statusUpper === 'ERRO_GLOBAL_EXCHANGE' ||
+                          bankStatusUpper === 'ERRO_BANCO_DO_BRASIL' ||
+                          Boolean(m.errorDetail));
                       const badgeText = isBbError
-                        ? 'Ocorrência / Erro BB'
-                        : isProcessingBatch
-                          ? 'Processando Lote BB'
-                          : 'Pendente Liberação BB';
+                        ? 'Ocorrência / Erro Integração'
+                        : isSpiTransit
+                          ? 'Aguardando Compensação SPI'
+                          : 'Aguardando Disparo GX';
                       const badgeCls = isBbError
                         ? 'bg-[#cf304a]/20 text-[#cf304a]'
-                        : isProcessingBatch
+                        : isSpiTransit
                           ? 'bg-[#38bdf8]/20 text-[#38bdf8]'
                           : 'bg-[#f0b90b]/20 text-[#f0b90b]';
                       const cardTxid = m.txid || m.id;
@@ -2508,7 +2411,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       return (
                       <div
                         key={String(m.txid || m.id).toLowerCase()}
-                        className="p-4 bg-[#0b0e11] border border-[#cf304a]/30 rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-4"
+                        className={`p-4 bg-[#0b0e11] border rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-4 ${
+                          isSpiTransit ? 'border-[#38bdf8]/35' : 'border-[#cf304a]/30'
+                        }`}
                       >
                         <div className="space-y-1">
                           <div className="flex items-center gap-2 flex-wrap">
@@ -2523,30 +2428,34 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             {isAutoTrackingThisCard && (
                               <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#f0b90b]/20 text-[#f0b90b] flex items-center gap-1">
                                 <RefreshCw className="w-2.5 h-2.5 animate-spin" />
-                                Verificação Auto (3s)
+                                Verificação Auto BB Pix v2 (3s)
                               </span>
                             )}
                           </div>
                           <div className="text-[11px] text-[#eaecef] bg-[#14171c] border border-[#2f343b] rounded px-2.5 py-1.5">
                             <span className="text-[#38bdf8] font-semibold">Origem:</span> {originText}{' '}
-                            <span className="text-[#f0b90b] font-bold">➔ Destino:</span> {destText}{' '}
-                            <span className="text-[#848e9c]">(Liquidação direta sem trânsito por conta escrow)</span>
+                            <span className="text-[#f0b90b] font-bold">➔ Destino:</span> {destText}
                           </div>
                           <div className="text-xs text-[#848e9c]">
                             {m.description}
                           </div>
+                          {m.endToEndId && (
+                            <div className="text-[11px] font-mono text-[#02c076] break-all">
+                              EndToEnd ID (E2E): <strong>{m.endToEndId}</strong>
+                            </div>
+                          )}
                           {m.bbStateDetail && (
                             <div className="text-[11px] font-mono text-[#38bdf8]">
-                              Estado Real BB: {m.bbStateDetail}
+                              Estado Real: {m.bbStateDetail}
                             </div>
                           )}
                           {m.errorDetail && (
                             <div className="text-[11px] font-mono text-[#cf304a]">
-                              Motivo BB: {m.errorDetail}
+                              Motivo: {m.errorDetail}
                             </div>
                           )}
                           <div className="text-[10px] font-mono text-[#848e9c]">
-                            TXID: {m.txid} {m.pixKey ? `• Chave Pix: ${m.pixKey}` : ''} {m.bbPagamentosProtocol ? `• Req BB: #${m.bbPagamentosProtocol}` : ''} {m.bbPagamentosIdentificador ? `• ID Pag: ${m.bbPagamentosIdentificador}` : ''} • Data: {new Date(m.createdAt).toLocaleString('pt-BR')}
+                            TXID: {m.txid} {m.pixKey ? `• Chave Pix: ${m.pixKey}` : ''} • Data: {new Date(m.createdAt).toLocaleString('pt-BR')}
                           </div>
                         </div>
 
@@ -2555,34 +2464,34 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             <div className="text-base font-bold text-[#cf304a]">
                               - R$ {Number(m.value).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                             </div>
-                            <div className="text-[10px] text-[#848e9c]">Global Exchange · Trilho Pix Direto</div>
+                            <div className="text-[10px] text-[#848e9c]">Global Exchange ➔ BB Pix v2</div>
                           </div>
 
-                          {(m.bbPagamentosProtocol || m.bbPagamentosIdentificador) && (
+                          {Boolean(m.endToEndId) && (
                             <button
                               type="button"
                               onClick={() => handleQueryPagamentosBatch(m)}
                               disabled={isQueryingThisCard}
                               className="px-3 py-1.5 bg-[#1e2329] hover:bg-[#2b3139] text-[#38bdf8] font-bold text-xs rounded-lg border border-[#38bdf8]/40 transition cursor-pointer disabled:opacity-50"
                             >
-                              {isQueryingThisCard ? 'Consultando...' : 'Consultar Lote BB'}
+                              {isQueryingThisCard ? 'Consultando...' : 'Consultar BB Pix v2 (E2E)'}
                             </button>
                           )}
 
-                          {!isProcessingBatch && (
+                          {!isSpiTransit && !m.endToEndId && (
                             <button
                               type="button"
                               onClick={() => handleConfirmWithdrawal(m)}
                               className="px-3 py-1.5 bg-[#02c076] hover:bg-[#02a062] text-black font-bold text-xs rounded-lg transition cursor-pointer"
                             >
-                              Liquidar BB (Lote V1)
+                              Disparar Saque (GX)
                             </button>
                           )}
 
                           <button
                             type="button"
                             onClick={() => handleManualConfirmWithdrawal(m)}
-                            title="Concluir liquidação direta pela Mesa de Operações Global Exchange com geração automática de protocolo e E2E"
+                            title="Concluir liquidação direta pela Mesa de Operações Global Exchange com registro de E2E"
                             className="px-3 py-1.5 bg-[#f0b90b]/20 hover:bg-[#f0b90b]/30 text-[#f0b90b] font-bold text-xs rounded-lg border border-[#f0b90b]/40 transition cursor-pointer"
                           >
                             Concluir (Mesa GX)
@@ -2625,6 +2534,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         const bst = String(m.bankStatus || '').toUpperCase();
                         if (m.type === 'SAQUE BANCÁRIO' || m.type === 'TRANSFERÊNCIA PIX BB') {
                           return (
+                            st === 'CONCLUIDO' ||
+                            bst === 'CONCLUIDO' ||
                             st === 'CONCLUIDO_PAGO_BB' ||
                             bst === 'CONCLUIDO_PAGO_BB' ||
                             st === 'CONFIRMADO' ||

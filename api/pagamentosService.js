@@ -1,3 +1,4 @@
+const http = require('http');
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
@@ -9,29 +10,28 @@ try {
   require('dotenv').config({ path: path.resolve(__dirname, '..', '.env') });
 } catch {}
 
-// Reutiliza exclusivamente o agente mTLS (BB_MTLS_CERT / BB_MTLS_KEY) e utilitários de lock/arquivo
-// sem alterar em nada a integração GX PIX28 I99069 (recebimentos e webhooks) em ./pixService.
+// Reutiliza exclusivamente a camada Pix v2 do App I99069 (OAuth2 + mTLS + locks atômicos) em ./pixService
 const pixService = require('./pixService');
-const { createBBAgent, getMtlsDiagnostics, sanitizeGwAppKey, withGxDataLock } = pixService;
+const {
+  createBBAgent,
+  getMtlsDiagnostics,
+  getBBConfig,
+  requestBBOAuthTokenDetailed,
+  resolvePixBaseUrl,
+  normalizeBBEnvironment,
+  sanitizeGwAppKey,
+  withGxDataLock,
+} = pixService;
 
-const BB_PAG_APPLICATION_ID = '300132';
-const BB_PAG_APPLICATION_NAME = 'GX PAGAMENTOS';
-const BB_PAG_OPERATOR_NAME = 'Global Exchange';
-const BB_PAG_DEFAULT_CONTRATO = '29076';
-const BB_PAG_LINKED_API_NAME = 'Pagamentos em Lote (v1)';
-const BB_PAG_PROD_OAUTH_URL = 'https://oauth.bb.com.br/oauth/token';
-const BB_PAG_PROD_TRANSFER_ENDPOINT = 'https://api-ip.bb.com.br/pagamentos-lote/v1/lotes-transferencias-pix';
+const BB_PIX_APPLICATION_ID = '306878';
+const BB_PIX_APPLICATION_NAME = 'GX PIX28 I99069';
+const GX_OPERATOR_NAME = 'Global Exchange';
+const BB_PIX_LINKED_API_NAME = 'Pix (V2) · App I99069';
 
-const ALLOWED_BB_PAG_OAUTH_HOSTS = new Set([
-  'oauth.bb.com.br',
-  'oauth.hm.bb.com.br',
-]);
-
-const ALLOWED_BB_PAG_API_HOSTS = new Set([
-  'api-ip.bb.com.br',
-  'api.bb.com.br',
-  'pagamentos-lote.mtls.api.bb.com.br',
+const ALLOWED_BB_PIX_HOSTS = new Set([
+  'api-pix.bb.com.br',
   'api.hm.bb.com.br',
+  'api.bb.com.br',
 ]);
 
 function cleanEnvString(val) {
@@ -50,280 +50,309 @@ function cleanEnvCredential(val) {
     .replace(/[\r\n\t\s]/g, '');
 }
 
-function cleanPagGwAppKey(val) {
-  const cleaned = cleanEnvCredential(val);
-  if (!cleaned) return '';
-  if (!/^[a-z0-9_-]{8,256}$/i.test(cleaned)) {
-    return '';
-  }
-  return cleaned;
-}
-
-function buildSafeCredentialHint(val) {
-  const s = String(val || '');
-  if (!s) return null;
-  if (s.length <= 8) return `(${s.length} chars)`;
-  return `${s.slice(0, 4)}...${s.slice(-4)} (${s.length} chars)`;
-}
-
-function resolvePagamentosOAuthUrl() {
-  const raw = cleanEnvString(process.env.BB_PAG_OAUTH_URL);
-  if (!raw) return BB_PAG_PROD_OAUTH_URL;
+function maskGwAppKeyInUrl(rawUrl) {
+  if (!rawUrl) return '';
   try {
-    const cleaned = raw.replace(/^(https?:\/\/)+/i, 'https://');
-    const parsed = new URL(/^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`);
-    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
-      return BB_PAG_PROD_OAUTH_URL;
+    const parsed = new URL(String(rawUrl));
+    if (parsed.searchParams.has('gw-dev-app-key')) {
+      parsed.searchParams.set('gw-dev-app-key', '***');
     }
-    const host = parsed.hostname.toLowerCase();
-    if (!ALLOWED_BB_PAG_OAUTH_HOSTS.has(host)) {
-      return BB_PAG_PROD_OAUTH_URL;
-    }
-    const pathname = parsed.pathname && parsed.pathname !== '/' ? parsed.pathname.replace(/\/+$/, '') : '/oauth/token';
-    return `https://${host}${pathname}`;
+    return parsed.toString();
   } catch {
-    return BB_PAG_PROD_OAUTH_URL;
+    return String(rawUrl).replace(/(gw-dev-app-key=)[^&]+/gi, '$1***');
   }
 }
 
-function resolvePagamentosTransferEndpoint() {
-  const raw = cleanEnvString(process.env.BB_PAG_API_URL);
-  if (!raw) return BB_PAG_PROD_TRANSFER_ENDPOINT;
+function isPrivateOrMetadataIp(hostname) {
+  const host = String(hostname || '').toLowerCase().trim();
+  if (!host) return true;
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '0.0.0.0' ||
+    host === '::1' ||
+    host === '[::1]' ||
+    host === 'metadata.google.internal' ||
+    host.endsWith('.internal') ||
+    host.endsWith('.local')
+  ) {
+    return true;
+  }
+  if (/^169\.254\.\d+\.\d+$/.test(host)) return true;
+  if (/^10\.\d+\.\d+\.\d+$/.test(host)) return true;
+  if (/^192\.168\.\d+\.\d+$/.test(host)) return true;
+  if (/^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/.test(host)) return true;
+  if (/^127\.\d+\.\d+\.\d+$/.test(host)) return true;
+  return false;
+}
+
+/**
+ * Resolve e valida (Anti-SSRF) o endpoint de envio Pix / saque da API da Global Exchange.
+ * Lê estritamente de process.env (GX_PIX_WITHDRAW_URL ou GX_API_URL + GX_PIX_WITHDRAW_PATH).
+ */
+function resolveGxWithdrawEndpoint() {
+  const fullUrlRaw = cleanEnvString(process.env.GX_PIX_WITHDRAW_URL);
+  const baseUrlRaw = cleanEnvString(process.env.GX_API_URL);
+  const pathOverrideRaw = cleanEnvString(process.env.GX_PIX_WITHDRAW_PATH);
+
+  let candidate = '';
+  if (fullUrlRaw) {
+    candidate = fullUrlRaw;
+  } else if (baseUrlRaw) {
+    const baseClean = baseUrlRaw.replace(/\/+$/, '');
+    const pathClean = pathOverrideRaw
+      ? (pathOverrideRaw.startsWith('/') ? pathOverrideRaw : `/${pathOverrideRaw}`)
+      : '/pix/withdraw';
+    // Se GX_API_URL já inclui um caminho além de '/', preserva; caso contrário concatena GX_PIX_WITHDRAW_PATH
+    try {
+      const parsedBase = new URL(/^https?:\/\//i.test(baseClean) ? baseClean : `https://${baseClean}`);
+      if (parsedBase.pathname && parsedBase.pathname !== '/') {
+        candidate = baseClean;
+      } else {
+        candidate = `${baseClean}${pathClean}`;
+      }
+    } catch {
+      candidate = `${baseClean}${pathClean}`;
+    }
+  }
+
+  if (!candidate) {
+    return { configured: false, valid: false, url: '', error: '' };
+  }
+
   try {
-    const cleaned = raw.replace(/^(https?:\/\/)+/i, 'https://');
-    const parsed = new URL(/^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`);
-    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
-      return BB_PAG_PROD_TRANSFER_ENDPOINT;
+    const normalized = /^https?:\/\//i.test(candidate) ? candidate : `https://${candidate}`;
+    const parsed = new URL(normalized);
+    if (parsed.username || parsed.password) {
+      return {
+        configured: true,
+        valid: false,
+        url: '',
+        error: 'URL da API Global Exchange não pode conter credenciais embutidas.',
+      };
     }
-    const host = parsed.hostname.toLowerCase();
-    if (!ALLOWED_BB_PAG_API_HOSTS.has(host)) {
-      return BB_PAG_PROD_TRANSFER_ENDPOINT;
+
+    const hostLower = parsed.hostname.toLowerCase();
+    const isLocalDev = process.env.NODE_ENV !== 'production' && (hostLower === 'localhost' || hostLower === '127.0.0.1');
+    if (parsed.protocol !== 'https:' && !isLocalDev) {
+      return {
+        configured: true,
+        valid: false,
+        url: '',
+        error: 'URL da API Global Exchange deve utilizar HTTPS.',
+      };
     }
-    let cleanPath = parsed.pathname.replace(/\/+$/, '');
-    if (!cleanPath || cleanPath === '/') {
-      cleanPath = '/pagamentos-lote/v1/lotes-transferencias-pix';
-    } else if (/^\/pagamentos-lote\/v1$/i.test(cleanPath)) {
-      cleanPath = '/pagamentos-lote/v1/lotes-transferencias-pix';
+    if (!isLocalDev && isPrivateOrMetadataIp(hostLower)) {
+      return {
+        configured: true,
+        valid: false,
+        url: '',
+        error: `Host privado ou restrito rejeitado por segurança Anti-SSRF (${hostLower}).`,
+      };
     }
-    return `https://${host}${cleanPath}`;
+
+    // Impede loop recursivo caso apontem para o próprio serviço atual no mesmo caminho /api/pix/withdraw
+    const gxPublic = cleanEnvString(process.env.GX_PUBLIC_URL);
+    if (gxPublic) {
+      try {
+        const parsedPublic = new URL(gxPublic);
+        if (
+          parsedPublic.hostname.toLowerCase() === hostLower &&
+          parsed.pathname.replace(/\/+$/, '') === '/api/pix/withdraw'
+        ) {
+          return {
+            configured: true,
+            valid: false,
+            url: '',
+            error: 'Configuração inválida: GX_PIX_WITHDRAW_URL aponta recursivamente para o próprio /api/pix/withdraw.',
+          };
+        }
+      } catch {}
+    }
+
+    return {
+      configured: true,
+      valid: true,
+      url: parsed.toString(),
+      hostname: parsed.hostname,
+      error: '',
+    };
   } catch {
-    return BB_PAG_PROD_TRANSFER_ENDPOINT;
+    return {
+      configured: true,
+      valid: false,
+      url: '',
+      error: 'URL da API Global Exchange (GX_API_URL / GX_PIX_WITHDRAW_URL) malformada.',
+    };
   }
 }
 
-function normalizePagamentosContrato(rawValue) {
-  const digits = cleanEnvString(rawValue).replace(/\D/g, '');
-  if (!digits || ['99069', '29067', '300132', '306878'].includes(digits) || /^3906\d{3}$/.test(digits)) {
-    return BB_PAG_DEFAULT_CONTRATO;
-  }
-  return digits;
-}
+function getGlobalExchangePayoutConfig() {
+  const endpointInfo = resolveGxWithdrawEndpoint();
+  const apiKey = cleanEnvCredential(process.env.GX_API_KEY);
+  const apiToken = cleanEnvCredential(process.env.GX_API_TOKEN);
+  const apiSecret = cleanEnvCredential(process.env.GX_API_SECRET);
+  const clientId = cleanEnvCredential(process.env.GX_CLIENT_ID);
+  const clientSecret = cleanEnvCredential(process.env.GX_CLIENT_SECRET);
 
-function resolvePagamentosOAuthScopeInfo() {
-  const rawPagScope = cleanEnvString(process.env.BB_PAG_SCOPE);
-  if (rawPagScope) {
-    return { scope: rawPagScope, scopeSource: 'BB_PAG_SCOPE' };
-  }
-  const rawPagOauthScope = cleanEnvString(process.env.BB_PAG_OAUTH_SCOPE);
-  if (rawPagOauthScope) {
-    return { scope: rawPagOauthScope, scopeSource: 'BB_PAG_OAUTH_SCOPE' };
-  }
-  return { scope: '', scopeSource: 'OMITTED' };
-}
-
-function resolvePagamentosOAuthScope() {
-  return resolvePagamentosOAuthScopeInfo().scope;
-}
-
-function buildMaskedAccountHint(rawVal) {
-  const digits = String(rawVal || '').replace(/\D/g, '');
-  if (!digits) return null;
-  if (digits.length <= 3) return `${digits[0] || '*'}**`;
-  return `***${digits.slice(-3)}`;
-}
-
-function getPagamentosConfig() {
-  const clientId = cleanEnvCredential(process.env.BB_PAG_CLIENT_ID);
-  const clientSecret = cleanEnvCredential(process.env.BB_PAG_CLIENT_SECRET);
-  const gwAppKey = cleanPagGwAppKey(process.env.BB_PAG_GW_APP_KEY);
-
-  // Contrato oficial exclusivo da Global Exchange · GX PAGAMENTOS (App 300132): 29076
-  const contrato = normalizePagamentosContrato(process.env.BB_PAG_CONTRATO || BB_PAG_DEFAULT_CONTRATO);
-
-  const agenciaDebitoRaw = cleanEnvString(process.env.BB_PAG_AGENCIA).replace(/\D/g, '');
-  const contaDebitoRaw = cleanEnvString(process.env.BB_PAG_CONTA).replace(/\D/g, '');
-  const contaDvRaw = cleanEnvString(process.env.BB_PAG_CONTA_DV)
-    .toUpperCase()
-    .replace(/[^0-9A-Z]/g, '')
-    .slice(0, 1);
-
-  const agenciaDebito = agenciaDebitoRaw ? parseInt(agenciaDebitoRaw, 10) : null;
-  const contaCorrenteDebito = contaDebitoRaw ? parseInt(contaDebitoRaw, 10) : null;
-  const digitoVerificadorContaCorrente = contaDvRaw || '';
-
-  const hasAgencia = Boolean(agenciaDebito && Number.isFinite(agenciaDebito) && agenciaDebito > 0);
-  const hasConta = Boolean(contaCorrenteDebito && Number.isFinite(contaCorrenteDebito) && contaCorrenteDebito > 0);
-  const hasContaDv = Boolean(digitoVerificadorContaCorrente);
-  const hasDebitAccountConfig = Boolean(contrato && hasAgencia && hasConta && hasContaDv);
-
-  const tipoPagamentoNum = parseInt(cleanEnvString(process.env.BB_PAG_TIPO_PAGAMENTO || '128'), 10);
-  const tipoPagamento = Number.isFinite(tipoPagamentoNum) && tipoPagamentoNum > 0 ? tipoPagamentoNum : 128;
-
-  const oauthUrl = resolvePagamentosOAuthUrl();
-  const transferEndpoint = resolvePagamentosTransferEndpoint();
-  const isHomolog = oauthUrl.includes('.hm.bb.com.br');
-  const { scope, scopeSource } = resolvePagamentosOAuthScopeInfo();
-  const mtlsDiag = getMtlsDiagnostics
-    ? getMtlsDiagnostics({ environment: isHomolog ? 'homologation' : 'production' })
-    : null;
-
-  const hasMtlsCert = !isHomolog && Boolean(
-    mtlsDiag?.hasClientCert ||
-    mtlsDiag?.loadedInAgent ||
-    cleanEnvString(process.env.BB_MTLS_CERT)
-  );
-  const hasMtlsKey = !isHomolog && Boolean(
-    mtlsDiag?.hasClientKey ||
-    mtlsDiag?.loadedInAgent ||
-    cleanEnvString(process.env.BB_MTLS_KEY)
-  );
+  const hasAuthCredential = Boolean(apiToken || apiKey || (clientId && clientSecret));
 
   return {
-    applicationId: BB_PAG_APPLICATION_ID,
-    applicationName: BB_PAG_APPLICATION_NAME,
-    operatorName: BB_PAG_OPERATOR_NAME,
-    apiName: BB_PAG_LINKED_API_NAME,
-    linkedApiLabel: `API Vinculada / Escopo OAuth 2.0: ${BB_PAG_LINKED_API_NAME}`,
-    environment: isHomolog ? 'homologation' : 'production',
+    operatorName: GX_OPERATOR_NAME,
+    withdrawEndpoint: endpointInfo.url,
+    endpointConfigured: endpointInfo.configured,
+    endpointValid: endpointInfo.valid,
+    endpointError: endpointInfo.error,
+    apiKey,
+    apiToken,
+    apiSecret,
+    clientId,
+    clientSecret,
+    hasApiKey: Boolean(apiKey),
+    hasApiToken: Boolean(apiToken),
+    hasApiSecret: Boolean(apiSecret),
+    hasClientId: Boolean(clientId),
+    hasClientSecret: Boolean(clientSecret),
+    hasAuthCredential,
+    ready: Boolean(endpointInfo.valid && hasAuthCredential),
+  };
+}
+
+function resolvePixV2E2EBaseUrl(isHomolog) {
+  const officialBase = resolvePixBaseUrl(isHomolog); // https://api-pix.bb.com.br/pix/v2 ou https://api.hm.bb.com.br/pix/v2
+  if (isHomolog) return officialBase;
+
+  const rawOverride = cleanEnvString(process.env.BB_PIX_E2E_URL || process.env.BB_PIX_API_URL || process.env.BB_PIX_BASE_URL);
+  if (!rawOverride) return officialBase;
+
+  try {
+    const cleaned = rawOverride.replace(/^(https?:\/\/)+/i, 'https://');
+    const parsed = new URL(/^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+      return officialBase;
+    }
+    const host = parsed.hostname.toLowerCase();
+    // Normaliza domínio raiz nu bb.com.br para api-pix.bb.com.br (gateway oficial Pix v2 BB)
+    const effectiveHost = host === 'bb.com.br' || host === 'www.bb.com.br' ? 'api-pix.bb.com.br' : host;
+    if (!ALLOWED_BB_PIX_HOSTS.has(effectiveHost)) {
+      return officialBase;
+    }
+    let cleanPath = parsed.pathname.replace(/\/+$/, '');
+    if (!cleanPath || cleanPath === '/' || cleanPath === '/pix') {
+      cleanPath = '/pix/v2';
+    }
+    // Remove sufixo /{e2eid} caso informado no env para manter base /pix/v2
+    cleanPath = cleanPath.replace(/\/pix\/?$/i, '');
+    if (!cleanPath) cleanPath = '/pix/v2';
+    return `https://${effectiveHost}${cleanPath}`;
+  } catch {
+    return officialBase;
+  }
+}
+
+function getPixV2QueryConfig() {
+  const bbCfg = getBBConfig();
+  const environment = normalizeBBEnvironment(bbCfg.env || process.env.BB_ENV || 'production');
+  const isHomolog = environment === 'homologation';
+  const pixBaseUrl = resolvePixV2E2EBaseUrl(isHomolog);
+  const gwAppKey = sanitizeGwAppKey(
+    process.env.BB_PIX_GW_APP_KEY || bbCfg.gwAppKey || process.env.BB_GW_APP_KEY,
+    true
+  );
+
+  const clientId = cleanEnvCredential(bbCfg.clientId);
+  const clientSecret = cleanEnvCredential(bbCfg.clientSecret);
+  const mtlsDiag = getMtlsDiagnostics ? getMtlsDiagnostics({ environment }) : null;
+  const hasMtlsCert = !isHomolog && Boolean(mtlsDiag?.hasClientCert || mtlsDiag?.loadedInAgent || cleanEnvString(process.env.BB_MTLS_CERT));
+  const hasMtlsKey = !isHomolog && Boolean(mtlsDiag?.hasClientKey || mtlsDiag?.loadedInAgent || cleanEnvString(process.env.BB_MTLS_KEY));
+
+  return {
+    applicationId: bbCfg.applicationId || BB_PIX_APPLICATION_ID,
+    applicationName: bbCfg.applicationName || BB_PIX_APPLICATION_NAME,
+    apiName: BB_PIX_LINKED_API_NAME,
+    environment,
     isHomolog,
-    scope,
-    scopeSource,
-    scopeOmitted: !scope,
-    contrato,
-    numeroContratoPagamento: parseInt(contrato, 10) || 29076,
-    agenciaDebito: hasAgencia ? agenciaDebito : null,
-    contaCorrenteDebito: hasConta ? contaCorrenteDebito : null,
-    digitoVerificadorContaCorrente,
-    hasAgencia,
-    hasConta,
-    hasContaDv,
-    hasDebitAccountConfig,
-    agenciaMasked: hasAgencia ? agenciaDebitoRaw : null,
-    contaMasked: hasConta ? buildMaskedAccountHint(contaDebitoRaw) : null,
+    oauthUrl: bbCfg.oauthUrl,
+    scope: bbCfg.scope || 'cob.write cob.read pix.write pix.read',
+    pixBaseUrl,
+    e2eEndpointTemplate: `${pixBaseUrl}/pix/{e2eid}`,
     clientId,
     clientSecret,
     gwAppKey,
     hasClientId: Boolean(clientId),
     hasClientSecret: Boolean(clientSecret),
     hasGwAppKey: Boolean(gwAppKey),
+    hasPixGwAppKey: Boolean(cleanEnvCredential(process.env.BB_PIX_GW_APP_KEY) || gwAppKey),
     hasMtlsCert,
     hasMtlsKey,
-    tipoPagamento,
-    oauthUrl,
-    transferEndpoint,
     mtls: mtlsDiag,
   };
 }
 
-function buildPagamentosForensicSnapshot(cfg = getPagamentosConfig()) {
-  let cobClientId = '';
-  let cobGwAppKey = '';
-  try {
-    const cobCfg = typeof pixService.getBBConfig === 'function' ? pixService.getBBConfig() : null;
-    cobClientId = cleanEnvCredential(cobCfg?.clientId || '');
-    cobGwAppKey = cleanEnvCredential(cobCfg?.gwAppKey || '');
-  } catch {}
-
-  let oauthHost = 'oauth.bb.com.br';
-  try { oauthHost = new URL(cfg.oauthUrl).hostname; } catch {}
-
-  const mtlsCertSubject = cfg.mtls?.certSubject || null;
-
+function getPagamentosConfig() {
+  const gxCfg = getGlobalExchangePayoutConfig();
+  const pixCfg = getPixV2QueryConfig();
   return {
-    applicationId: cfg.applicationId,
-    applicationName: cfg.applicationName,
-    operatorName: cfg.operatorName,
-    apiName: cfg.apiName,
-    hasAgencia: cfg.hasAgencia,
-    hasConta: cfg.hasConta,
-    hasContaDv: cfg.hasContaDv,
-    hasDebitAccountConfig: cfg.hasDebitAccountConfig,
-    environment: cfg.environment,
-    oauthUrl: cfg.oauthUrl,
-    oauthHost,
-    transferEndpoint: cfg.transferEndpoint,
-    clientIdConfigured: cfg.hasClientId,
-    clientIdHint: buildSafeCredentialHint(cfg.clientId),
-    clientIdLength: cfg.clientId ? cfg.clientId.length : 0,
-    clientIdIsEmail: Boolean(cfg.clientId && cfg.clientId.includes('@')),
-    clientIdEqualsCobranca: Boolean(cfg.clientId && cobClientId && cfg.clientId === cobClientId),
-    clientSecretConfigured: cfg.hasClientSecret,
-    clientSecretLength: cfg.clientSecret ? cfg.clientSecret.length : 0,
-    gwAppKeyConfigured: cfg.hasGwAppKey,
-    gwAppKeyHint: buildSafeCredentialHint(cfg.gwAppKey),
-    gwAppKeyEqualsCobranca: Boolean(cfg.gwAppKey && cobGwAppKey && cfg.gwAppKey.toLowerCase() === cobGwAppKey.toLowerCase()),
-    scopeSource: cfg.scopeSource,
-    scopeConfigured: cfg.scope || '',
-    scopeOmitted: cfg.scopeOmitted,
-    mtlsRequired: !cfg.isHomolog,
-    mtlsLoadedInAgent: Boolean(cfg.mtls?.loadedInAgent),
-    mtlsKeypairValid: Boolean(cfg.mtls?.keypairValid),
-    mtlsCertExpired: Boolean(cfg.mtls?.certExpired),
-    mtlsCertValidTo: cfg.mtls?.certValidTo || null,
-    mtlsCertSubject,
-    mtlsChainCertCount: Number(cfg.mtls?.chainCertCount || 0),
-    mtlsReorderedLeafFirst: Boolean(cfg.mtls?.reorderedLeafFirst),
-    mtlsTlsError: cfg.isHomolog ? null : (cfg.mtls?.tlsError || null),
-    mtlsTlsErrorCode: cfg.isHomolog ? null : (cfg.mtls?.tlsErrorCode || null),
-    mtlsSource: cfg.mtls?.source || null,
-    mtlsStatus: cfg.mtls?.eCnpjA1Status || (cfg.isHomolog ? 'IGNORED_IN_HOMOLOGATION' : 'MISSING'),
-    authHeaderFormat: 'Basic base64(BB_PAG_CLIENT_ID:BB_PAG_CLIENT_SECRET) + query/header gw-dev-app-key',
+    ...pixCfg,
+    operatorName: GX_OPERATOR_NAME,
+    transferEndpoint: gxCfg.withdrawEndpoint || '',
+    gxWithdrawEndpoint: gxCfg.withdrawEndpoint || '',
+    hasGxApiUrl: gxCfg.endpointConfigured && gxCfg.endpointValid,
+    hasGxApiCredentials: gxCfg.hasAuthCredential,
+    gxReady: gxCfg.ready,
+    gxConfig: gxCfg,
+    pixConfig: pixCfg,
   };
 }
 
 function getPublicPagamentosStatus() {
-  const cfg = getPagamentosConfig();
-  const mtlsLoadedInAgent = !cfg.isHomolog && Boolean(cfg.mtls?.loadedInAgent);
-  const mtlsKeypairValid = !cfg.isHomolog && Boolean(cfg.mtls?.keypairValid);
-  const mtlsReady = cfg.isHomolog || Boolean(mtlsLoadedInAgent && !cfg.mtls?.certExpired);
+  const gxCfg = getGlobalExchangePayoutConfig();
+  const pixCfg = getPixV2QueryConfig();
+  const mtlsLoadedInAgent = !pixCfg.isHomolog && Boolean(pixCfg.mtls?.loadedInAgent);
+  const mtlsKeypairValid = !pixCfg.isHomolog && Boolean(pixCfg.mtls?.keypairValid);
+  const mtlsReady = pixCfg.isHomolog || Boolean(mtlsLoadedInAgent && !pixCfg.mtls?.certExpired);
+  const bbQueryReady = Boolean(pixCfg.hasClientId && pixCfg.hasClientSecret && pixCfg.hasGwAppKey && mtlsReady);
+
   return {
     success: true,
-    applicationId: cfg.applicationId,
-    applicationName: cfg.applicationName,
-    operatorName: cfg.operatorName,
-    apiName: cfg.apiName,
-    linkedApiLabel: cfg.linkedApiLabel,
-    environment: cfg.environment,
-    scope: cfg.scope,
-    scopeSource: cfg.scopeSource,
-    scopeOmitted: cfg.scopeOmitted,
-    hasAgencia: cfg.hasAgencia,
-    hasConta: cfg.hasConta,
-    hasContaDv: cfg.hasContaDv,
-    hasDebitAccountConfig: cfg.hasDebitAccountConfig,
-    agenciaMasked: cfg.agenciaMasked,
-    contaMasked: cfg.contaMasked,
-    oauthUrl: cfg.oauthUrl,
-    transferEndpoint: cfg.transferEndpoint,
-    tipoPagamento: cfg.tipoPagamento,
-    hasClientId: cfg.hasClientId,
-    hasClientSecret: cfg.hasClientSecret,
-    hasGwAppKey: cfg.hasGwAppKey,
-    hasMtlsCert: cfg.hasMtlsCert,
-    hasMtlsKey: cfg.hasMtlsKey,
+    architecture: 'SEPARATED_GX_OUTFLOW_BB_PIX_V2_CONFIRMATION',
+    applicationId: pixCfg.applicationId,
+    applicationName: pixCfg.applicationName,
+    operatorName: GX_OPERATOR_NAME,
+    apiName: pixCfg.apiName,
+    linkedApiLabel: `Saída: Global Exchange API · Confirmação: ${pixCfg.apiName}`,
+    environment: pixCfg.environment,
+    scope: pixCfg.scope,
+    oauthUrl: pixCfg.oauthUrl,
+    transferEndpoint: gxCfg.withdrawEndpoint || '',
+    gxWithdrawEndpoint: gxCfg.withdrawEndpoint || '',
+    pixE2eQueryEndpoint: pixCfg.e2eEndpointTemplate,
+    webhookPath: '/webhook/bb-pix',
+    hasGxApiUrl: gxCfg.endpointConfigured && gxCfg.endpointValid,
+    hasGxApiKey: gxCfg.hasApiKey,
+    hasGxApiToken: gxCfg.hasApiToken,
+    hasGxClientId: gxCfg.hasClientId,
+    hasGxClientSecret: gxCfg.hasClientSecret,
+    hasGxApiCredentials: gxCfg.hasAuthCredential,
+    gxReady: gxCfg.ready,
+    gxEndpointError: gxCfg.endpointError || null,
+    hasClientId: pixCfg.hasClientId,
+    hasClientSecret: pixCfg.hasClientSecret,
+    hasGwAppKey: pixCfg.hasGwAppKey,
+    hasPixGwAppKey: pixCfg.hasPixGwAppKey,
+    hasMtlsCert: pixCfg.hasMtlsCert,
+    hasMtlsKey: pixCfg.hasMtlsKey,
     mtlsLoadedInAgent,
     mtlsKeypairValid,
-    mtlsStatus: cfg.mtls?.eCnpjA1Status || (cfg.isHomolog ? 'IGNORED_IN_HOMOLOGATION' : 'MISSING'),
-    mtlsChainCertCount: Number(cfg.mtls?.chainCertCount || 0),
-    mtlsReorderedLeafFirst: Boolean(cfg.mtls?.reorderedLeafFirst),
-    mtlsTlsError: cfg.isHomolog ? null : (cfg.mtls?.tlsError || null),
-    mtlsTlsErrorCode: cfg.isHomolog ? null : (cfg.mtls?.tlsErrorCode || null),
-    ready: Boolean(cfg.hasClientId && cfg.hasClientSecret && cfg.hasGwAppKey && mtlsReady),
-    debitAccountReady: cfg.hasDebitAccountConfig,
+    mtlsStatus: pixCfg.mtls?.eCnpjA1Status || (pixCfg.isHomolog ? 'IGNORED_IN_HOMOLOGATION' : 'MISSING'),
+    mtlsChainCertCount: Number(pixCfg.mtls?.chainCertCount || 0),
+    mtlsReorderedLeafFirst: Boolean(pixCfg.mtls?.reorderedLeafFirst),
+    mtlsTlsError: pixCfg.isHomolog ? null : (pixCfg.mtls?.tlsError || null),
+    mtlsTlsErrorCode: pixCfg.isHomolog ? null : (pixCfg.mtls?.tlsErrorCode || null),
+    bbQueryReady,
+    ready: Boolean(gxCfg.ready && bbQueryReady),
     engecemaAccountIsolated: true,
-    isolationMode: 'GLOBAL_EXCHANGE_INDEPENDENT_RAIL',
-    documentoDebitoDefault: 0,
-    documentoCreditoDefault: 0,
+    isolationMode: 'GLOBAL_EXCHANGE_DIRECT_OUTFLOW_BB_PIX_V2',
   };
 }
 
@@ -348,9 +377,9 @@ function readGxData() {
       return JSON.parse(fs.readFileSync(dataPath, 'utf8'));
     }
   } catch (e) {
-    console.error('[GX Pagamentos V1] Erro ao ler gx-data.json:', e?.message);
+    console.error('[GX Saques] Erro ao ler gx-data.json:', e?.message);
   }
-  return { clients: [], movements: [], financialTransactions: [] };
+  return { clients: [], movements: [], financialTransactions: [], ledger: [] };
 }
 
 function writeGxDataAtomic(data) {
@@ -364,25 +393,11 @@ function writeGxDataAtomic(data) {
   fs.renameSync(tmpPath, dataPath);
 }
 
-function formatBBDataInt(date = new Date()) {
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'America/Sao_Paulo',
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-  }).formatToParts(date);
-
-  const day = parts.find((p) => p.type === 'day')?.value || '01';
-  const month = parts.find((p) => p.type === 'month')?.value || '01';
-  const year = parts.find((p) => p.type === 'year')?.value || '2026';
-  return parseInt(`${day}${month}${year}`, 10);
-}
-
-function sanitizeTextForBB(val, maxLen = 40) {
+function sanitizeText(val, maxLen = 140) {
   return String(val || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-zA-Z0-9 .,:;_-]/g, ' ')
+    .replace(/[^a-zA-Z0-9 .,:;_@/+-]/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, maxLen);
@@ -393,21 +408,12 @@ function inferPixKeyDescriptor(rawKey, declaredType) {
   const declared = String(declaredType || '').trim().toLowerCase();
 
   if (!key) {
-    return { valid: false, error: 'Chave Pix do favorecido é obrigatória para transferência via Pagamento em Lote (v1).' };
+    return { valid: false, error: 'Chave Pix do favorecido é obrigatória para disparo de saque.' };
   }
 
   const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   if (declared === 'random' || declared === 'evp' || declared === 'aleatoria' || uuidRegex.test(key)) {
-    return {
-      valid: true,
-      keyType: 'EVP',
-      formaIdentificacao: 4,
-      fields: {
-        formaIdentificacao: 4,
-        identificacaoAleatoria: key,
-      },
-      normalizedKey: key,
-    };
+    return { valid: true, keyType: 'EVP', normalizedKey: key };
   }
 
   if (declared === 'email' || key.includes('@')) {
@@ -415,20 +421,10 @@ function inferPixKeyDescriptor(rawKey, declaredType) {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       return { valid: false, error: 'Chave Pix de e-mail em formato inválido.' };
     }
-    return {
-      valid: true,
-      keyType: 'EMAIL',
-      formaIdentificacao: 2,
-      fields: {
-        formaIdentificacao: 2,
-        email: cleanEmail,
-      },
-      normalizedKey: cleanEmail,
-    };
+    return { valid: true, keyType: 'EMAIL', normalizedKey: cleanEmail };
   }
 
   const digits = key.replace(/\D/g, '');
-
   const looksLikePhone =
     declared === 'phone' ||
     declared === 'telefone' ||
@@ -443,51 +439,21 @@ function inferPixKeyDescriptor(rawKey, declaredType) {
     if (nationalDigits.length !== 10 && nationalDigits.length !== 11) {
       return { valid: false, error: 'Chave Pix de telefone deve conter DDD + número (10 ou 11 dígitos).' };
     }
-    const ddd = parseInt(nationalDigits.slice(0, 2), 10);
-    const phoneNum = parseInt(nationalDigits.slice(2), 10);
-    return {
-      valid: true,
-      keyType: 'TELEFONE',
-      formaIdentificacao: 1,
-      fields: {
-        formaIdentificacao: 1,
-        dddTelefone: ddd,
-        telefone: phoneNum,
-      },
-      normalizedKey: `+55${nationalDigits}`,
-    };
+    return { valid: true, keyType: 'TELEFONE', normalizedKey: `+55${nationalDigits}` };
   }
 
   if (declared === 'cnpj' || digits.length === 14) {
     if (digits.length !== 14) {
       return { valid: false, error: 'Chave Pix CNPJ deve conter 14 dígitos.' };
     }
-    return {
-      valid: true,
-      keyType: 'CNPJ',
-      formaIdentificacao: 3,
-      fields: {
-        formaIdentificacao: 3,
-        cnpj: Number(digits),
-      },
-      normalizedKey: digits,
-    };
+    return { valid: true, keyType: 'CNPJ', normalizedKey: digits };
   }
 
   if (declared === 'cpf' || digits.length === 11) {
     if (digits.length !== 11) {
       return { valid: false, error: 'Chave Pix CPF deve conter 11 dígitos.' };
     }
-    return {
-      valid: true,
-      keyType: 'CPF',
-      formaIdentificacao: 3,
-      fields: {
-        formaIdentificacao: 3,
-        cpf: Number(digits),
-      },
-      normalizedKey: digits,
-    };
+    return { valid: true, keyType: 'CPF', normalizedKey: digits };
   }
 
   return {
@@ -518,6 +484,7 @@ function resolveClientOriginMetadata(params = {}, existingMov = null, clients = 
   const clientEmail = rawEmail || String(matchedClient?.email || '').trim().toLowerCase();
   const clientId = String(matchedClient?.id || existingMov?.clientId || rawId || clientEmail || 'CONTA_INDIVIDUAL_GX').trim();
   const clientDocument = String(
+    params.recipientDoc ||
     params.clientDocument ||
     existingMov?.clientDocument ||
     matchedClient?.document ||
@@ -548,110 +515,45 @@ function resolveClientOriginMetadata(params = {}, existingMov = null, clients = 
   };
 }
 
-function buildPixBatchTransferPayload(params = {}, config = getPagamentosConfig()) {
-  const missingDebitParams = [];
-  if (!config.contrato) missingDebitParams.push('BB_PAG_CONTRATO');
-  if (!config.hasAgencia) missingDebitParams.push('BB_PAG_AGENCIA');
-  if (!config.hasConta) missingDebitParams.push('BB_PAG_CONTA');
-  if (!config.hasContaDv) missingDebitParams.push('BB_PAG_CONTA_DV');
-
-  if (missingDebitParams.length > 0) {
-    return {
-      valid: false,
-      missingParams: missingDebitParams,
-      error: `Parâmetros técnicos da conta operacional da Global Exchange ausentes ou inválidos: ${missingDebitParams.join(', ')}. Configure BB_PAG_CONTRATO, BB_PAG_AGENCIA, BB_PAG_CONTA e BB_PAG_CONTA_DV exclusivos da Global Exchange no backend (100% isolados da conta corrente PJ da Engecema) antes de disparar o lote Pix.`,
-    };
-  }
-
-  const numAmount = Number(Number(params.amount).toFixed(2));
-  if (!Number.isFinite(numAmount) || numAmount <= 0 || numAmount > 10000000) {
-    return { valid: false, error: 'Valor da transferência Pix inválido (deve ser maior que R$ 0,00).' };
-  }
-
-  const keyInfo = inferPixKeyDescriptor(params.pixKey, params.pixKeyType);
-  if (!keyInfo.valid) {
-    return { valid: false, error: keyInfo.error };
-  }
-
-  const contratoStr = normalizePagamentosContrato(config.contrato || BB_PAG_DEFAULT_CONTRATO);
-  const contratoInt = parseInt(contratoStr, 10) || 29076;
-
-  const rawNumReq = params.numeroRequisicao
-    ? parseInt(String(params.numeroRequisicao).replace(/\D/g, ''), 10)
-    : (1000000 + (Date.now() % 8999999));
-  const numeroRequisicao = Number.isFinite(rawNumReq) && rawNumReq >= 1 && rawNumReq <= 9999999
-    ? rawNumReq
-    : (1000000 + (Math.floor(Math.random() * 8999999)));
-
-  const originMeta = params.originMeta || resolveClientOriginMetadata(params);
-  const recipientSafe = sanitizeTextForBB(originMeta.clientName || 'Cliente Global Exchange', 35);
-  const destinoEscolhido = `Chave Pix ${keyInfo.keyType}: ${keyInfo.normalizedKey}`;
-  const directWithdrawalDescription = `Saque Direto Conta Global Exchange (${originMeta.accountType} - ${originMeta.holderLabel}) -> Destino escolhido pelo cliente (${destinoEscolhido})`;
-  const descInstantaneo = sanitizeTextForBB(directWithdrawalDescription, 140);
-
-  // Especificação BB Pagamentos em Lote (v1) para transferência por Chave Pix (formaIdentificacao 1, 2, 3 ou 4):
-  // Utiliza exclusivamente a conta operacional Global Exchange (BB_PAG_CONTRATO, BB_PAG_AGENCIA, BB_PAG_CONTA, BB_PAG_CONTA_DV),
-  // com documentoDebito=0 e documentoCredito=0 para isolamento total do CNPJ da Engecema, e sem campos bancários zerados.
-  const transferItem = {
-    data: formatBBDataInt(new Date()),
-    valor: numAmount,
-    documentoDebito: 0,
-    documentoCredito: 0,
-    descricaoPagamento: sanitizeTextForBB(`Saque GX ${originMeta.accountType} ${recipientSafe}`, 40),
-    descricaoPagamentoInstantaneo: descInstantaneo,
-    ...keyInfo.fields,
-  };
-
-  const disallowedBankFields = [
-    'agencia',
-    'conta',
-    'digitoVerificadorConta',
-    'tipoConta',
-    'numeroCOMPE',
-    'numeroISPB',
-    'contaPagamento',
-    'cpfDebito',
-    'cnpjDebito',
-    'cnpjPagador',
-    'cnpjEmpresa',
-    'documentoPagador',
-  ];
-  for (const bankField of disallowedBankFields) {
-    if (Object.prototype.hasOwnProperty.call(transferItem, bankField)) {
-      delete transferItem[bankField];
-    }
-  }
-
-  const payload = {
-    numeroRequisicao,
-    numeroContratoPagamento: contratoInt,
-    agenciaDebito: config.agenciaDebito,
-    contaCorrenteDebito: config.contaCorrenteDebito,
-    digitoVerificadorContaCorrente: config.digitoVerificadorContaCorrente,
-    tipoPagamento: config.tipoPagamento || 128,
-    listaTransferencias: [transferItem],
-  };
-
-  return {
-    valid: true,
-    payload,
-    keyInfo,
-    numeroRequisicao,
-    contrato: String(contratoInt),
-    numeroContratoPagamento: contratoInt,
-    operatorName: BB_PAG_OPERATOR_NAME,
-    originMeta,
-    origemConta: originMeta.origemConta,
-    destinoEscolhido,
-    directWithdrawalDescription,
-    documentoDebito: 0,
-    documentoCredito: 0,
-    engecemaAccountIsolated: true,
-  };
+function isValidEndToEndId(rawVal) {
+  const val = String(rawVal || '').trim();
+  return /^[A-Za-z0-9]{10,64}$/.test(val);
 }
 
-function executeHttpsJsonOrFormRequest({ url, method, headers, body, agent, timeoutMs = 15000 }) {
+function extractEndToEndId(data) {
+  if (!data || typeof data !== 'object') return '';
+  const candidates = [
+    data.endToEndId,
+    data.e2eId,
+    data.e2eid,
+    data.e2e,
+    data.endToEnd,
+    data.idEndToEnd,
+    data.codigoIdentificadorEndToEnd,
+    data.pix?.endToEndId,
+    data.pix?.e2eId,
+    data.data?.endToEndId,
+    data.data?.e2eId,
+    data.data?.e2e,
+    data.transfer?.endToEndId,
+    data.transaction?.endToEndId,
+    data.withdrawal?.endToEndId,
+    data.result?.endToEndId,
+    Array.isArray(data.pix) ? data.pix[0]?.endToEndId : '',
+  ];
+  for (const cand of candidates) {
+    const cleaned = String(cand || '').trim();
+    if (isValidEndToEndId(cleaned)) {
+      return cleaned;
+    }
+  }
+  return '';
+}
+
+function executeHttpOrHttpsRequest({ url, method = 'GET', headers = {}, body = null, agent = undefined, timeoutMs = 15000 }) {
   const parsedUrl = new URL(url);
+  const isHttps = parsedUrl.protocol === 'https:';
+  const client = isHttps ? https : http;
   const requestPath = `${parsedUrl.pathname}${parsedUrl.search}`;
 
   return new Promise((resolve, reject) => {
@@ -691,36 +593,37 @@ function executeHttpsJsonOrFormRequest({ url, method, headers, body, agent, time
     }, timeoutMs);
 
     try {
-      req = https.request(
-        {
-          hostname: parsedUrl.hostname,
-          port: 443,
-          path: requestPath,
-          method: method || 'POST',
-          agent,
-          headers,
-        },
-        (res) => {
-          let rawBody = '';
-          res.on('data', (chunk) => {
-            rawBody += chunk;
+      const reqOptions = {
+        hostname: parsedUrl.hostname,
+        port: parsedUrl.port ? Number(parsedUrl.port) : (isHttps ? 443 : 80),
+        path: requestPath,
+        method,
+        headers,
+      };
+      if (isHttps && agent) {
+        reqOptions.agent = agent;
+      }
+
+      req = client.request(reqOptions, (res) => {
+        let rawBody = '';
+        res.on('data', (chunk) => {
+          rawBody += chunk;
+        });
+        res.on('end', () => {
+          let parsedJson = null;
+          try {
+            parsedJson = rawBody ? JSON.parse(rawBody) : null;
+          } catch {
+            parsedJson = null;
+          }
+          finishResolve({
+            statusCode: Number(res.statusCode) || 500,
+            data: parsedJson,
+            raw: rawBody,
+            headers: res.headers,
           });
-          res.on('end', () => {
-            let parsedJson = null;
-            try {
-              parsedJson = rawBody ? JSON.parse(rawBody) : null;
-            } catch {
-              parsedJson = null;
-            }
-            finishResolve({
-              statusCode: Number(res.statusCode) || 500,
-              data: parsedJson,
-              raw: rawBody,
-              headers: res.headers,
-            });
-          });
-        }
-      );
+        });
+      });
 
       req.setTimeout(timeoutMs, () => {
         const timeoutErr = new Error(`Tempo limite excedido aguardando ${parsedUrl.hostname}.`);
@@ -750,668 +653,78 @@ function sanitizeOAuthResponseForClient(data) {
   return clone;
 }
 
-async function executeSinglePagamentosOAuthRequest({ config, scopeValue, timeoutMs = 15000 }) {
-  const { clientId, clientSecret, gwAppKey, oauthUrl, isHomolog } = config;
-  const agent = createBBAgent({
-    useMtls: !isHomolog,
-    environment: isHomolog ? 'homologation' : 'production',
-  });
-  const basicAuth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
-  const formParams = new URLSearchParams();
-  formParams.set('grant_type', 'client_credentials');
-  const trimmedScope = cleanEnvString(scopeValue);
-  if (trimmedScope) {
-    formParams.set('scope', trimmedScope);
-  }
-  const formBody = formParams.toString();
-
-  const parsedOAuth = new URL(oauthUrl);
-  parsedOAuth.searchParams.set('gw-dev-app-key', gwAppKey);
-
-  const bbRes = await executeHttpsJsonOrFormRequest({
-    url: parsedOAuth.toString(),
-    method: 'POST',
-    agent,
-    body: formBody,
-    timeoutMs,
-    headers: {
-      Authorization: `Basic ${basicAuth}`,
-      'Content-Type': 'application/x-www-form-urlencoded',
-      'Content-Length': Buffer.byteLength(formBody),
-      'gw-dev-app-key': gwAppKey,
-      Accept: 'application/json',
-      'User-Agent': 'GlobalExchange-GXPagamentos-V1/1.0',
-    },
-  });
-
-  const ok = bbRes.statusCode >= 200 && bbRes.statusCode < 300 && Boolean(bbRes.data?.access_token);
-  const exactPayload = bbRes.data !== null
-    ? bbRes.data
-    : {
-        httpStatus: bbRes.statusCode,
-        rawPreview: bbRes.raw ? String(bbRes.raw).slice(0, 800) : `HTTP ${bbRes.statusCode}`,
-      };
-
+/**
+ * Testa a autenticação OAuth 2.0 + mTLS do App I99069 (API Pix v2 do Banco do Brasil)
+ * utilizada para consultar o status dos saques pelo endToEndId.
+ */
+async function requestPagamentosOAuthToken() {
+  const pixCfg = getPixV2QueryConfig();
+  const res = await requestBBOAuthTokenDetailed(undefined, { environment: pixCfg.environment });
+  const safePayload = sanitizeOAuthResponseForClient(res.bbResponse);
   return {
-    ok,
-    statusCode: bbRes.statusCode,
-    access_token: ok ? String(bbRes.data.access_token) : '',
-    token_type: bbRes.data?.token_type || 'Bearer',
-    expires_in: bbRes.data?.expires_in ?? null,
-    grantedScope: bbRes.data?.scope || trimmedScope || '',
-    exactPayload,
-    raw: bbRes.raw,
-    errorCode: bbRes.data?.error || '',
-    errorDescription: bbRes.data?.error_description || bbRes.data?.message || '',
+    success: Boolean(res.success),
+    statusCode: res.statusCode || (res.success ? 200 : 400),
+    httpStatus: res.httpStatus || (res.success ? 200 : 400),
+    access_token: res.access_token || '',
+    hasAccessToken: Boolean(res.access_token),
+    token_type: res.token_type || 'Bearer',
+    expires_in: res.expires_in ?? null,
+    applicationId: pixCfg.applicationId,
+    applicationName: pixCfg.applicationName,
+    operatorName: GX_OPERATOR_NAME,
+    apiName: pixCfg.apiName,
+    oauthUrl: res.oauthUrl || pixCfg.oauthUrl,
+    scope: res.scope || pixCfg.scope,
+    scopeOmitted: false,
+    bbResponse: safePayload,
+    raw: res.success ? '' : res.raw,
+    message: res.message,
   };
 }
 
 /**
- * Autenticação OAuth 2.0 exclusiva da aplicação GX PAGAMENTOS (ID: 300132)
- * API Vinculada: Pagamentos em Lote (v1)
- * O parâmetro scope é obtido dinamicamente via BB_PAG_SCOPE; quando não definido,
- * é omitido da requisição client_credentials para evitar erro invalid_scope.
- * Quando options.includeForensicProbes === true e o BB retornar HTTP 400 invalid_scope,
- * executa sondagens controladas e não-destrutivas para identificar a causa exata.
+ * ETAPA 1 — DISPARO DO SAQUE (SAÍDA REAL VIA API GLOBAL EXCHANGE)
+ * Conecta diretamente ao endpoint de envio Pix / saque da Global Exchange (credenciais da corretora),
+ * enviando chave Pix, valor e dados do favorecido, e capturando o endToEndId (E2E) real gerado.
+ * Status persistido após envio bem-sucedido: AGUARDANDO_COMPENSACAO_SPI.
  */
-async function requestPagamentosOAuthToken(options = {}) {
-  const config = getPagamentosConfig();
-  const { clientId, clientSecret, gwAppKey, oauthUrl, scope, apiName } = config;
-  const includeForensicProbes = Boolean(options && options.includeForensicProbes);
-  const forensicSnapshot = buildPagamentosForensicSnapshot(config);
-
-  if (!clientId || !clientSecret || !gwAppKey) {
-    const missing = [];
-    if (!clientId) missing.push('BB_PAG_CLIENT_ID');
-    if (!clientSecret) missing.push('BB_PAG_CLIENT_SECRET');
-    if (!gwAppKey) missing.push('BB_PAG_GW_APP_KEY');
-    const errMsg = `Credenciais exclusivas de pagamento não configuradas no servidor: ${missing.join(', ')}.`;
-    return {
-      success: false,
-      statusCode: 400,
-      httpStatus: 400,
-      access_token: '',
-      apiName,
-      oauthUrl,
-      scope: scope || '',
-      scopeOmitted: !scope,
-      bbResponse: { error: 'missing_pagamentos_credentials', error_description: errMsg, missing },
-      raw: errMsg,
-      forensic: {
-        ...forensicSnapshot,
-        invalidScopeDetected: false,
-        diagnosisSummary: `Credenciais ausentes no Render: ${missing.join(', ')}.`,
-        probes: [],
-        workingScopeFound: null,
-      },
-      message: errMsg,
-    };
-  }
-
-  try {
-    const primary = await executeSinglePagamentosOAuthRequest({
-      config,
-      scopeValue: scope,
-      timeoutMs: 15000,
-    });
-
-    const isInvalidScope =
-      !primary.ok &&
-      primary.statusCode === 400 &&
-      (String(primary.errorCode).toLowerCase() === 'invalid_scope' ||
-        String(primary.errorDescription).toLowerCase().includes('escopo'));
-
-    let probes = [];
-    let workingScopeFound = null;
-
-    if (includeForensicProbes && isInvalidScope) {
-      const candidateScopes = [];
-      if (scope) {
-        candidateScopes.push('');
-      }
-      candidateScopes.push(
-        'pagamentos-lote.lotes-requisicao',
-        'pagamentos-lote.transferencias-pix-requisicao',
-        'pagamentos-lote.lotes-info pagamentos-lote.lotes-requisicao',
-        'pagamentos-lote.transferencias-pix-info pagamentos-lote.transferencias-pix-requisicao'
-      );
-
-      const seenScopes = new Set([scope || '']);
-      for (const cand of candidateScopes) {
-        if (seenScopes.has(cand)) continue;
-        seenScopes.add(cand);
-        try {
-          const probeRes = await executeSinglePagamentosOAuthRequest({
-            config,
-            scopeValue: cand,
-            timeoutMs: 8000,
-          });
-          probes.push({
-            scopeTested: cand || '(omitido)',
-            scopeOmitted: !cand,
-            httpStatus: probeRes.statusCode,
-            success: probeRes.ok,
-            hasAccessToken: Boolean(probeRes.access_token),
-            grantedScope: probeRes.grantedScope || '',
-            error: probeRes.errorCode || (probeRes.ok ? null : `http_${probeRes.statusCode}`),
-            errorDescription: probeRes.errorDescription || '',
-          });
-          if (probeRes.ok && !workingScopeFound) {
-            workingScopeFound = cand || '(omitido)';
-            break;
-          }
-        } catch (probeErr) {
-          probes.push({
-            scopeTested: cand || '(omitido)',
-            scopeOmitted: !cand,
-            httpStatus: Number(probeErr?.statusCode) || 502,
-            success: false,
-            hasAccessToken: false,
-            grantedScope: '',
-            error: probeErr?.code || 'probe_error',
-            errorDescription: probeErr?.message || 'Falha na sondagem de escopo.',
-          });
-        }
-      }
-    }
-
-    let diagnosisSummary = '';
-    if (primary.ok) {
-      diagnosisSummary = 'Token OAuth 2.0 emitido com sucesso pelo Banco do Brasil.';
-    } else if (forensicSnapshot.clientIdEqualsCobranca) {
-      diagnosisSummary = 'COLISÃO DETECTADA: BB_PAG_CLIENT_ID no Render está idêntico ao BB_CLIENT_ID de Cobrança (App 306878). Substitua pelas credenciais exclusivas da App 300132 (GX PAGAMENTOS).';
-    } else if (workingScopeFound) {
-      diagnosisSummary = `Sondagem automática encontrou escopo aceito pelo BB: "${workingScopeFound}". Atualize BB_PAG_SCOPE no Render para corresponder.`;
-    } else if (isInvalidScope) {
-      diagnosisSummary = scope
-        ? `Escopo configurado (${config.scopeSource}="${scope}") e sondagens oficiais v1 foram rejeitados pelo BB. Verifique no Gerenciador Financeiro BB PJ (aapj.bb.com.br) se a App 300132 está autorizada em Produção para o convênio/contrato da Global Exchange e remova/ajuste BB_PAG_SCOPE no Render.`
-        : 'Requisição sem scope e todas as sondagens v1 retornaram invalid_scope. Confirme no Gerenciador Financeiro BB PJ (aapj.bb.com.br > Segurança > API Banco do Brasil > Autorizar Aplicação) a vinculação da App 300132 ao contrato da Global Exchange e no Developers BB se Pagamentos em Lote (v1) está ativa em Produção.';
-    } else {
-      diagnosisSummary = `OAuth retornou HTTP ${primary.statusCode}${primary.errorCode ? ` (${primary.errorCode})` : ''}.`;
-    }
-
-    return {
-      success: primary.ok,
-      statusCode: primary.statusCode,
-      httpStatus: primary.statusCode,
-      access_token: primary.access_token,
-      hasAccessToken: Boolean(primary.access_token),
-      token_type: primary.token_type,
-      expires_in: primary.expires_in,
-      apiName,
-      scope: primary.grantedScope,
-      scopeOmitted: !scope,
-      oauthUrl,
-      bbResponse: sanitizeOAuthResponseForClient(primary.exactPayload),
-      raw: primary.ok ? '' : primary.raw,
-      forensic: {
-        ...forensicSnapshot,
-        invalidScopeDetected: isInvalidScope,
-        workingScopeFound,
-        probes,
-        diagnosisSummary,
-      },
-      message: primary.ok
-        ? `Token OAuth 2.0 GX PAGAMENTOS (App ${BB_PAG_APPLICATION_ID} · ${apiName}) obtido com sucesso (HTTP ${primary.statusCode}).`
-        : `Falha OAuth 2.0 GX PAGAMENTOS (HTTP ${primary.statusCode})${primary.errorCode ? ` [${primary.errorCode}]` : ''}.`,
-    };
-  } catch (err) {
-    const statusCode = Number(err?.statusCode) || (err?.code === 'ETIMEDOUT' ? 504 : 502);
-    const errPayload = {
-      error: err?.code || 'bb_pagamentos_oauth_error',
-      message: err?.message || 'Falha de comunicação mTLS com OAuth Banco do Brasil.',
-      httpStatus: statusCode,
-    };
-    return {
-      success: false,
-      statusCode,
-      httpStatus: statusCode,
-      access_token: '',
-      hasAccessToken: false,
-      apiName,
-      oauthUrl,
-      scope: scope || '',
-      scopeOmitted: !scope,
-      bbResponse: errPayload,
-      raw: err?.message || '',
-      forensic: {
-        ...forensicSnapshot,
-        invalidScopeDetected: false,
-        workingScopeFound: null,
-        probes: [],
-        diagnosisSummary: errPayload.message,
-      },
-      message: errPayload.message,
-    };
-  }
-}
-
-function extractIdentificadorPagamento(data) {
-  if (!data || typeof data !== 'object') return '';
-  const lotePayload =
-    data.lote?.payload && typeof data.lote.payload === 'object'
-      ? data.lote.payload
-      : data.payload && typeof data.payload === 'object'
-        ? data.payload
-        : null;
-  const candidates = [
-    data.identificadorPagamento,
-    data.codigoIdentificadorPagamento,
-    data.listaTransferencias?.[0]?.identificadorPagamento,
-    data.listaTransferencias?.[0]?.codigoIdentificadorPagamento,
-    data.transferencias?.[0]?.identificadorPagamento,
-    data.pagamentos?.[0]?.identificadorPagamento,
-    data.listaPagamentos?.[0]?.identificadorPagamento,
-    data.itens?.[0]?.identificadorPagamento,
-    lotePayload?.identificadorPagamento,
-    lotePayload?.codigoIdentificadorPagamento,
-    lotePayload?.listaTransferencias?.[0]?.identificadorPagamento,
-    lotePayload?.listaTransferencias?.[0]?.codigoIdentificadorPagamento,
-    data.lote?.identificadorPagamento,
-    data.lote?.listaTransferencias?.[0]?.identificadorPagamento,
-    data.solicitacao?.identificadorPagamento,
-    data.solicitacao?.listaTransferencias?.[0]?.identificadorPagamento,
-    data.transferenciaPix?.identificadorPagamento,
-    data.pagamentoPix?.identificadorPagamento,
-  ];
-  for (const cand of candidates) {
-    const cleaned = String(cand || '').trim();
-    if (cleaned) return cleaned;
-  }
-  return '';
-}
-
-function extractBBTransferErrors(data) {
-  if (!data || typeof data !== 'object') return '';
-  const messages = [];
-
-  const collectFromList = (list) => {
-    if (!Array.isArray(list)) return;
-    for (const item of list) {
-      if (!item) continue;
-      if (typeof item === 'string') {
-        messages.push(item.trim());
-        continue;
-      }
-      const code =
-        item.codigo ||
-        item.codigoErro ||
-        item.codigoOcorrencia ||
-        item.codigoDevolucao ||
-        item.codigoMotivo ||
-        item.codigoMotivoDevolucao ||
-        item.codigoRejeicao ||
-        item.codigoCritica ||
-        '';
-      const msg =
-        item.mensagem ||
-        item.mensagemErro ||
-        item.texto ||
-        item.textoErro ||
-        item.descricao ||
-        item.descricaoOcorrencia ||
-        item.descricaoDevolucao ||
-        item.descricaoRejeicao ||
-        item.detalheOcorrencia ||
-        item.motivo ||
-        item.motivoDevolucao ||
-        item.ocorrencia ||
-        item.critica ||
-        item.detalhe ||
-        '';
-      const combined = [code ? `[${code}]` : '', String(msg || '').trim()].filter(Boolean).join(' ').trim();
-      if (combined) messages.push(combined);
-    }
-  };
-
-  collectFromList(data.erros);
-  collectFromList(data.listaErros);
-  collectFromList(data.errors);
-  collectFromList(data.ocorrencias);
-  collectFromList(data.listaOcorrencias);
-  collectFromList(data.listaOcorrencia);
-  collectFromList(data.devolucoes);
-  collectFromList(data.listaDevolucao);
-  collectFromList(data.listaDevolucoes);
-  collectFromList(data.criticas);
-  collectFromList(data.listaCriticas);
-  collectFromList(data.errosValidacao);
-
-  const directCode =
-    data.codigoDevolucao ||
-    data.codigoMotivoDevolucao ||
-    data.codigoOcorrencia ||
-    data.codigoRejeicao ||
-    data.codigoErro ||
-    '';
-  const directMsg =
-    data.mensagemErro ||
-    data.textoErro ||
-    data.motivoRejeicao ||
-    data.motivoDevolucao ||
-    data.motivoInconsistencia ||
-    data.descricaoOcorrencia ||
-    data.descricaoDevolucao ||
-    data.descricaoRejeicao ||
-    data.detalheOcorrencia ||
-    data.descricaoErro ||
-    '';
-  if (String(directMsg || '').trim()) {
-    const code = directCode ? `[${directCode}] ` : '';
-    messages.push(`${code}${String(directMsg).trim()}`);
-  } else if (directCode) {
-    messages.push(`Código ocorrência/devolução BB: ${directCode}`);
-  }
-
-  return Array.from(new Set(messages.filter(Boolean))).join(' | ');
-}
-
-function normalizeTextUpperNoAccents(val) {
-  return String(val || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .toUpperCase()
-    .trim();
-}
-
-function evaluatePagamentosStatus({ batchData, transferData, httpOk, httpStatus, stage }) {
-  const loteData =
-    batchData?.lote && typeof batchData.lote === 'object'
-      ? batchData.lote.payload && typeof batchData.lote.payload === 'object'
-        ? batchData.lote.payload
-        : batchData.lote
-      : batchData?.payload && typeof batchData.payload === 'object'
-        ? batchData.payload
-        : batchData;
-  const firstTransfer =
-    (Array.isArray(loteData?.listaTransferencias) ? loteData.listaTransferencias[0] : null) ||
-    (Array.isArray(loteData?.pagamentos) ? loteData.pagamentos[0] : null) ||
-    (Array.isArray(loteData?.listaPagamentos) ? loteData.listaPagamentos[0] : null) ||
-    (Array.isArray(loteData?.transferencias) ? loteData.transferencias[0] : null) ||
-    (Array.isArray(loteData?.itens) ? loteData.itens[0] : null) ||
-    (Array.isArray(batchData?.lote?.listaTransferencias) ? batchData.lote.listaTransferencias[0] : null) ||
-    (Array.isArray(batchData?.listaTransferencias) ? batchData.listaTransferencias[0] : null) ||
-    (Array.isArray(batchData?.solicitacao?.listaTransferencias) ? batchData.solicitacao.listaTransferencias[0] : null) ||
-    null;
-
-  const estadoRequisicaoRaw =
-    loteData?.estadoRequisicao ??
-    loteData?.codigoEstadoRequisicao ??
-    batchData?.lote?.estadoRequisicao ??
-    batchData?.estadoRequisicao ??
-    batchData?.codigoEstadoRequisicao ??
-    batchData?.solicitacao?.estadoRequisicao ??
-    transferData?.estadoRequisicao ??
-    null;
-  const estadoRequisicaoNum =
-    estadoRequisicaoRaw !== null && estadoRequisicaoRaw !== undefined && String(estadoRequisicaoRaw).trim() !== ''
-      ? Number(estadoRequisicaoRaw)
-      : null;
-
-  const indicadorMovimentoAceitoRaw = String(
-    firstTransfer?.indicadorMovimentoAceito ??
-      loteData?.indicadorMovimentoAceito ??
-      batchData?.indicadorMovimentoAceito ??
-      ''
-  ).trim();
-  const indicadorMovimentoAceitoNorm = normalizeTextUpperNoAccents(indicadorMovimentoAceitoRaw);
-  const isMovimentoNaoAceito =
-    indicadorMovimentoAceitoNorm === 'N' ||
-    indicadorMovimentoAceitoNorm === 'NAO' ||
-    indicadorMovimentoAceitoNorm === 'FALSE';
-
-  const codigoEstadoRaw =
-    transferData?.codigoEstado ??
-    transferData?.codigoEstadoPagamento ??
-    firstTransfer?.codigoEstado ??
-    firstTransfer?.codigoEstadoPagamento ??
-    loteData?.codigoEstado ??
-    batchData?.codigoEstado ??
-    null;
-
-  const estadoPagamentoRaw = String(
-    transferData?.estadoPagamento ||
-      transferData?.nomeEstadoPagamento ||
-      transferData?.textoEstado ||
-      transferData?.descricaoEstado ||
-      transferData?.situacao ||
-      transferData?.estado ||
-      (typeof transferData?.codigoEstado === 'string' ? transferData.codigoEstado : '') ||
-      firstTransfer?.estadoPagamento ||
-      firstTransfer?.nomeEstadoPagamento ||
-      firstTransfer?.textoEstado ||
-      firstTransfer?.descricaoEstado ||
-      firstTransfer?.situacao ||
-      firstTransfer?.estado ||
-      (typeof firstTransfer?.codigoEstado === 'string' ? firstTransfer.codigoEstado : '') ||
-      loteData?.estadoPagamento ||
-      loteData?.nomeEstadoPagamento ||
-      loteData?.textoEstado ||
-      loteData?.descricaoEstado ||
-      loteData?.situacao ||
-      batchData?.estadoPagamento ||
-      batchData?.nomeEstadoPagamento ||
-      batchData?.textoEstado ||
-      batchData?.descricaoEstado ||
-      batchData?.situacao ||
-      (typeof batchData?.codigoEstado === 'string' ? batchData.codigoEstado : '') ||
-      ''
-  ).trim();
-  const estadoPagamentoNorm = normalizeTextUpperNoAccents(estadoPagamentoRaw);
-
-  const bbErrorText =
-    extractBBTransferErrors(transferData) ||
-    extractBBTransferErrors(firstTransfer) ||
-    extractBBTransferErrors(loteData) ||
-    extractBBTransferErrors(batchData);
-
-  const officialE2E = String(
-    transferData?.endToEndId ||
-      transferData?.e2eId ||
-      transferData?.idEndToEnd ||
-      transferData?.codigoIdentificadorEndToEnd ||
-      transferData?.autenticacaoBancaria ||
-      transferData?.codigoAutenticacao ||
-      firstTransfer?.endToEndId ||
-      firstTransfer?.e2eId ||
-      firstTransfer?.idEndToEnd ||
-      firstTransfer?.autenticacaoBancaria ||
-      loteData?.endToEndId ||
-      loteData?.e2eId ||
-      batchData?.endToEndId ||
-      batchData?.e2eId ||
-      ''
-  ).trim();
-
-  // Etapa 2 (POST /lotes-transferencias-pix): HTTP 201 / recepção assíncrona -> OBRIGATORIAMENTE PROCESSANDO_LOTE_BB.
-  // NUNCA marcar como concluído neste passo; a liquidação real só é confirmada via consulta GET até a conta destino.
-  if (stage === 'transfer') {
-    if (!httpOk) {
-      const errReason = bbErrorText || batchData?.message || batchData?.error || `Banco do Brasil retornou HTTP ${httpStatus}`;
-      return {
-        estadoRequisicao: estadoRequisicaoRaw,
-        codigoEstado: codigoEstadoRaw,
-        estadoPagamento: estadoPagamentoRaw,
-        indicadorMovimentoAceito: indicadorMovimentoAceitoRaw || undefined,
-        officialE2E,
-        isSettledInBB: false,
-        isProcessingInBB: false,
-        isRejectedInBB: true,
-        rejectionReason: errReason,
-        bbStateDetail: errReason,
-      };
-    }
-
-    const isRejectedOnPost =
-      (estadoRequisicaoNum !== null && [3, 7, 9].includes(estadoRequisicaoNum)) ||
-      isMovimentoNaoAceito ||
-      /\b(REJEITAD[OA]?|DEVOLVID[OA]?|CANCELAD[OA]?|INCONSISTENTE|RECUSAD[OA]?|ESTORNAD[OA]?|NAO[\s_]+(?:PAG[OA]?|EFETIVAD[OA]?|EFETUAD[OA]?)|IMPEDID[OA]?|FALH[OA]?|ERRO|BLOQUEAD[OA]?)\b/i.test(estadoPagamentoNorm) ||
-      Boolean(bbErrorText);
-
-    if (isRejectedOnPost) {
-      const reason =
-        bbErrorText ||
-        estadoPagamentoRaw ||
-        (isMovimentoNaoAceito ? 'Movimento não aceito pelo BB (indicadorMovimentoAceito: N)' : '') ||
-        `Lote rejeitado pelo BB (estadoRequisicao: ${estadoRequisicaoRaw})`;
-      return {
-        estadoRequisicao: estadoRequisicaoRaw,
-        codigoEstado: codigoEstadoRaw,
-        estadoPagamento: estadoPagamentoRaw,
-        indicadorMovimentoAceito: indicadorMovimentoAceitoRaw || undefined,
-        officialE2E,
-        isSettledInBB: false,
-        isProcessingInBB: false,
-        isRejectedInBB: true,
-        rejectionReason: reason,
-        bbStateDetail: reason,
-      };
-    }
-
-    const detail =
-      estadoRequisicaoNum === 4
-        ? `Requisição processada pelo lote com pagamento não efetivado/rejeitado ou aguardando efetivação (estadoRequisicao: 4)${estadoPagamentoRaw ? ` · estadoPagamento: ${estadoPagamentoRaw}` : ''}`
-        : `Processando Lote / Aguardando Liquidação Destino (estadoRequisicao: ${estadoRequisicaoRaw ?? '1'})`;
-
-    return {
-      estadoRequisicao: estadoRequisicaoRaw,
-      codigoEstado: codigoEstadoRaw,
-      estadoPagamento: estadoPagamentoRaw,
-      indicadorMovimentoAceito: indicadorMovimentoAceitoRaw || undefined,
-      officialE2E,
-      isSettledInBB: false,
-      isProcessingInBB: true,
-      isRejectedInBB: false,
-      rejectionReason: '',
-      bbStateDetail: detail,
-    };
-  }
-
-  // Etapa 3 (Consulta GET /lotes-transferencias-pix/{numeroRequisicao}/solicitacao): só conclui quando confirmar liquidação real
-  const isRejectedKeyword =
-    /\b(REJEITAD[OA]?|DEVOLVID[OA]?|CANCELAD[OA]?|INCONSISTENTE|RECUSAD[OA]?|ESTORNAD[OA]?|NAO[\s_]+(?:PAG[OA]?|EFETIVAD[OA]?|EFETUAD[OA]?)|IMPEDID[OA]?|FALH[OA]?|ERRO|BLOQUEAD[OA]?|INVALID[OA]?)\b/i.test(estadoPagamentoNorm);
-  const isRejectedReqCode = estadoRequisicaoNum !== null && [3, 7, 9].includes(estadoRequisicaoNum);
-
-  const isWaitingKeyword =
-    /AGUARDAND|DEBITO|SALDO|PENDENT|PROCESSAND|AGENDAD|CONSISTENT|PREPARANDO|LIBERACAO|EM[\s_]+PROCESSAMENTO|NAO[\s_]+LIBERAD|INICIAD/i.test(estadoPagamentoNorm) &&
-    !/\bDEBITAD[OA]\b/i.test(estadoPagamentoNorm);
-
-  const isPaidKeyword =
-    !/AGUARDAND|NAO[\s_]+PAG|NAO[\s_]+EFETIVAD|NAO[\s_]+EFETUAD|PENDENT/i.test(estadoPagamentoNorm) &&
-    /\b(PAGO|PAGAMENTO[\s_]+EFETUAD[OA]?|EFETIVAD[OA]?|CREDITAD[OA]?|LIQUIDAD[OA]?|CONCLUID[OA]?)\b/i.test(estadoPagamentoNorm);
-
-  const isRejectedInBB = isRejectedKeyword || isRejectedReqCode || isMovimentoNaoAceito || Boolean(bbErrorText);
-
-  const individualStateParts = [];
-  if (estadoPagamentoRaw) individualStateParts.push(`estadoPagamento: ${estadoPagamentoRaw}`);
-  if (codigoEstadoRaw !== null && codigoEstadoRaw !== undefined && String(codigoEstadoRaw).trim() !== '') {
-    individualStateParts.push(`codigoEstado: ${codigoEstadoRaw}`);
-  }
-  if (indicadorMovimentoAceitoRaw) {
-    individualStateParts.push(`indicadorMovimentoAceito: ${indicadorMovimentoAceitoRaw}`);
-  }
-  const individualStateSummary = individualStateParts.join(' · ');
-
-  if (isRejectedInBB) {
-    const stateLabel = individualStateSummary || (estadoRequisicaoRaw !== null ? `estadoRequisicao ${estadoRequisicaoRaw}` : `HTTP ${httpStatus}`);
-    const rejectionReason = bbErrorText
-      ? `${stateLabel}${stateLabel ? ' · ' : ''}${bbErrorText}`
-      : (individualStateSummary ||
-          (estadoRequisicaoRaw !== null && estadoRequisicaoRaw !== undefined
-            ? `Transferência rejeitada/devolvida pelo BB (estadoRequisicao: ${estadoRequisicaoRaw})`
-            : `Erro na consulta BB (HTTP ${httpStatus})`));
-    return {
-      estadoRequisicao: estadoRequisicaoRaw,
-      codigoEstado: codigoEstadoRaw,
-      estadoPagamento: estadoPagamentoRaw,
-      indicadorMovimentoAceito: indicadorMovimentoAceitoRaw || undefined,
-      officialE2E,
-      isSettledInBB: false,
-      isProcessingInBB: false,
-      isRejectedInBB: true,
-      rejectionReason,
-      bbStateDetail: `Rejeitado / Não Efetivado no BB: ${rejectionReason}`,
-    };
-  }
-
-  const isSettledInBB =
-    Boolean(httpOk) &&
-    !isWaitingKeyword &&
-    (isPaidKeyword || (estadoRequisicaoNum === 6 && (Boolean(officialE2E) || indicadorMovimentoAceitoNorm === 'S')));
-
-  let bbStateDetail = '';
-  if (isSettledInBB) {
-    bbStateDetail = `Transferência Concluída · Creditado na Conta Destino${individualStateSummary ? ` (${individualStateSummary})` : ''}${officialE2E ? ` · E2E ${officialE2E}` : ''}`;
-  } else if (httpOk) {
-    if (estadoRequisicaoNum === 4) {
-      bbStateDetail = `Requisição processada pelo lote com pagamento não efetivado / rejeitado ou aguardando efetivação (estadoRequisicao: 4)${individualStateSummary ? ` · ${individualStateSummary}` : ''}`;
-    } else if (isWaitingKeyword || individualStateSummary) {
-      bbStateDetail = `Estado real BB: ${individualStateSummary || estadoPagamentoRaw}${estadoRequisicaoRaw !== null ? ` (estadoRequisicao: ${estadoRequisicaoRaw})` : ''} — Aguardando liquidação final na conta destino`;
-    } else if (estadoRequisicaoRaw !== null) {
-      bbStateDetail = `Processando Lote / Aguardando Liquidação Destino (estadoRequisicao: ${estadoRequisicaoRaw})`;
-    } else {
-      bbStateDetail = 'Processando Lote / Aguardando Liquidação Destino';
-    }
-  } else {
-    bbStateDetail = `Consulta BB retornou HTTP ${httpStatus}`;
-  }
-
-  return {
-    estadoRequisicao: estadoRequisicaoRaw,
-    codigoEstado: codigoEstadoRaw,
-    estadoPagamento: estadoPagamentoRaw,
-    indicadorMovimentoAceito: indicadorMovimentoAceitoRaw || undefined,
-    officialE2E,
-    isSettledInBB,
-    isProcessingInBB: Boolean(httpOk) && !isSettledInBB,
-    isRejectedInBB: false,
-    rejectionReason: '',
-    bbStateDetail,
-  };
-}
-
-/**
- * Dispara transferência Pix de saída via API Pagamento em Lote (v1) (Global Exchange · GX PAGAMENTOS · App 300132 · Contrato 29076)
- * Fluxo direto sem trânsito por conta escrow: Conta Individual Cliente Global Exchange (PF/PJ) -> Destino escolhido pelo cliente.
- * POST https://api-ip.bb.com.br/pagamentos-lote/v1/lotes-transferencias-pix?gw-dev-app-key=...
- */
-async function executePagamentosPixBatchTransfer(params = {}) {
-  const config = getPagamentosConfig();
+async function executeGlobalExchangePixWithdraw(params = {}) {
+  const gxCfg = getGlobalExchangePayoutConfig();
   const cleanTxid = String(params.txid || '').trim();
 
-  // Verifica estado em gx-data.json (se existir) para evitar envio duplicado ou de ordem estornada
   const dataSnapshot = readGxData();
   let existingMov = null;
   if (cleanTxid) {
     existingMov = (dataSnapshot.movements || []).find((m) => m.txid === cleanTxid || m.id === cleanTxid) || null;
     if (existingMov) {
+      const st = String(existingMov.status || '').toUpperCase();
+      const bst = String(existingMov.bankStatus || '').toUpperCase();
       if (
-        existingMov.status === 'CONCLUIDO_PAGO_BB' ||
-        existingMov.status === 'CONFIRMADO' ||
-        existingMov.bankStatus === 'CONCLUIDO_PAGO_BB' ||
-        existingMov.bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL'
+        st === 'CONCLUIDO' ||
+        bst === 'CONCLUIDO' ||
+        st === 'CONCLUIDO_PAGO_BB' ||
+        bst === 'CONCLUIDO_PAGO_BB' ||
+        st === 'CONFIRMADO' ||
+        st === 'LIQUIDADO_BANCO_DO_BRASIL' ||
+        bst === 'LIQUIDADO_BANCO_DO_BRASIL'
       ) {
         return {
           success: false,
           statusCode: 409,
           httpStatus: 409,
-          applicationId: BB_PAG_APPLICATION_ID,
-          applicationName: BB_PAG_APPLICATION_NAME,
-          operatorName: BB_PAG_OPERATOR_NAME,
-          endpoint: config.transferEndpoint,
-          bbResponse: { error: 'already_settled', message: 'Saque já liquidado no Banco do Brasil; envio bloqueado para evitar duplicidade.' },
-          message: 'Saque já liquidado no Banco do Brasil; envio bloqueado para evitar duplicidade.',
+          operatorName: GX_OPERATOR_NAME,
+          endpoint: gxCfg.withdrawEndpoint || '',
+          bbResponse: { error: 'already_settled', message: 'Saque já concluído/compensado; disparo bloqueado para evitar duplicidade.' },
+          message: 'Saque já concluído/compensado; disparo bloqueado para evitar duplicidade.',
         };
       }
-      if (existingMov.status === 'ESTORNADO' || existingMov.status === 'CANCELADO' || existingMov.bankStatus === 'ESTORNADO_CUSTODIA') {
+      if (st === 'ESTORNADO' || st === 'CANCELADO' || bst === 'ESTORNADO_CUSTODIA') {
         return {
           success: false,
           statusCode: 409,
           httpStatus: 409,
-          applicationId: BB_PAG_APPLICATION_ID,
-          applicationName: BB_PAG_APPLICATION_NAME,
-          operatorName: BB_PAG_OPERATOR_NAME,
-          endpoint: config.transferEndpoint,
+          operatorName: GX_OPERATOR_NAME,
+          endpoint: gxCfg.withdrawEndpoint || '',
           bbResponse: { error: 'already_refunded', message: 'Saque já estornado para a custódia; transferência cancelada.' },
           message: 'Saque já estornado para a custódia; transferência cancelada.',
         };
@@ -1421,127 +734,151 @@ async function executePagamentosPixBatchTransfer(params = {}) {
 
   const originMeta = resolveClientOriginMetadata(params, existingMov, dataSnapshot.clients || []);
   const effectiveAmount = params.amount !== undefined ? Number(params.amount) : Number(existingMov?.value);
-  const effectivePixKey = params.pixKey || existingMov?.pixKey;
-  const effectivePixKeyType = params.pixKeyType || existingMov?.pixKeyType;
-  const effectiveDescription = params.description || existingMov?.description;
-
-  const built = buildPixBatchTransferPayload(
-    {
-      txid: cleanTxid || `GX${Date.now()}`,
-      amount: effectiveAmount,
-      pixKey: effectivePixKey,
-      pixKeyType: effectivePixKeyType,
-      recipientName: originMeta.clientName,
-      clientEmail: originMeta.clientEmail,
-      clientId: originMeta.clientId,
-      clientDocument: originMeta.clientDocument,
-      accountType: originMeta.accountType,
-      originMeta,
-      description: effectiveDescription,
-      numeroRequisicao: params.numeroRequisicao,
-    },
-    config
-  );
-
-  if (!built.valid) {
+  const numAmount = Number(Number(effectiveAmount).toFixed(2));
+  if (!Number.isFinite(numAmount) || numAmount <= 0 || numAmount > 10000000) {
     return {
       success: false,
       stage: 'validation',
       statusCode: 400,
       httpStatus: 400,
-      applicationId: BB_PAG_APPLICATION_ID,
-      applicationName: BB_PAG_APPLICATION_NAME,
-      operatorName: BB_PAG_OPERATOR_NAME,
-      endpoint: config.transferEndpoint,
-      missingParams: built.missingParams || undefined,
-      bbResponse: {
-        error: built.missingParams?.length ? 'missing_debit_account_env' : 'invalid_transfer_payload',
-        missingParams: built.missingParams || undefined,
-        message: built.error,
-      },
-      message: built.error,
+      operatorName: GX_OPERATOR_NAME,
+      endpoint: gxCfg.withdrawEndpoint || '',
+      bbResponse: { error: 'invalid_amount', message: 'Valor de saque inválido (deve ser maior que R$ 0,00).' },
+      message: 'Valor de saque inválido (deve ser maior que R$ 0,00).',
     };
   }
 
-  // 1. Autenticação OAuth 2.0 dedicada (App 300132)
-  const oauthResult = await requestPagamentosOAuthToken();
-  if (!oauthResult.success || !oauthResult.access_token) {
+  const effectivePixKey = params.pixKey || existingMov?.pixKey;
+  const effectivePixKeyType = params.pixKeyType || existingMov?.pixKeyType;
+  const keyInfo = inferPixKeyDescriptor(effectivePixKey, effectivePixKeyType);
+  if (!keyInfo.valid) {
     return {
       success: false,
-      stage: 'oauth',
-      statusCode: oauthResult.statusCode,
-      httpStatus: oauthResult.httpStatus,
-      applicationId: BB_PAG_APPLICATION_ID,
-      applicationName: BB_PAG_APPLICATION_NAME,
-      operatorName: BB_PAG_OPERATOR_NAME,
-      oauthUrl: oauthResult.oauthUrl,
-      endpoint: config.transferEndpoint,
-      scope: config.scope,
-      requestPayload: built.payload,
-      origemConta: built.origemConta,
-      destinoEscolhido: built.destinoEscolhido,
-      liquidationMode: 'SAQUE_DIRETO_SEM_ESCROW',
-      bbResponse: oauthResult.bbResponse,
-      raw: oauthResult.raw,
-      message: oauthResult.message,
+      stage: 'validation',
+      statusCode: 400,
+      httpStatus: 400,
+      operatorName: GX_OPERATOR_NAME,
+      endpoint: gxCfg.withdrawEndpoint || '',
+      bbResponse: { error: 'invalid_pix_key', message: keyInfo.error },
+      message: keyInfo.error,
     };
   }
 
-  // 2. Envio POST oficial para Pagamentos em Lote V1 com mTLS + gw-dev-app-key
-  const transferUrl = new URL(config.transferEndpoint);
-  transferUrl.searchParams.set('gw-dev-app-key', config.gwAppKey);
+  const missingParams = [];
+  if (!gxCfg.endpointConfigured || !gxCfg.endpointValid) {
+    missingParams.push('GX_API_URL / GX_PIX_WITHDRAW_URL');
+  }
+  if (!gxCfg.hasAuthCredential) {
+    missingParams.push('GX_API_KEY / GX_API_TOKEN (ou GX_CLIENT_ID + GX_CLIENT_SECRET)');
+  }
 
-  const sanitizedDisplayUrl = config.transferEndpoint;
-  const jsonBody = JSON.stringify(built.payload);
-  const agent = createBBAgent({
-    useMtls: !config.isHomolog,
-    environment: config.isHomolog ? 'homologation' : 'production',
-  });
+  if (missingParams.length > 0) {
+    const errMsg =
+      gxCfg.endpointError ||
+      `Credenciais ou endpoint da API Global Exchange não configurados no servidor: ${missingParams.join(', ')}.`;
+    return {
+      success: false,
+      stage: 'configuration',
+      statusCode: 400,
+      httpStatus: 400,
+      operatorName: GX_OPERATOR_NAME,
+      apiName: 'Global Exchange Payout API',
+      endpoint: gxCfg.withdrawEndpoint || '',
+      missingParams,
+      bbResponse: { error: 'missing_gx_credentials', missingParams, message: errMsg },
+      message: errMsg,
+    };
+  }
+
+  const destinoEscolhido = `Chave Pix ${keyInfo.keyType}: ${keyInfo.normalizedKey}`;
+  const directWithdrawalDescription = sanitizeText(
+    params.description ||
+      existingMov?.description ||
+      `Saque Direto Conta Global Exchange (${originMeta.accountType} - ${originMeta.holderLabel}) -> ${destinoEscolhido}`,
+    140
+  );
+
+  const gxPayload = {
+    txid: cleanTxid || `GX${Date.now()}`,
+    externalId: cleanTxid || `GX${Date.now()}`,
+    pixKey: keyInfo.normalizedKey,
+    chavePix: keyInfo.normalizedKey,
+    pixKeyType: keyInfo.keyType,
+    tipoChavePix: keyInfo.keyType,
+    amount: numAmount,
+    valor: numAmount.toFixed(2),
+    currency: 'BRL',
+    recipientName: originMeta.clientName,
+    nomeFavorecido: originMeta.clientName,
+    recipientDoc: originMeta.clientDocument || undefined,
+    cpfCnpjFavorecido: originMeta.clientDocument ? originMeta.clientDocument.replace(/\D/g, '') : undefined,
+    beneficiary: {
+      name: originMeta.clientName,
+      document: originMeta.clientDocument ? originMeta.clientDocument.replace(/\D/g, '') : undefined,
+      pixKey: keyInfo.normalizedKey,
+      pixKeyType: keyInfo.keyType,
+    },
+    clientId: originMeta.clientId,
+    clientEmail: originMeta.clientEmail || undefined,
+    accountType: originMeta.accountType,
+    description: directWithdrawalDescription,
+  };
+
+  const jsonBody = JSON.stringify(gxPayload);
+  const headers = {
+    'Content-Type': 'application/json',
+    'Content-Length': Buffer.byteLength(jsonBody),
+    Accept: 'application/json',
+    'User-Agent': 'GlobalExchange-DirectWithdraw/2.0',
+  };
+  if (gxCfg.apiToken) {
+    headers.Authorization = `Bearer ${gxCfg.apiToken}`;
+  } else if (gxCfg.clientId && gxCfg.clientSecret) {
+    const basic = Buffer.from(`${gxCfg.clientId}:${gxCfg.clientSecret}`).toString('base64');
+    headers.Authorization = `Basic ${basic}`;
+  }
+  if (gxCfg.apiKey) headers['X-API-Key'] = gxCfg.apiKey;
+  if (gxCfg.apiSecret) headers['X-API-Secret'] = gxCfg.apiSecret;
+  if (gxCfg.clientId) headers['X-Client-Id'] = gxCfg.clientId;
+  if (gxCfg.clientSecret) headers['X-Client-Secret'] = gxCfg.clientSecret;
 
   try {
-    const bbRes = await executeHttpsJsonOrFormRequest({
-      url: transferUrl.toString(),
+    const gxRes = await executeHttpOrHttpsRequest({
+      url: gxCfg.withdrawEndpoint,
       method: 'POST',
-      agent,
+      headers,
       body: jsonBody,
       timeoutMs: 15000,
-      headers: {
-        Authorization: `Bearer ${oauthResult.access_token}`,
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(jsonBody),
-        'gw-dev-app-key': config.gwAppKey,
-        Accept: 'application/json',
-        'User-Agent': 'GlobalExchange-GXPagamentos-V1/1.0',
-      },
     });
 
-    const httpStatus = bbRes.statusCode;
-    const ok = httpStatus >= 200 && httpStatus < 300;
-    const exactBbJson = bbRes.data !== null
-      ? bbRes.data
+    const httpStatus = gxRes.statusCode;
+    const isHttp2xx = httpStatus >= 200 && httpStatus < 300;
+    const exactJson = gxRes.data !== null
+      ? gxRes.data
       : {
           httpStatus,
-          rawPreview: bbRes.raw ? String(bbRes.raw).slice(0, 1200) : `HTTP ${httpStatus}`,
+          rawPreview: gxRes.raw ? String(gxRes.raw).slice(0, 1200) : `HTTP ${httpStatus}`,
         };
 
-    const protocolId = String(
-      bbRes.data?.numeroRequisicao ||
-      bbRes.data?.idProtocolo ||
-      bbRes.data?.protocolo ||
-      built.numeroRequisicao
-    );
+    const capturedE2E = extractEndToEndId(gxRes.data);
+    const hasE2E = Boolean(capturedE2E);
+    const isRejected = !isHttp2xx || !hasE2E;
 
-    const identificadorPagamento = extractIdentificadorPagamento(bbRes.data);
-    const evalStatus = evaluatePagamentosStatus({
-      batchData: bbRes.data,
-      transferData: null,
-      httpOk: ok,
-      httpStatus,
-      stage: 'transfer',
-    });
-    const officialE2E = evalStatus.officialE2E;
+    const rejectionReason = !isHttp2xx
+      ? String(
+          gxRes.data?.message ||
+            gxRes.data?.error_description ||
+            gxRes.data?.error ||
+            `API Global Exchange retornou HTTP ${httpStatus}`
+        )
+      : !hasE2E
+        ? 'API Global Exchange retornou HTTP 2xx, porém sem endToEndId (E2E) válido na resposta.'
+        : '';
 
-    // Atualiza gx-data.json sob mutex com o retorno exato do Banco do Brasil
+    const bbStateDetail = !isRejected
+      ? `AGUARDANDO_COMPENSACAO_SPI · Saque enviado pela Global Exchange (E2E ${capturedE2E}) · Em trânsito no BACEN / SPI`
+      : rejectionReason;
+
     if (cleanTxid) {
       await withGxDataLock(async () => {
         try {
@@ -1553,58 +890,52 @@ async function executePagamentosPixBatchTransfer(params = {}) {
           if (mov) {
             mov.clientDocument = originMeta.clientDocument || mov.clientDocument;
             mov.accountType = originMeta.accountType;
-            mov.origemConta = built.origemConta;
-            mov.destinoEscolhido = built.destinoEscolhido;
-            mov.description = built.directWithdrawalDescription;
+            mov.origemConta = originMeta.origemConta;
+            mov.destinoEscolhido = destinoEscolhido;
+            mov.description = directWithdrawalDescription;
             mov.bbPagamentosHttpStatus = httpStatus;
-            mov.bbPagamentosResponse = exactBbJson;
-            mov.bbPagamentosProtocol = protocolId;
-            if (identificadorPagamento) {
-              mov.bbPagamentosIdentificador = identificadorPagamento;
-            }
+            mov.bbPagamentosResponse = exactJson;
+            mov.bbPagamentosRespondingUrl = gxCfg.withdrawEndpoint;
             mov.updatedAt = new Date().toISOString();
 
-            if (ok && !evalStatus.isRejectedInBB) {
-              // Etapa 2 (HTTP 201 com estadoRequisicao 1/2): OBRIGATORIAMENTE PROCESSANDO_LOTE_BB — NUNCA marcar como concluído neste passo
-              mov.status = 'PROCESSANDO_LOTE_BB';
-              mov.bankStatus = 'PROCESSANDO_LOTE_BB';
-              mov.bbStateDetail = evalStatus.bbStateDetail;
+            if (!isRejected) {
+              mov.endToEndId = capturedE2E;
+              mov.status = 'AGUARDANDO_COMPENSACAO_SPI';
+              mov.bankStatus = 'AGUARDANDO_COMPENSACAO_SPI';
+              mov.bbStateDetail = bbStateDetail;
               mov.settledAt = undefined;
               mov.errorDetail = undefined;
-              mov.note = `Processando Lote / Aguardando Liquidação Destino (Global Exchange · Trilho Pix Direto · Req ${protocolId}${identificadorPagamento ? ` · ID ${identificadorPagamento}` : ''} · estadoRequisicao: ${evalStatus.estadoRequisicao ?? '1'} · HTTP ${httpStatus})`;
+              mov.note = `Saque disparado via API Global Exchange (HTTP ${httpStatus} · E2E ${capturedE2E}) · Aguardando compensação SPI / confirmação no Banco do Brasil`;
             } else {
               mov.status = 'ERRO_BB';
-              mov.bankStatus = 'ERRO_BANCO_DO_BRASIL';
-              mov.bbStateDetail = evalStatus.bbStateDetail;
+              mov.bankStatus = 'ERRO_GLOBAL_EXCHANGE';
+              mov.bbStateDetail = bbStateDetail;
               mov.settledAt = undefined;
-              mov.errorDetail = evalStatus.rejectionReason || `BB Pagamentos V1 HTTP ${httpStatus}`;
-              mov.note = `Falha/Rejeição BB Pagamentos V1 (Global Exchange · Trilho Pix Direto · Req ${protocolId} · HTTP ${httpStatus}): ${mov.errorDetail}`;
+              mov.errorDetail = rejectionReason;
+              mov.note = `Falha no disparo via API Global Exchange (HTTP ${httpStatus}): ${rejectionReason}`;
             }
 
             const ledgerEntry = data.ledger.find((l) => l.txid === cleanTxid);
-            if (ledgerEntry && ok && !evalStatus.isRejectedInBB) {
-              ledgerEntry.status = `Processando Lote / Aguardando Liquidação Destino (Global Exchange · Trilho Pix Direto · Req ${protocolId})`;
+            if (ledgerEntry && !isRejected) {
+              ledgerEntry.status = `Aguardando Compensação SPI (E2E ${capturedE2E})`;
             }
 
             writeGxDataAtomic(data);
           }
         } catch (persistErr) {
-          console.error('[GX Pagamentos V1] Erro ao persistir resposta BB:', persistErr?.message);
+          console.error('[GX Saques] Erro ao persistir resposta Global Exchange:', persistErr?.message);
         }
       });
     }
 
-    const shouldScheduleAutoTrack = Boolean(
-      ok && !evalStatus.isRejectedInBB && (protocolId || identificadorPagamento)
-    );
-    if (shouldScheduleAutoTrack) {
+    const shouldScheduleAutoCheck = Boolean(!isRejected && capturedE2E);
+    if (shouldScheduleAutoCheck) {
       const autoTimer = setTimeout(() => {
-        queryPagamentosBatchStatus({
+        queryBBPixV2ByEndToEndId({
           txid: cleanTxid || undefined,
-          numeroRequisicao: protocolId || undefined,
-          identificadorPagamento: identificadorPagamento || undefined,
-        }).catch((trackErr) => {
-          console.warn('[GX Pagamentos V1 Auto-Tracking] Erro na consulta automática após 3s:', trackErr?.message);
+          endToEndId: capturedE2E,
+        }).catch((err) => {
+          console.warn('[BB Pix v2 Auto-Check] Erro na consulta E2E automática após 3s:', err?.message);
         });
       }, 3000);
       if (typeof autoTimer.unref === 'function') {
@@ -1613,67 +944,54 @@ async function executePagamentosPixBatchTransfer(params = {}) {
     }
 
     return {
-      success: ok && !evalStatus.isRejectedInBB,
-      stage: 'transfer',
+      success: !isRejected,
+      stage: 'gx_dispatch',
+      status: !isRejected ? 'AGUARDANDO_COMPENSACAO_SPI' : 'ERRO_GLOBAL_EXCHANGE',
       statusCode: httpStatus,
       httpStatus,
-      applicationId: BB_PAG_APPLICATION_ID,
-      applicationName: BB_PAG_APPLICATION_NAME,
-      operatorName: BB_PAG_OPERATOR_NAME,
-      oauthUrl: oauthResult.oauthUrl,
-      endpoint: sanitizedDisplayUrl,
-      requestPayload: built.payload,
+      operatorName: GX_OPERATOR_NAME,
+      apiName: 'Global Exchange Payout API',
+      endpoint: gxCfg.withdrawEndpoint,
       txid: cleanTxid || undefined,
-      protocolo: protocolId,
-      identificadorPagamento: identificadorPagamento || undefined,
-      estadoRequisicao: evalStatus.estadoRequisicao,
-      codigoEstado: evalStatus.codigoEstado ?? undefined,
-      estadoPagamento: evalStatus.estadoPagamento || undefined,
-      bbStateDetail: evalStatus.bbStateDetail || undefined,
+      endToEndId: capturedE2E || undefined,
+      bbStateDetail,
       isSettledInBB: false,
-      isProcessingInBB: ok && !evalStatus.isRejectedInBB,
-      isRejectedInBB: evalStatus.isRejectedInBB,
-      rejectionReason: evalStatus.rejectionReason || undefined,
-      endToEndId: officialE2E || undefined,
-      origemConta: built.origemConta,
-      destinoEscolhido: built.destinoEscolhido,
-      directWithdrawalDescription: built.directWithdrawalDescription,
-      liquidationMode: 'SAQUE_DIRETO_SEM_ESCROW',
-      engecemaAccountIsolated: true,
-      isolationMode: 'GLOBAL_EXCHANGE_INDEPENDENT_RAIL',
-      documentoDebito: 0,
-      documentoCredito: 0,
-      autoTrackingScheduled: shouldScheduleAutoTrack,
-      autoTrackingDelayMs: shouldScheduleAutoTrack ? 3000 : undefined,
-      bbResponse: exactBbJson,
-      raw: bbRes.raw,
-      message: ok && !evalStatus.isRejectedInBB
-        ? `Lote Pix enviado ao Banco do Brasil (HTTP ${httpStatus} · estadoRequisicao: ${evalStatus.estadoRequisicao ?? '1'} · Req ${protocolId}). Status: PROCESSANDO_LOTE_BB ("Processando Lote / Aguardando Liquidação Destino") — verificação automática GET agendada para 3s.`
-        : `Banco do Brasil retornou ${evalStatus.rejectionReason || `HTTP ${httpStatus}`} (Global Exchange · Trilho Pix Direto).`,
+      isProcessingInBB: !isRejected,
+      isRejectedInBB: isRejected,
+      rejectionReason: rejectionReason || undefined,
+      origemConta: originMeta.origemConta,
+      destinoEscolhido,
+      directWithdrawalDescription,
+      liquidationMode: 'SAQUE_DIRETO_GLOBAL_EXCHANGE_PIXV2_BB',
+      autoTrackingScheduled: shouldScheduleAutoCheck,
+      autoTrackingDelayMs: shouldScheduleAutoCheck ? 3000 : undefined,
+      bbResponse: exactJson,
+      raw: gxRes.raw,
+      message: !isRejected
+        ? `Saque disparado pela Global Exchange (HTTP ${httpStatus} · E2E ${capturedE2E}). Status: AGUARDANDO_COMPENSACAO_SPI — verificação automática no BB Pix v2 agendada para 3s.`
+        : rejectionReason,
     };
   } catch (err) {
     const statusCode = Number(err?.statusCode) || (err?.code === 'ETIMEDOUT' ? 504 : 502);
     const errPayload = {
-      error: err?.code || 'bb_pagamentos_transfer_error',
-      message: err?.message || 'Erro de comunicação mTLS ao enviar lote Pix para o Banco do Brasil.',
+      error: err?.code || 'gx_payout_connection_error',
+      message: err?.message || 'Erro de comunicação ao conectar à API da Global Exchange.',
       httpStatus: statusCode,
     };
-
     return {
       success: false,
-      stage: 'transfer',
+      stage: 'gx_dispatch',
+      status: 'ERRO_GLOBAL_EXCHANGE',
       statusCode,
       httpStatus: statusCode,
-      applicationId: BB_PAG_APPLICATION_ID,
-      applicationName: BB_PAG_APPLICATION_NAME,
-      operatorName: BB_PAG_OPERATOR_NAME,
-      oauthUrl: oauthResult.oauthUrl,
-      endpoint: sanitizedDisplayUrl,
-      requestPayload: built.payload,
+      operatorName: GX_OPERATOR_NAME,
+      apiName: 'Global Exchange Payout API',
+      endpoint: gxCfg.withdrawEndpoint,
       txid: cleanTxid || undefined,
-      origemConta: built.origemConta,
-      destinoEscolhido: built.destinoEscolhido,
-      liquidationMode: 'SAQUE_DIRETO_SEM_ESCROW',
+      origemConta: originMeta.origemConta,
+      destinoEscolhido,
+      isRejectedInBB: true,
+      rejectionReason: errPayload.message,
       bbResponse: errPayload,
       raw: err?.message || '',
       message: errPayload.message,
@@ -1681,356 +999,312 @@ async function executePagamentosPixBatchTransfer(params = {}) {
   }
 }
 
-async function executeResilientBBGetCandidates({ candidates, accessToken, gwAppKey, agent, queriedEndpoints }) {
-  let winningResult = null;
-  let lastResult = null;
-
-  for (const candidate of candidates) {
-    const reqUrl = new URL(candidate.url);
-    reqUrl.searchParams.set('gw-dev-app-key', gwAppKey);
-
-    const bbRes = await executeHttpsJsonOrFormRequest({
-      url: reqUrl.toString(),
-      method: 'GET',
-      agent,
-      timeoutMs: 15000,
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'gw-dev-app-key': gwAppKey,
-        Accept: 'application/json',
-        'User-Agent': 'GlobalExchange-GXPagamentos-V1/1.0',
-      },
-    });
-
-    const exactJson =
-      bbRes.data !== null
-        ? bbRes.data
-        : {
-            httpStatus: bbRes.statusCode,
-            rawPreview: bbRes.raw ? String(bbRes.raw).slice(0, 1200) : `HTTP ${bbRes.statusCode}`,
-          };
-
-    const isHttp2xx = bbRes.statusCode >= 200 && bbRes.statusCode < 300;
-    queriedEndpoints.push({
-      tipo: candidate.tipo,
-      url: candidate.url,
-      httpStatus: bbRes.statusCode,
-      matched200: isHttp2xx,
-      bbResponse: exactJson,
-    });
-
-    const entry = {
-      url: candidate.url,
-      tipo: candidate.tipo,
-      res: bbRes,
-      exactJson,
-      ok: isHttp2xx,
-    };
-    lastResult = entry;
-
-    if (isHttp2xx) {
-      winningResult = entry;
-      break;
-    }
-  }
-
-  return winningResult || lastResult;
-}
-
 /**
- * Consulta oficial do status real do lote/solicitação na API Pagamentos em Lote (v1)
- * (Global Exchange · GX PAGAMENTOS · App 300132 · Contrato 29076):
- * Utiliza exclusivamente o endpoint oficial HTTP 200:
- *   GET https://api-ip.bb.com.br/pagamentos-lote/v1/lotes-transferencias-pix/{numeroRequisicao}/solicitacao
- * lendo diretamente o objeto `lote` e os itens de `listaTransferencias`
- * (`identificadorPagamento`, `indicadorMovimentoAceito`, `erros`, `estadoRequisicao`).
+ * ETAPA 2 — CONSULTA DE STATUS (ENTRADA NO BANCO DO BRASIL VIA API PIX V2 · APP I99069)
+ * Consulta GET https://api-pix.bb.com.br/pix/v2/pix/{e2eid}?gw-dev-app-key={BB_PIX_GW_APP_KEY}
+ * usando OAuth2 + mTLS do App I99069.
+ *
+ * Regras de status:
+ *  - HTTP 404 => AGUARDANDO_COMPENSACAO_SPI (em trânsito no BACEN / SPI)
+ *  - HTTP 200 => CONCLUIDO (compensado e confirmado no Banco do Brasil)
  */
-async function queryPagamentosBatchStatus(params = {}) {
-  const config = getPagamentosConfig();
+async function queryBBPixV2ByEndToEndId(params = {}) {
+  const pixCfg = getPixV2QueryConfig();
   const cleanTxid = String(params.txid || '').trim();
 
   let existingMov = null;
+  const dataSnapshot = readGxData();
   if (cleanTxid) {
-    const dataSnapshot = readGxData();
     existingMov = (dataSnapshot.movements || []).find((m) => m.txid === cleanTxid || m.id === cleanTxid) || null;
   }
 
-  let rawReqId = String(
-    params.numeroRequisicao ||
-      existingMov?.bbPagamentosProtocol ||
-      existingMov?.bbPagamentosResponse?.numeroRequisicao ||
-      existingMov?.bbPagamentosResponse?.lote?.payload?.numeroRequisicao ||
-      existingMov?.bbPagamentosResponse?.lote?.numeroRequisicao ||
+  const candidateE2E = String(
+    params.endToEndId ||
+      params.e2eid ||
+      params.e2e ||
+      existingMov?.endToEndId ||
       ''
-  ).replace(/\D/g, '');
+  ).trim();
 
-  let rawIdentificador = String(
-    params.identificadorPagamento ||
-      existingMov?.bbPagamentosIdentificador ||
-      extractIdentificadorPagamento(existingMov?.bbPagamentosResponse) ||
-      ''
-  ).replace(/\D/g, '');
-
-  // Se o protocolo salvo tiver mais de 9 dígitos (ex.: identificadorPagamento de 17 dígitos), preserva como identificadorPagamento
-  if (rawReqId.length > 9 && !rawIdentificador) {
-    rawIdentificador = rawReqId;
-    rawReqId = String(
-      existingMov?.bbPagamentosResponse?.numeroRequisicao ||
-        existingMov?.bbPagamentosResponse?.lote?.payload?.numeroRequisicao ||
-        existingMov?.bbPagamentosResponse?.lote?.numeroRequisicao ||
-        ''
-    ).replace(/\D/g, '');
-  }
-
-  if (!rawReqId) {
+  if (!candidateE2E) {
     return {
       success: false,
+      stage: 'query_e2e',
       statusCode: 400,
       httpStatus: 400,
-      applicationId: BB_PAG_APPLICATION_ID,
-      applicationName: BB_PAG_APPLICATION_NAME,
-      operatorName: BB_PAG_OPERATOR_NAME,
-      apiName: config.apiName,
+      applicationId: pixCfg.applicationId,
+      applicationName: pixCfg.applicationName,
+      operatorName: GX_OPERATOR_NAME,
+      apiName: pixCfg.apiName,
       txid: cleanTxid || undefined,
-      identificadorPagamento: rawIdentificador || undefined,
       bbResponse: {
-        error: 'missing_protocol',
-        message: 'Informe o Número da Requisição/Lote (numeroRequisicao) para consultar GET /pagamentos-lote/v1/lotes-transferencias-pix/{numeroRequisicao}/solicitacao no Banco do Brasil.',
+        error: 'missing_end_to_end_id',
+        message: 'Informe ou dispare o saque primeiro para obter o endToEndId (E2E) antes de consultar na API Pix v2 do Banco do Brasil.',
       },
-      message: 'Número da Requisição/Lote obrigatório para consultar a solicitação no Banco do Brasil.',
+      message: 'endToEndId (E2E) obrigatório para consultar entrada na API Pix v2 do Banco do Brasil.',
     };
   }
 
-  const oauthResult = await requestPagamentosOAuthToken();
+  if (!isValidEndToEndId(candidateE2E)) {
+    return {
+      success: false,
+      stage: 'query_e2e',
+      statusCode: 400,
+      httpStatus: 400,
+      applicationId: pixCfg.applicationId,
+      applicationName: pixCfg.applicationName,
+      operatorName: GX_OPERATOR_NAME,
+      apiName: pixCfg.apiName,
+      txid: cleanTxid || undefined,
+      endToEndId: candidateE2E,
+      bbResponse: {
+        error: 'invalid_end_to_end_id',
+        message: 'Formato de endToEndId inválido (esperado identificador alfanumérico Bacen E...).',
+      },
+      message: 'Formato de endToEndId inválido.',
+    };
+  }
+
+  if (!pixCfg.hasClientId || !pixCfg.hasClientSecret || !pixCfg.hasGwAppKey) {
+    return {
+      success: false,
+      stage: 'oauth',
+      statusCode: 400,
+      httpStatus: 400,
+      applicationId: pixCfg.applicationId,
+      applicationName: pixCfg.applicationName,
+      operatorName: GX_OPERATOR_NAME,
+      apiName: pixCfg.apiName,
+      txid: cleanTxid || undefined,
+      endToEndId: candidateE2E,
+      bbResponse: {
+        error: 'missing_bb_pix_credentials',
+        message: 'Credenciais OAuth2 / App Key do App I99069 (BB_CLIENT_ID, BB_CLIENT_SECRET, BB_PIX_GW_APP_KEY / BB_GW_APP_KEY) não configuradas.',
+      },
+      message: 'Credenciais do App I99069 (Pix v2) não configuradas no servidor.',
+    };
+  }
+
+  // OAuth2 App I99069 (utiliza escopo configurado com pix.read)
+  const targetScope = pixCfg.scope && pixCfg.scope.includes('pix.read') ? pixCfg.scope : 'pix.read';
+  const oauthResult = await requestBBOAuthTokenDetailed(targetScope, { environment: pixCfg.environment });
   if (!oauthResult.success || !oauthResult.access_token) {
     return {
       success: false,
       stage: 'oauth',
-      statusCode: oauthResult.statusCode,
-      httpStatus: oauthResult.httpStatus,
-      applicationId: BB_PAG_APPLICATION_ID,
-      applicationName: BB_PAG_APPLICATION_NAME,
-      operatorName: BB_PAG_OPERATOR_NAME,
-      apiName: config.apiName,
-      oauthUrl: oauthResult.oauthUrl,
-      endpoint: config.transferEndpoint,
-      scope: config.scope,
+      statusCode: oauthResult.statusCode || 401,
+      httpStatus: oauthResult.httpStatus || 401,
+      applicationId: pixCfg.applicationId,
+      applicationName: pixCfg.applicationName,
+      operatorName: GX_OPERATOR_NAME,
+      apiName: pixCfg.apiName,
+      oauthUrl: oauthResult.oauthUrl || pixCfg.oauthUrl,
       txid: cleanTxid || undefined,
-      protocolo: rawReqId || undefined,
-      identificadorPagamento: rawIdentificador || undefined,
-      bbResponse: oauthResult.bbResponse,
+      endToEndId: candidateE2E,
+      bbResponse: sanitizeOAuthResponseForClient(oauthResult.bbResponse),
       raw: oauthResult.raw,
-      message: oauthResult.message,
+      message: oauthResult.message || 'Falha na autenticação OAuth 2.0 do App I99069.',
     };
   }
 
-  const baseTransferUrl = new URL(config.transferEndpoint);
-  const lotesPath = baseTransferUrl.pathname.replace(/\/+$/, '');
-  const v1RootPath = lotesPath.replace(/\/lotes-transferencias-pix$/i, '') || '/pagamentos-lote/v1';
-
+  const rawQueryUrl = `${pixCfg.pixBaseUrl}/pix/${encodeURIComponent(candidateE2E)}?gw-dev-app-key=${encodeURIComponent(pixCfg.gwAppKey)}`;
+  const safeDisplayUrl = `${pixCfg.pixBaseUrl}/pix/${encodeURIComponent(candidateE2E)}`;
   const agent = createBBAgent({
-    useMtls: !config.isHomolog,
-    environment: config.isHomolog ? 'homologation' : 'production',
+    useMtls: !pixCfg.isHomolog,
+    environment: pixCfg.environment,
   });
 
-  const queriedEndpoints = [];
-  let batchAttempt = null;
-
   try {
-    const encodedReq = encodeURIComponent(rawReqId);
-    const batchCandidates = [
+    const bbRes = await executeHttpOrHttpsRequest({
+      url: rawQueryUrl,
+      method: 'GET',
+      agent,
+      timeoutMs: 15000,
+      headers: {
+        Authorization: `Bearer ${oauthResult.access_token}`,
+        'gw-dev-app-key': pixCfg.gwAppKey,
+        Accept: 'application/json',
+        'User-Agent': 'GlobalExchange-PixV2-E2E/2.0',
+      },
+    });
+
+    const httpStatus = bbRes.statusCode;
+    const isHttp200 = httpStatus >= 200 && httpStatus < 300;
+    const isHttp404 = httpStatus === 404;
+
+    const exactBbJson = bbRes.data !== null
+      ? bbRes.data
+      : {
+          httpStatus,
+          status: isHttp404 ? 'AGUARDANDO_COMPENSACAO_SPI' : undefined,
+          rawPreview: bbRes.raw ? String(bbRes.raw).slice(0, 1200) : `HTTP ${httpStatus}`,
+        };
+
+    const queriedEndpoints = [
       {
-        tipo: 'LOTE_SOLICITACAO',
-        url: `https://${baseTransferUrl.hostname}${v1RootPath}/lotes-transferencias-pix/${encodedReq}/solicitacao`,
+        tipo: 'PIX_V2_E2E',
+        url: safeDisplayUrl,
+        httpStatus,
+        matched200: isHttp200,
+        bbResponse: exactBbJson,
       },
     ];
 
-    batchAttempt = await executeResilientBBGetCandidates({
-      candidates: batchCandidates,
-      accessToken: oauthResult.access_token,
-      gwAppKey: config.gwAppKey,
-      agent,
-      queriedEndpoints,
-    });
+    let mappedStatus = 'ERRO_CONSULTA_BB';
+    let isSettledInBB = false;
+    let isProcessingInBB = false;
+    let isRejectedInBB = false;
+    let bbStateDetail = '';
+    let message = '';
 
-    const batchRes = batchAttempt?.res || null;
-    const ok = Boolean(batchAttempt?.ok);
-    const httpStatus = batchRes?.statusCode || 500;
-    const exactBbJson = batchAttempt?.exactJson ?? { httpStatus };
-
-    if (batchRes?.data) {
-      const extractedId = extractIdentificadorPagamento(batchRes.data);
-      if (extractedId) {
-        rawIdentificador = extractedId;
-      }
+    if (isHttp200) {
+      mappedStatus = 'CONCLUIDO';
+      isSettledInBB = true;
+      bbStateDetail = `CONCLUIDO · Pix confirmado e compensado no Banco do Brasil (API Pix v2 · HTTP ${httpStatus} · E2E ${candidateE2E})`;
+      message = `CONCLUIDO · Pix compensado e confirmado no Banco do Brasil (HTTP ${httpStatus} · E2E ${candidateE2E}).`;
+    } else if (isHttp404) {
+      mappedStatus = 'AGUARDANDO_COMPENSACAO_SPI';
+      isProcessingInBB = true;
+      bbStateDetail = `AGUARDANDO_COMPENSACAO_SPI · Em trânsito no BACEN / SPI (HTTP 404 na API Pix v2 BB · E2E ${candidateE2E})`;
+      message = `AGUARDANDO_COMPENSACAO_SPI · Transferência em trânsito no BACEN / SPI (HTTP 404 no BB Pix v2 · E2E ${candidateE2E}).`;
+    } else {
+      isRejectedInBB = true;
+      const errDetail =
+        bbRes.data?.detail ||
+        bbRes.data?.message ||
+        bbRes.data?.error_description ||
+        bbRes.data?.error ||
+        `HTTP ${httpStatus}`;
+      bbStateDetail = `Falha ao consultar Pix v2 no Banco do Brasil (HTTP ${httpStatus}): ${errDetail}`;
+      message = bbStateDetail;
     }
 
-    const respondingUrls = queriedEndpoints
-      .filter((ep) => ep.httpStatus >= 200 && ep.httpStatus < 300)
-      .map((ep) => ({
-        tipo: ep.tipo,
-        url: ep.url,
-        httpStatus: ep.httpStatus,
-      }));
-    const respondingUrl = respondingUrls.length > 0 ? respondingUrls[0].url : null;
-
-    const evalStatus = evaluatePagamentosStatus({
-      batchData: batchRes?.data || null,
-      transferData: null,
-      httpOk: ok,
-      httpStatus,
-      stage: 'query_batch',
-    });
-
-    const officialE2E = evalStatus.officialE2E;
-
-    if (cleanTxid) {
+    // Persiste estado atualizado em gx-data.json (busca por txid ou endToEndId)
+    if (isHttp200 || isHttp404) {
       await withGxDataLock(async () => {
         try {
           const data = readGxData();
           if (!Array.isArray(data.movements)) data.movements = [];
           if (!Array.isArray(data.ledger)) data.ledger = [];
-          const mov = data.movements.find((m) => m.txid === cleanTxid || m.id === cleanTxid);
-          if (mov) {
+
+          const mov = data.movements.find((m) =>
+            (cleanTxid && (m.txid === cleanTxid || m.id === cleanTxid)) ||
+            (m.endToEndId && String(m.endToEndId).trim().toLowerCase() === candidateE2E.toLowerCase())
+          );
+
+          if (mov && mov.status !== 'ESTORNADO' && mov.status !== 'CANCELADO' && mov.bankStatus !== 'ESTORNADO_CUSTODIA') {
+            mov.endToEndId = candidateE2E;
             mov.bbPagamentosHttpStatus = httpStatus;
             mov.bbPagamentosResponse = exactBbJson;
-            if (rawReqId) mov.bbPagamentosProtocol = rawReqId;
-            if (rawIdentificador) mov.bbPagamentosIdentificador = rawIdentificador;
-            if (respondingUrl) mov.bbPagamentosRespondingUrl = respondingUrl;
-            mov.bbStateDetail = evalStatus.bbStateDetail || mov.bbStateDetail;
+            mov.bbPagamentosRespondingUrl = safeDisplayUrl;
+            mov.bbStateDetail = bbStateDetail;
             mov.updatedAt = new Date().toISOString();
-            if (officialE2E) mov.endToEndId = officialE2E;
 
-            if (evalStatus.isSettledInBB) {
-              mov.status = 'CONCLUIDO_PAGO_BB';
-              mov.bankStatus = 'CONCLUIDO_PAGO_BB';
-              mov.settledAt = mov.settledAt || new Date().toISOString();
+            if (isHttp200) {
+              mov.status = 'CONCLUIDO';
+              mov.bankStatus = 'CONCLUIDO';
+              mov.settledAt = mov.settledAt || bbRes.data?.horario || new Date().toISOString();
               mov.errorDetail = undefined;
-              mov.note = `Transferência Concluída · Creditado na Conta Destino (Global Exchange · Trilho Pix Direto · Req ${rawReqId || '—'}${rawIdentificador ? ` · ID ${rawIdentificador}` : ''} · HTTP ${httpStatus}${officialE2E ? ` · E2E ${officialE2E}` : ''}) | Liquidação direta sem trânsito por conta escrow`;
-            } else if (evalStatus.isRejectedInBB) {
-              mov.status = 'ERRO_BB';
-              mov.bankStatus = 'ERRO_BANCO_DO_BRASIL';
-              mov.settledAt = undefined;
-              mov.errorDetail = evalStatus.rejectionReason;
-              mov.note = `Rejeição/Devolução confirmada pelo BB (Global Exchange · Trilho Pix Direto · Req ${rawReqId || '—'} · HTTP ${httpStatus}): ${evalStatus.rejectionReason}`;
-            } else if (ok) {
-              mov.status = 'PROCESSANDO_LOTE_BB';
-              mov.bankStatus = 'PROCESSANDO_LOTE_BB';
+              mov.note = `CONCLUIDO · Compensado e confirmado no Banco do Brasil via API Pix v2 (HTTP ${httpStatus} · E2E ${candidateE2E})`;
+            } else if (isHttp404) {
+              mov.status = 'AGUARDANDO_COMPENSACAO_SPI';
+              mov.bankStatus = 'AGUARDANDO_COMPENSACAO_SPI';
               mov.settledAt = undefined;
               mov.errorDetail = undefined;
-              mov.note = `${evalStatus.bbStateDetail || 'Processando Lote / Aguardando Liquidação Destino'} (Global Exchange · Trilho Pix Direto · Req ${rawReqId || '—'}${rawIdentificador ? ` · ID ${rawIdentificador}` : ''} · HTTP ${httpStatus})`;
+              mov.note = `AGUARDANDO_COMPENSACAO_SPI · Em trânsito no BACEN / SPI (BB Pix v2 retornou HTTP 404 · E2E ${candidateE2E})`;
             }
 
-            const ledgerEntry = data.ledger.find((l) => l.txid === cleanTxid);
+            const ledgerEntry = data.ledger.find(
+              (l) => (cleanTxid && l.txid === cleanTxid) || (mov.txid && l.txid === mov.txid)
+            );
             if (ledgerEntry) {
-              if (evalStatus.isSettledInBB) {
-                ledgerEntry.status = `Transferência Concluída · Creditado na Conta Destino (Global Exchange · Trilho Pix Direto · Req ${rawReqId || rawIdentificador})`;
-              } else if (evalStatus.isRejectedInBB) {
-                ledgerEntry.status = `Rejeição/Ocorrência BB (Global Exchange · Trilho Pix Direto · Req ${rawReqId || rawIdentificador})`;
-              } else if (ok) {
-                ledgerEntry.status = `Processando Lote / Aguardando Liquidação Destino (Global Exchange · Trilho Pix Direto · Req ${rawReqId || rawIdentificador})`;
-              }
+              ledgerEntry.status = isHttp200
+                ? `Concluído · Confirmado BB Pix v2 (E2E ${candidateE2E})`
+                : `Aguardando Compensação SPI · BACEN (E2E ${candidateE2E})`;
             }
 
             writeGxDataAtomic(data);
           }
         } catch (persistErr) {
-          console.error('[GX Pagamentos V1] Erro ao persistir consulta de lote:', persistErr?.message);
+          console.error('[BB Pix v2 E2E] Erro ao persistir status:', persistErr?.message);
         }
       });
     }
 
-    const batchDisplayUrl = batchAttempt?.url || '';
-
     return {
-      success: ok && !evalStatus.isRejectedInBB,
-      stage: 'query_batch',
+      success: isHttp200 || isHttp404,
+      stage: 'query_e2e',
+      status: mappedStatus,
       statusCode: httpStatus,
       httpStatus,
-      applicationId: BB_PAG_APPLICATION_ID,
-      applicationName: BB_PAG_APPLICATION_NAME,
-      operatorName: BB_PAG_OPERATOR_NAME,
-      apiName: config.apiName,
-      oauthUrl: oauthResult.oauthUrl,
-      endpoint: batchDisplayUrl,
-      respondingUrl,
-      respondingUrls,
-      batchEndpoint: batchDisplayUrl || undefined,
+      applicationId: pixCfg.applicationId,
+      applicationName: pixCfg.applicationName,
+      operatorName: GX_OPERATOR_NAME,
+      apiName: pixCfg.apiName,
+      oauthUrl: oauthResult.oauthUrl || pixCfg.oauthUrl,
+      endpoint: safeDisplayUrl,
+      respondingUrl: isHttp200 ? safeDisplayUrl : null,
+      respondingUrls: isHttp200 ? [{ tipo: 'PIX_V2_E2E', url: safeDisplayUrl, httpStatus }] : [],
       queriedEndpoints,
-      txid: cleanTxid || undefined,
-      protocolo: rawReqId || undefined,
-      identificadorPagamento: rawIdentificador || undefined,
-      estadoRequisicao: evalStatus.estadoRequisicao,
-      codigoEstado: evalStatus.codigoEstado ?? undefined,
-      estadoPagamento: evalStatus.estadoPagamento || undefined,
-      indicadorMovimentoAceito: evalStatus.indicadorMovimentoAceito || undefined,
-      bbStateDetail: evalStatus.bbStateDetail || undefined,
-      isSettledInBB: evalStatus.isSettledInBB,
-      isProcessingInBB: evalStatus.isProcessingInBB,
-      isRejectedInBB: evalStatus.isRejectedInBB,
-      rejectionReason: evalStatus.rejectionReason || undefined,
-      endToEndId: officialE2E || undefined,
-      engecemaAccountIsolated: true,
-      isolationMode: 'GLOBAL_EXCHANGE_INDEPENDENT_RAIL',
+      txid: cleanTxid || existingMov?.txid || undefined,
+      endToEndId: candidateE2E,
+      estadoPagamento: mappedStatus,
+      bbStateDetail,
+      isSettledInBB,
+      isProcessingInBB,
+      isRejectedInBB,
+      rejectionReason: isRejectedInBB ? bbStateDetail : undefined,
       bbResponse: exactBbJson,
-      raw: batchRes?.raw || '',
-      message: evalStatus.isSettledInBB
-        ? `Transferência Concluída · Creditado na Conta Destino (HTTP ${httpStatus} · Global Exchange · Trilho Pix Direto${evalStatus.estadoPagamento ? ` · ${evalStatus.estadoPagamento}` : ''}${officialE2E ? ` · E2E ${officialE2E}` : ''}).`
-        : evalStatus.isRejectedInBB
-          ? `Ocorrência/Rejeição informada pelo Banco do Brasil (HTTP ${httpStatus} · Global Exchange · Trilho Pix Direto): ${evalStatus.rejectionReason}`
-          : ok
-            ? `${evalStatus.bbStateDetail || 'Processando Lote / Aguardando Liquidação Destino'} (HTTP ${httpStatus}${respondingUrl ? ` · ${respondingUrl}` : ''}).`
-            : `Banco do Brasil retornou HTTP ${httpStatus} ao consultar o Lote ${rawReqId}.`,
+      raw: bbRes.raw || '',
+      message,
     };
   } catch (err) {
     const statusCode = Number(err?.statusCode) || (err?.code === 'ETIMEDOUT' ? 504 : 502);
     const errPayload = {
-      error: err?.code || 'bb_pagamentos_query_error',
-      message: err?.message || 'Erro de comunicação mTLS ao consultar status do lote no Banco do Brasil.',
+      error: err?.code || 'bb_pix_v2_e2e_error',
+      message: err?.message || 'Erro de comunicação mTLS ao consultar E2E na API Pix v2 do Banco do Brasil.',
       httpStatus: statusCode,
     };
     return {
       success: false,
-      stage: 'query_batch',
+      stage: 'query_e2e',
       statusCode,
       httpStatus: statusCode,
-      applicationId: BB_PAG_APPLICATION_ID,
-      applicationName: BB_PAG_APPLICATION_NAME,
-      operatorName: BB_PAG_OPERATOR_NAME,
-      apiName: config.apiName,
-      endpoint: batchAttempt?.url || config.transferEndpoint,
+      applicationId: pixCfg.applicationId,
+      applicationName: pixCfg.applicationName,
+      operatorName: GX_OPERATOR_NAME,
+      apiName: pixCfg.apiName,
+      endpoint: safeDisplayUrl,
       respondingUrl: null,
       respondingUrls: [],
-      batchEndpoint: batchAttempt?.url || undefined,
-      queriedEndpoints,
+      queriedEndpoints: [],
       txid: cleanTxid || undefined,
-      protocolo: rawReqId || undefined,
-      identificadorPagamento: rawIdentificador || undefined,
+      endToEndId: candidateE2E,
       bbResponse: errPayload,
       raw: err?.message || '',
-      message: errPayload.message,
+      message: maskGwAppKeyInUrl(errPayload.message),
     };
   }
 }
 
 module.exports = {
-  BB_PAG_APPLICATION_ID,
-  BB_PAG_APPLICATION_NAME,
-  BB_PAG_OPERATOR_NAME,
-  BB_PAG_DEFAULT_CONTRATO,
-  BB_PAG_LINKED_API_NAME,
-  BB_PAG_PROD_OAUTH_URL,
-  BB_PAG_PROD_TRANSFER_ENDPOINT,
-  normalizePagamentosContrato,
-  resolvePagamentosOAuthScope,
+  BB_PIX_APPLICATION_ID,
+  BB_PIX_APPLICATION_NAME,
+  GX_OPERATOR_NAME,
+  BB_PIX_LINKED_API_NAME,
+  getGlobalExchangePayoutConfig,
+  getPixV2QueryConfig,
   getPagamentosConfig,
-  buildPagamentosForensicSnapshot,
   getPublicPagamentosStatus,
   inferPixKeyDescriptor,
   resolveClientOriginMetadata,
-  buildPixBatchTransferPayload,
+  extractEndToEndId,
+  isValidEndToEndId,
   sanitizeOAuthResponseForClient,
   requestPagamentosOAuthToken,
-  executePagamentosPixBatchTransfer,
-  queryPagamentosBatchStatus,
+  executeGlobalExchangePixWithdraw,
+  queryBBPixV2ByEndToEndId,
+  // Aliases de compatibilidade para chamadas existentes de rota
+  executePagamentosPixBatchTransfer: executeGlobalExchangePixWithdraw,
+  queryPagamentosBatchStatus: queryBBPixV2ByEndToEndId,
 };

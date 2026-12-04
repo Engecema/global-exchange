@@ -14,26 +14,24 @@ services:
       # =========================================================================
       # 1. COMUNICAÇÃO COM O REPOSITÓRIO BITX CORE NO RENDER
       # =========================================================================
-      # URL pública do serviço do repositório BitX Core no Render (ex: https://bitx-core.onrender.com)
       - key: BITX_CORE_URL
         sync: false
       - key: BITX_CORE_API_URL
         sync: false
-      # Segredo de autenticação para webhooks e requisições mútuas entre os repositórios
       - key: BITX_WEBHOOK_SECRET
         sync: false
       - key: BITX_CORE_WEBHOOK_SECRET
         sync: false
-      # URL pública deste serviço Global Exchange no Render (para envio ao BitX Core registrar webhooks)
       - key: GX_PUBLIC_URL
         value: "https://global-exchange-zecy.onrender.com"
-      # Cotação fallback do Dólar americano em Reais (USD / BRL) usada apenas se o feed ao vivo estiver indisponível
       - key: USD_BRL_RATE
         value: "5.43"
 
       # =========================================================================
-      # 2A. BANCO DO BRASIL — COBRANÇA PIX V2 (GX PIX28 I99069 · APP 306878 · CONTRATO 99069)
+      # 2A. BANCO DO BRASIL — API PIX V2 (GX PIX28 I99069 · APP 306878 · CONTRATO 99069)
       # =========================================================================
+      # Utilizada para recebimentos, consulta de status por endToEndId (GET /pix/v2/pix/{e2eid})
+      # e webhook de baixa automática (POST /webhook/bb-pix e /api/webhook/pix)
       - key: CORPORATE_NAME
         value: "ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA"
       - key: COMPANY_CNPJ
@@ -63,7 +61,7 @@ services:
       - key: BB_WEBHOOKS_URL
         value: "https://api-pix.bb.com.br/pix/v2/webhook/05368602000110"
       - key: BB_WEBHOOK_CALLBACK_URL
-        value: "https://global-exchange-zecy.onrender.com/api/webhook/pix"
+        value: "https://global-exchange-zecy.onrender.com/webhook/bb-pix"
       - key: BB_WEBHOOK_SECRET
         sync: false
       - key: BB-WEBHOOK-SECRET
@@ -78,6 +76,8 @@ services:
         sync: false
       - key: BB_GW_APP_KEY
         sync: false
+      - key: BB_PIX_GW_APP_KEY
+        sync: false
       - key: BB_OAUTH_URL
         value: "https://oauth.bb.com.br/oauth/token"
       - key: BB_API_URL
@@ -86,7 +86,7 @@ services:
         value: "cob.write cob.read pix.write pix.read"
 
       # =========================================================================
-      # 2B. CERTIFICADO DIGITAL mTLS COMPARTILHADO (e-CNPJ A1 · COBRANÇA + PAGAMENTOS)
+      # 2B. CERTIFICADO DIGITAL mTLS (e-CNPJ A1 · APP I99069)
       # =========================================================================
       - key: BB_MTLS_CERT
         sync: false
@@ -94,32 +94,23 @@ services:
         sync: false
 
       # =========================================================================
-      # 2C. BANCO DO BRASIL — SAQUES / GLOBAL EXCHANGE · GX PAGAMENTOS V1 (APP 300132 · CONTRATO 29076)
+      # 2C. SAÍDA DE SAQUES — API GLOBAL EXCHANGE (DISPARO PIX DIRETO + CAPTURA E2E)
       # =========================================================================
-      # Credenciais e parâmetros de liquidação EXCLUSIVOS da Global Exchange (App 300132 · Contrato 29076).
-      # Os saques debitam diretamente a conta individual do cliente na Global Exchange -> destino escolhido pelo cliente,
-      # sem trânsito pela conta escrow da Engecema.
-      - key: BB_PAG_CLIENT_ID
+      - key: GX_API_URL
         sync: false
-      - key: BB_PAG_CLIENT_SECRET
+      - key: GX_PIX_WITHDRAW_URL
         sync: false
-      - key: BB_PAG_GW_APP_KEY
+      - key: GX_PIX_WITHDRAW_PATH
+        value: "/pix/withdraw"
+      - key: GX_API_KEY
         sync: false
-      - key: BB_PAG_CONTRATO
-        value: "29076"
-      - key: BB_PAG_AGENCIA
+      - key: GX_API_TOKEN
         sync: false
-      - key: BB_PAG_CONTA
+      - key: GX_API_SECRET
         sync: false
-      - key: BB_PAG_CONTA_DV
+      - key: GX_CLIENT_ID
         sync: false
-      - key: BB_PAG_TIPO_PAGAMENTO
-        value: "128"
-      - key: BB_PAG_OAUTH_URL
-        value: "https://oauth.bb.com.br/oauth/token"
-      - key: BB_PAG_API_URL
-        value: "https://api-ip.bb.com.br/pagamentos-lote/v1/lotes-transferencias-pix"
-      - key: BB_PAG_SCOPE
+      - key: GX_CLIENT_SECRET
         sync: false
 
       # =========================================================================

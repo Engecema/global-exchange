@@ -67,32 +67,36 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               Status: CRÉDITO DE ESTORNO LIQUIDADO NA CUSTÓDIA
             </div>
           ) : movement.type === 'SAQUE BANCÁRIO' || movement.type === 'TRANSFERÊNCIA PIX BB' ? (
+            movement.status === 'CONCLUIDO' ||
+            movement.bankStatus === 'CONCLUIDO' ||
             movement.status === 'CONCLUIDO_PAGO_BB' ||
             movement.bankStatus === 'CONCLUIDO_PAGO_BB' ||
             movement.bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL' ||
             movement.status === 'CONFIRMADO' ? (
               <div className="inline-flex items-center gap-1 text-[11px] font-bold text-[#02c076] mt-2 bg-[#02c076]/10 px-2.5 py-0.5 rounded border border-[#02c076]/20">
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                Status: CONCLUÍDO / PAGO BB · CREDITADO NA CONTA DESTINO
+                Status: CONCLUÍDO · COMPENSADO NO BANCO DO BRASIL
               </div>
             ) : movement.status === 'ERRO_BB' || movement.bankStatus === 'ERRO_BANCO_DO_BRASIL' || Boolean(movement.errorDetail) ? (
               <div className="inline-flex items-center gap-1 text-[11px] font-bold text-[#cf304a] mt-2 bg-[#cf304a]/10 px-2.5 py-0.5 rounded border border-[#cf304a]/30">
                 <ShieldCheck className="w-3.5 h-3.5 text-[#cf304a]" />
-                Status: ESTORNADO / ERRO BANCO DO BRASIL
+                Status: ESTORNADO / ERRO NO DISPARO
               </div>
-            ) : movement.status === 'PROCESSANDO_LOTE_BB' ||
+            ) : movement.status === 'AGUARDANDO_COMPENSACAO_SPI' ||
+              movement.bankStatus === 'AGUARDANDO_COMPENSACAO_SPI' ||
+              movement.status === 'PROCESSANDO_LOTE_BB' ||
               movement.bankStatus === 'PROCESSANDO_LOTE_BB' ||
               movement.status === 'PROCESSADO_ALCADA_BB' ||
               movement.bankStatus === 'PROCESSADO_ALCADA_BB' ||
-              Boolean(movement.bbPagamentosProtocol) ? (
+              Boolean(movement.endToEndId) ? (
               <div className="inline-flex items-center gap-1 text-[11px] font-bold text-[#38bdf8] mt-2 bg-[#38bdf8]/10 px-2.5 py-0.5 rounded border border-[#38bdf8]/30">
                 <ShieldCheck className="w-3.5 h-3.5 text-[#38bdf8]" />
-                Status: PROCESSANDO LOTE / AGUARDANDO LIQUIDAÇÃO DESTINO
+                Status: AGUARDANDO COMPENSAÇÃO SPI (EM TRÂNSITO NO BACEN)
               </div>
             ) : (
               <div className="inline-flex items-center gap-1 text-[11px] font-bold text-[#f0b90b] mt-2 bg-[#f0b90b]/10 px-2.5 py-0.5 rounded border border-[#f0b90b]/30">
                 <ShieldCheck className="w-3.5 h-3.5 text-[#f0b90b]" />
-                Status: PENDENTE LIBERAÇÃO BB
+                Status: AGUARDANDO DISPARO GLOBAL EXCHANGE
               </div>
             )
           ) : (
@@ -181,36 +185,35 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             </div>
           )}
 
-          {(movement.bbPagamentosHttpStatus !== undefined || movement.bbPagamentosProtocol || movement.bbPagamentosResponse) && (
+          {(movement.bbPagamentosHttpStatus !== undefined || movement.endToEndId || movement.bbPagamentosResponse) && (
             <div className="p-3 bg-[#0b0e11] border border-[#02c076]/30 rounded-lg space-y-1.5">
               <div className="flex items-center justify-between text-[11px]">
                 <span className="font-bold text-[#02c076]">
-                  Comprovante BB · Global Exchange · Trilho Pix Direto
+                  Comprovante Global Exchange / BB Pix v2
                 </span>
                 {movement.bbPagamentosHttpStatus !== undefined && (
-                  <span className="px-1.5 py-0.5 rounded bg-[#02c076]/15 text-[#02c076] font-mono font-bold text-[10px]">
+                  <span
+                    className={`px-1.5 py-0.5 rounded font-mono font-bold text-[10px] ${
+                      movement.bbPagamentosHttpStatus === 404
+                        ? 'bg-[#38bdf8]/15 text-[#38bdf8]'
+                        : movement.bbPagamentosHttpStatus >= 200 && movement.bbPagamentosHttpStatus < 300
+                          ? 'bg-[#02c076]/15 text-[#02c076]'
+                          : 'bg-[#cf304a]/15 text-[#cf304a]'
+                    }`}
+                  >
                     HTTP {movement.bbPagamentosHttpStatus}
+                    {movement.bbPagamentosHttpStatus === 404 ? ' (SPI)' : ''}
                   </span>
                 )}
               </div>
-              {movement.bbPagamentosProtocol && (
-                <div className="text-[11px] font-mono text-[#eaecef]">
-                  Protocolo / Nº Requisição BB: <strong className="text-[#f0b90b]">{movement.bbPagamentosProtocol}</strong>
-                </div>
-              )}
-              {movement.bbPagamentosIdentificador && (
-                <div className="text-[11px] font-mono text-[#eaecef]">
-                  Identificador Pagamento BB: <strong className="text-[#38bdf8]">{movement.bbPagamentosIdentificador}</strong>
-                </div>
-              )}
               {movement.bbStateDetail && (
                 <div className="text-[11px] font-mono text-[#38bdf8]">
-                  Estado Real BB: <strong>{movement.bbStateDetail}</strong>
+                  Estado Real: <strong>{movement.bbStateDetail}</strong>
                 </div>
               )}
               {movement.errorDetail && (
                 <div className="text-[11px] font-mono text-[#cf304a]">
-                  Motivo / Ocorrência BB: <strong>{movement.errorDetail}</strong>
+                  Motivo / Ocorrência: <strong>{movement.errorDetail}</strong>
                 </div>
               )}
               {movement.bbPagamentosResponse && (
@@ -229,13 +232,15 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
               Esta ordem de saque foi estornada. O valor integral de R$ {movement.value.toFixed(2)} foi restituído de imediato para o Saldo Real com Liquidez do cliente na Global Exchange. {sanitizedNote}
             </div>
           ) : (movement.type === 'SAQUE BANCÁRIO' || movement.type === 'TRANSFERÊNCIA PIX BB') &&
+            movement.status !== 'CONCLUIDO' &&
+            movement.bankStatus !== 'CONCLUIDO' &&
             movement.status !== 'CONCLUIDO_PAGO_BB' &&
             movement.bankStatus !== 'CONCLUIDO_PAGO_BB' &&
             movement.bankStatus !== 'LIQUIDADO_BANCO_DO_BRASIL' &&
             movement.status !== 'CONFIRMADO' ? (
             <div className="p-2.5 bg-[#f0b90b]/10 border border-[#f0b90b]/30 rounded text-[11px] text-[#eaecef] leading-relaxed">
-              <strong className="text-[#f0b90b] block mb-0.5">Nota Operacional Global Exchange · Trilho Pix Direto:</strong>
-              O montante foi debitado diretamente da conta individual do cliente na Global Exchange (PF/PJ), sem trânsito por conta escrow, e aguarda a liquidação final para a chave Pix ou conta escolhida pelo cliente via Global Exchange · Trilho Pix Direto. Caso deseje, você pode solicitar o estorno imediato no painel.
+              <strong className="text-[#f0b90b] block mb-0.5">Nota Operacional Global Exchange · Compensação Pix BB:</strong>
+              O montante foi debitado diretamente da conta individual do cliente na Global Exchange (PF/PJ), disparado via API da corretora e aguarda a confirmação final de entrada via Banco do Brasil Pix v2 (EndToEnd ID) / SPI. Caso deseje, você pode solicitar o estorno imediato no painel.
             </div>
           ) : null}
 

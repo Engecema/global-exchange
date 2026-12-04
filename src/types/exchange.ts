@@ -62,6 +62,8 @@ export interface Movement {
   cryptoAmount?: number;
   status:
     | 'CONFIRMADO'
+    | 'CONCLUIDO'
+    | 'AGUARDANDO_COMPENSACAO_SPI'
     | 'PENDENTE'
     | 'PENDENTE_LIBERACAO_BB'
     | 'PROCESSANDO_LOTE_BB'

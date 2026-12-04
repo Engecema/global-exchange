@@ -127,6 +127,8 @@ const ALLOWED_ORIGIN_PATTERNS = [
 ];
 
 const BB_WEBHOOK_PATHS = new Set([
+  '/webhook/bb-pix',
+  '/api/webhook/bb-pix',
   '/api/webhook/pagamentos',
   '/api/webhook/pix',
   '/pix/webhook',
@@ -3689,21 +3691,31 @@ export function pixApiDevPlugin(): Plugin {
           });
         }
 
-        // 8.1.1 Retentar envio via API oficial GX PAGAMENTOS (App 300132 · Pagamentos em Lote V1)
+        // 8.1.1 Retentar disparo via API da Global Exchange ou consultar E2E no BB Pix v2
         if (pathname === '/api/pix/retry-withdrawal' && req.method === 'POST') {
           const body = await readJsonBody();
-          const { txid, amount, pixKey, pixKeyType, recipientName, clientId, clientEmail, clientName, clientDocument, accountType, description } = body || {};
+          const { txid, amount, pixKey, pixKeyType, recipientName, recipientDoc, clientId, clientEmail, clientName, clientDocument, accountType, description } = body || {};
           if (!txid) {
             return sendJson(400, { error: 'TXID da ordem é obrigatório para retentar.' });
           }
-          if (pagamentosService?.executePagamentosPixBatchTransfer) {
+          if (pixService?.retryBBPixTransfer) {
             try {
-              const res = await pagamentosService.executePagamentosPixBatchTransfer({
+              const res = await pixService.retryBBPixTransfer(txid);
+              return sendJson(res?.success ? 200 : (res?.httpStatus || 400), res);
+            } catch (err: any) {
+              return sendJson(500, { error: err.message || 'Erro ao retentar saque na API Global Exchange.' });
+            }
+          }
+          const dispatchFn = pagamentosService?.executeGlobalExchangePixWithdraw || pagamentosService?.executePagamentosPixBatchTransfer;
+          if (dispatchFn) {
+            try {
+              const res = await dispatchFn({
                 txid,
                 amount,
                 pixKey,
                 pixKeyType,
                 recipientName,
+                recipientDoc: recipientDoc || clientDocument,
                 clientId,
                 clientEmail,
                 clientName,
@@ -3711,20 +3723,12 @@ export function pixApiDevPlugin(): Plugin {
                 accountType,
                 description,
               });
-              return sendJson(res?.httpStatus || (res?.success ? 200 : 400), res);
+              return sendJson(res?.success ? 200 : (res?.httpStatus || 400), res);
             } catch (err: any) {
-              return sendJson(500, { error: err.message || 'Erro ao conectar à API Pagamentos em Lote V1 BB.' });
+              return sendJson(500, { error: err.message || 'Erro ao conectar à API da Global Exchange.' });
             }
           }
-          if (pixService?.retryBBPixTransfer) {
-            try {
-              const res = await pixService.retryBBPixTransfer(txid);
-              return sendJson(200, res);
-            } catch (err: any) {
-              return sendJson(500, { error: err.message || 'Erro ao conectar à API BB.' });
-            }
-          }
-          return sendJson(500, { error: 'Serviço GX PAGAMENTOS V1 não disponível.' });
+          return sendJson(500, { error: 'Serviço de saques Global Exchange não disponível.' });
         }
 
         // 8.1.2 Atualizar credenciais reais do Banco do Brasil
@@ -3798,11 +3802,13 @@ export function pixApiDevPlugin(): Plugin {
                 return sendJson(409, { success: false, error: 'Este saque já foi estornado anteriormente.' });
               }
               if (
+                mov.status === 'CONCLUIDO' ||
+                mov.bankStatus === 'CONCLUIDO' ||
                 mov.status === 'CONCLUIDO_PAGO_BB' ||
                 mov.bankStatus === 'CONCLUIDO_PAGO_BB' ||
                 mov.bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL'
               ) {
-                return sendJson(409, { success: false, error: 'Saque já liquidado no Banco do Brasil não pode ser estornado automaticamente.' });
+                return sendJson(409, { success: false, error: 'Saque já concluído/compensado no Banco do Brasil não pode ser estornado automaticamente.' });
               }
 
               mov.status = 'ESTORNADO';
@@ -3840,22 +3846,24 @@ export function pixApiDevPlugin(): Plugin {
           }
         }
 
-        // 8.3 Confirmação de Liquidação Bancária no BB (com suporte direto a Pagamentos em Lote V1)
+        // 8.3 Confirmação de Liquidação Bancária no BB ou disparo via Global Exchange
         if (pathname === '/api/pix/confirm-withdrawal' && req.method === 'POST') {
           const body = await readJsonBody();
-          const { txid, officialEndToEndId, notes, executeBankTransfer, amount, pixKey, pixKeyType, recipientName, clientId, clientEmail, clientName, clientDocument, accountType, description } = body || {};
+          const { txid, officialEndToEndId, notes, executeBankTransfer, amount, pixKey, pixKeyType, recipientName, recipientDoc, clientId, clientEmail, clientName, clientDocument, accountType, description } = body || {};
           if (!txid) {
             return sendJson(400, { success: false, error: 'TXID da ordem é obrigatório.' });
           }
 
-          if (executeBankTransfer && pagamentosService?.executePagamentosPixBatchTransfer) {
+          const dispatchFn = pagamentosService?.executeGlobalExchangePixWithdraw || pagamentosService?.executePagamentosPixBatchTransfer;
+          if (executeBankTransfer && dispatchFn) {
             try {
-              const pagRes = await pagamentosService.executePagamentosPixBatchTransfer({
+              const pagRes = await dispatchFn({
                 txid,
                 amount,
                 pixKey,
                 pixKeyType,
                 recipientName,
+                recipientDoc: recipientDoc || clientDocument,
                 clientId,
                 clientEmail,
                 clientName,
@@ -3863,9 +3871,9 @@ export function pixApiDevPlugin(): Plugin {
                 accountType,
                 description: description || notes,
               });
-              return sendJson(pagRes?.httpStatus || (pagRes?.success ? 200 : 400), pagRes);
+              return sendJson(pagRes?.success ? 200 : (pagRes?.httpStatus || 400), pagRes);
             } catch (e: any) {
-              return sendJson(500, { success: false, error: e?.message || 'Erro ao enviar transferência BB Pagamentos V1.' });
+              return sendJson(500, { success: false, error: e?.message || 'Erro ao disparar transferência via API Global Exchange.' });
             }
           }
 
@@ -3886,42 +3894,44 @@ export function pixApiDevPlugin(): Plugin {
               return sendJson(409, { success: false, error: 'Saque já estornado não pode ser marcado como liquidado.' });
             }
             if (
+              mov.status === 'CONCLUIDO' ||
+              mov.bankStatus === 'CONCLUIDO' ||
               mov.status === 'CONCLUIDO_PAGO_BB' ||
               mov.bankStatus === 'CONCLUIDO_PAGO_BB' ||
               mov.bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL'
             ) {
-              return sendJson(409, { success: false, error: 'Saque já foi confirmado e liquidado anteriormente.' });
+              return sendJson(409, { success: false, error: 'Saque já foi confirmado e concluído anteriormente.' });
             }
-            mov.status = 'CONCLUIDO_PAGO_BB';
-            mov.bankStatus = 'CONCLUIDO_PAGO_BB';
-            mov.bbStateDetail = 'Transferência Concluída · Baixa Manual Confirmada';
+            mov.status = 'CONCLUIDO';
+            mov.bankStatus = 'CONCLUIDO';
+            mov.bbStateDetail = 'CONCLUIDO · Baixa Manual Confirmada';
             if (officialEndToEndId) mov.endToEndId = officialEndToEndId;
             mov.settledAt = new Date().toISOString();
-            mov.note = notes || 'Liquidado via Banco do Brasil';
+            mov.note = notes || 'CONCLUIDO · Compensado e confirmado no Banco do Brasil';
             writeDataFileAtomic(dataFilePath, raw);
             return sendJson(200, {
               success: true,
-              message: 'Liquidação bancária confirmada no Banco do Brasil!',
+              message: 'Liquidação bancária confirmada (CONCLUIDO)!',
             });
           } catch (e: any) {
             return sendJson(500, { success: false, error: e?.message || 'Erro ao confirmar liquidação.' });
           }
         }
 
-        // 8.4 Módulo Exclusivo GX PAGAMENTOS (App 300132 · API Pagamentos em Lote (v1) · Saques Pix)
+        // 8.4 Módulo Saques Global Exchange (Saída) + Consulta Pix v2 BB (App I99069 · Entrada por EndToEnd ID)
         if (pathname === '/api/pagamentos/status' && req.method === 'GET') {
           if (!pagamentosService?.getPublicPagamentosStatus) {
-            return sendJson(500, { success: false, error: 'Módulo GX PAGAMENTOS V1 indisponível.' });
+            return sendJson(500, { success: false, error: 'Módulo de saques Global Exchange / BB Pix v2 indisponível.' });
           }
           return sendJson(200, pagamentosService.getPublicPagamentosStatus());
         }
 
         if (pathname === '/api/pagamentos/oauth-test' && req.method === 'POST') {
           if (!pagamentosService?.requestPagamentosOAuthToken) {
-            return sendJson(500, { success: false, error: 'Módulo GX PAGAMENTOS V1 indisponível.' });
+            return sendJson(500, { success: false, error: 'Módulo BB Pix v2 (App I99069) indisponível.' });
           }
           try {
-            const oauthRes = await pagamentosService.requestPagamentosOAuthToken({ includeForensicProbes: true });
+            const oauthRes = await pagamentosService.requestPagamentosOAuthToken();
             const safeBody = pagamentosService.sanitizeOAuthResponseForClient
               ? pagamentosService.sanitizeOAuthResponseForClient(oauthRes.bbResponse)
               : oauthRes.bbResponse;
@@ -3930,12 +3940,11 @@ export function pixApiDevPlugin(): Plugin {
               success: Boolean(oauthRes.success),
               httpStatus: oauthRes.httpStatus,
               statusCode: oauthRes.statusCode,
-              applicationId: pagamentosService.BB_PAG_APPLICATION_ID,
-              applicationName: pagamentosService.BB_PAG_APPLICATION_NAME,
-              operatorName: pagamentosService.BB_PAG_OPERATOR_NAME || 'Global Exchange',
-              apiName: pagCfg?.apiName || 'Pagamentos em Lote (v1)',
-              linkedApiLabel: pagCfg?.linkedApiLabel || 'API Vinculada / Escopo OAuth 2.0: Pagamentos em Lote (v1)',
-              contrato: pagCfg?.contrato || '29076',
+              applicationId: pagamentosService.BB_PIX_APPLICATION_ID || '306878',
+              applicationName: pagamentosService.BB_PIX_APPLICATION_NAME || 'GX PIX28 I99069',
+              operatorName: pagamentosService.GX_OPERATOR_NAME || 'Global Exchange',
+              apiName: pagCfg?.apiName || 'Pix (V2) · App I99069',
+              linkedApiLabel: 'Saída: Global Exchange API · Confirmação: Pix (V2) · App I99069',
               oauthUrl: oauthRes.oauthUrl,
               scope: oauthRes.scope || '',
               scopeOmitted: Boolean(oauthRes.scopeOmitted),
@@ -3943,69 +3952,72 @@ export function pixApiDevPlugin(): Plugin {
               token_type: oauthRes.token_type,
               expires_in: oauthRes.expires_in,
               bbResponse: safeBody,
-              forensic: oauthRes.forensic || null,
               message: oauthRes.message,
             });
           } catch (err: any) {
-            return sendJson(500, { success: false, httpStatus: 500, error: err?.message || 'Erro ao testar OAuth GX PAGAMENTOS.' });
+            return sendJson(500, { success: false, httpStatus: 500, error: err?.message || 'Erro ao testar OAuth App I99069.' });
           }
         }
 
         if (pathname === '/api/pagamentos/pix-transfer' && req.method === 'POST') {
-          if (!pagamentosService?.executePagamentosPixBatchTransfer) {
-            return sendJson(500, { success: false, error: 'Módulo GX PAGAMENTOS V1 indisponível.' });
+          const dispatchFn = pagamentosService?.executeGlobalExchangePixWithdraw || pagamentosService?.executePagamentosPixBatchTransfer;
+          if (!dispatchFn) {
+            return sendJson(500, { success: false, error: 'Módulo de disparo de saques Global Exchange indisponível.' });
           }
           const body = await readJsonBody();
           try {
-            const result = await pagamentosService.executePagamentosPixBatchTransfer({
+            const result = await dispatchFn({
               txid: body?.txid,
               amount: body?.amount,
               pixKey: body?.pixKey,
               pixKeyType: body?.pixKeyType,
               recipientName: body?.recipientName || body?.clientName,
+              recipientDoc: body?.recipientDoc || body?.clientDocument,
               clientId: body?.clientId,
               clientEmail: body?.clientEmail,
               clientName: body?.clientName,
               clientDocument: body?.clientDocument,
               accountType: body?.accountType,
               description: body?.description || body?.notes,
-              numeroRequisicao: body?.numeroRequisicao,
             });
-            return sendJson(result?.httpStatus || (result?.success ? 200 : 400), result);
+            return sendJson(result?.success ? 200 : (result?.httpStatus || 400), result);
           } catch (err: any) {
             return sendJson(500, {
               success: false,
               httpStatus: 500,
-              bbResponse: { error: 'server_error', message: err?.message || 'Erro inesperado no módulo GX PAGAMENTOS V1.' },
-              message: err?.message || 'Erro inesperado no módulo GX PAGAMENTOS V1.',
+              bbResponse: { error: 'server_error', message: err?.message || 'Erro inesperado ao disparar saque na Global Exchange.' },
+              message: err?.message || 'Erro inesperado ao disparar saque na Global Exchange.',
             });
           }
         }
 
-        if (pathname === '/api/pagamentos/query-batch' && req.method === 'POST') {
-          if (!pagamentosService?.queryPagamentosBatchStatus) {
-            return sendJson(500, { success: false, error: 'Consulta de lote GX PAGAMENTOS V1 indisponível.' });
+        if ((pathname === '/api/pagamentos/query-batch' || pathname === '/api/pix/query-e2e') && req.method === 'POST') {
+          const queryFn = pagamentosService?.queryBBPixV2ByEndToEndId || pagamentosService?.queryPagamentosBatchStatus;
+          if (!queryFn) {
+            return sendJson(500, { success: false, error: 'Consulta E2E na API Pix v2 BB indisponível.' });
           }
           const body = await readJsonBody();
           try {
-            const result = await pagamentosService.queryPagamentosBatchStatus({
+            const result = await queryFn({
               txid: body?.txid,
-              numeroRequisicao: body?.numeroRequisicao || body?.protocolo,
-              identificadorPagamento: body?.identificadorPagamento,
+              endToEndId: body?.endToEndId || body?.e2eid || body?.e2e,
             });
-            return sendJson(result?.httpStatus || (result?.success ? 200 : 400), result);
+            // HTTP 404 do Banco do Brasil é mapeado com sucesso para AGUARDANDO_COMPENSACAO_SPI -> responde HTTP 200 ao cliente
+            return sendJson(result?.success ? 200 : (result?.httpStatus || 400), result);
           } catch (err: any) {
             return sendJson(500, {
               success: false,
               httpStatus: 500,
-              bbResponse: { error: 'server_error', message: err?.message || 'Erro ao consultar status do lote no Banco do Brasil.' },
-              message: err?.message || 'Erro ao consultar status do lote no Banco do Brasil.',
+              bbResponse: { error: 'server_error', message: err?.message || 'Erro ao consultar endToEndId na API Pix v2 BB.' },
+              message: err?.message || 'Erro ao consultar endToEndId na API Pix v2 BB.',
             });
           }
         }
 
-        // 9. Endpoints Oficiais de Webhook (Pix V2 - Contrato 99069 / Identificador 99069 / App 306878)
+        // 9. Endpoints Oficiais de Webhook (Pix V2 - /webhook/bb-pix e /api/webhook/pix)
         if (
+          pathname === '/webhook/bb-pix' ||
+          pathname === '/api/webhook/bb-pix' ||
           pathname === '/api/webhook/pagamentos' ||
           pathname === '/api/webhook/pix' ||
           pathname === '/pix/webhook' ||
@@ -4100,6 +4112,9 @@ export function pixApiDevPlugin(): Plugin {
                 payload.pagamentos !== undefined ||
                 payload.txid !== undefined ||
                 payload.endToEndId !== undefined ||
+                payload.e2eid !== undefined ||
+                payload.e2eId !== undefined ||
+                payload.e2e !== undefined ||
                 payload.valor !== undefined ||
                 payload.valorPagamento !== undefined ||
                 payload.numeroRequisicao !== undefined ||
@@ -4186,14 +4201,27 @@ export function pixApiDevPlugin(): Plugin {
             if (pixService?.processIncomingPixBatchWebhook && (isBatchArray || (payload && Array.isArray(payload.listaPagamentos)))) {
               const itemsToProcess = isBatchArray ? payload : payload.listaPagamentos;
               const pixEvs = pixService.processIncomingPixBatchWebhook(itemsToProcess);
+              if (pixService?.settleWithdrawalByEndToEndId) {
+                for (const item of itemsToProcess) {
+                  if (item && (item.endToEndId || item.e2eid || item.e2eId || item.e2e)) {
+                    await pixService.settleWithdrawalByEndToEndId(item);
+                  }
+                }
+              }
               events.push(...pixEvs);
               count += pixEvs.length;
             } else if (pixService?.processIncomingPixBatchWebhook && payload && (payload.numeroRequisiçãoPagamento !== undefined || payload.numeroRequisicaoPagamento !== undefined || payload.codigoIdentificadorPagamento)) {
               const pixEvs = pixService.processIncomingPixBatchWebhook([payload]);
+              if (pixService?.settleWithdrawalByEndToEndId && (payload.endToEndId || payload.e2eid || payload.e2eId || payload.e2e)) {
+                await pixService.settleWithdrawalByEndToEndId(payload);
+              }
               events.push(...pixEvs);
               count += pixEvs.length;
             } else if (payload && Array.isArray(payload.listaPagamentos)) {
               for (const p of payload.listaPagamentos) {
+                if (pixService?.settleWithdrawalByEndToEndId && (p.endToEndId || p.e2eid || p.e2eId || p.e2e)) {
+                  await pixService.settleWithdrawalByEndToEndId(p);
+                }
                 const ev = {
                   id: `ev_${randomUUID()}`,
                   tipo: 'PIX_V2',
@@ -4210,7 +4238,7 @@ export function pixApiDevPlugin(): Plugin {
                   applicationId,
                   gxApplicationId: applicationId,
                   identificacaoPagamento: p.identificacaoPagamento || p.id || '',
-                  endToEndId: p.endToEndId || p.autenticacaoBancaria || '',
+                  endToEndId: p.endToEndId || p.e2eid || p.autenticacaoBancaria || '',
                   amount: parseFloat(p.valorPagamento || p.valor || 0),
                   status: (p.estadoPagamento || 'LIQUIDADO_BANCO_DO_BRASIL').toUpperCase(),
                   receivedAt: new Date().toISOString(),
@@ -4252,11 +4280,11 @@ export function pixApiDevPlugin(): Plugin {
               count++;
             } else if (payload && Array.isArray(payload.pix) && pixService?.processIncomingPixNotification) {
               for (const item of payload.pix) {
-                events.push(pixService.processIncomingPixNotification(item));
+                events.push(await pixService.processIncomingPixNotification(item));
                 count++;
               }
-            } else if (payload && (payload.endToEndId || payload.txid || payload.valor) && pixService?.processIncomingPixNotification) {
-              events.push(pixService.processIncomingPixNotification(payload));
+            } else if (payload && (payload.endToEndId || payload.e2eid || payload.e2eId || payload.e2e || payload.txid || payload.valor) && pixService?.processIncomingPixNotification) {
+              events.push(await pixService.processIncomingPixNotification(payload));
               count++;
             } else {
               const ev = {
