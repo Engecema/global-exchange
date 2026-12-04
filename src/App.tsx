@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { Movement, User } from './types/exchange';
-import { StorageService } from './services/storage';
+import { StorageService, deduplicateAndSortMovements } from './services/storage';
 import { AuthService } from './services/authService';
+import { SupabaseBridge } from './services/supabaseBridge';
 import { Navbar } from './components/Navbar';
 import { AuthModal } from './components/AuthModal';
 import { OrderForm } from './components/OrderForm';
@@ -154,8 +155,14 @@ export const App: React.FC = () => {
     };
 
     // Heartbeat suave de sincronização com a ponte BitX Core / Supabase a cada 30s
+    let liveSyncAbortController: AbortController | null = null;
     const liveSyncInterval = setInterval(() => {
-      StorageService.syncBitxCoreWithGlobalExchange().then(() => {
+      if (SupabaseBridge.isFrontendMutationLocked()) return;
+      try { liveSyncAbortController?.abort(); } catch {}
+      const controller = new AbortController();
+      liveSyncAbortController = controller;
+      StorageService.syncBitxCoreWithGlobalExchange({ signal: controller.signal }).then(() => {
+        if (controller.signal.aborted || SupabaseBridge.isFrontendMutationLocked()) return;
         const p = detectPortalScope();
         const u = StorageService.getCurrentUser(p);
         if (u) {
@@ -251,6 +258,7 @@ export const App: React.FC = () => {
 
     return () => {
       clearInterval(liveSyncInterval);
+      try { liveSyncAbortController?.abort(); } catch {}
       clearInterval(dollarRateInterval);
       clearTimeout(storageDebounceTimer);
       window.removeEventListener('popstate', handleLocationChange);
@@ -272,9 +280,13 @@ export const App: React.FC = () => {
     setCustodyBalance((prev) => (prev !== bal ? bal : prev));
     setCustodyBrlBalance((prev) => (prev !== balBrl ? balBrl : prev));
     setCustodyUsdtBalance((prev) => (prev !== balUsdt ? balUsdt : prev));
-    const userMovements = StorageService.getMovements(userEmail) || [];
+    const rawUserMovements = StorageService.getMovements(userEmail) || [];
+    const userMovements = deduplicateAndSortMovements(rawUserMovements);
     setMovements((prev) => {
-      if (prev.length === userMovements.length && prev[0]?.id === userMovements[0]?.id) return prev;
+      if (prev.length > 0 && userMovements.length === 0) return prev;
+      const prevSig = prev.map((m) => `${m.txid || m.id}:${m.status}:${m.bankStatus || ''}:${m.bbPagamentosProtocol || ''}`).join('|');
+      const nextSig = userMovements.map((m) => `${m.txid || m.id}:${m.status}:${m.bankStatus || ''}:${m.bbPagamentosProtocol || ''}`).join('|');
+      if (prevSig === nextSig) return prev;
       return userMovements;
     });
   };

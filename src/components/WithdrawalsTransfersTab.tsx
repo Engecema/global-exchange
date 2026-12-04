@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { Movement } from '../types/exchange';
+import { deduplicateAndSortMovements } from '../services/storage';
 import {
   Search,
   RefreshCw,
@@ -162,14 +163,18 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
   const [inspectingBbMovement, setInspectingBbMovement] = useState<Movement | null>(null);
 
   const allTransferOrders = useMemo(() => {
-    return movements
+    return deduplicateAndSortMovements(movements)
       .filter(
         (m) =>
           m.type === 'SAQUE BANCÁRIO' ||
           m.type === 'TRANSFERÊNCIA PIX BB' ||
           m.type === 'ESTORNO DE SAQUE'
       )
-      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+      .sort((a, b) => {
+        const diff = new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        if (diff !== 0) return diff;
+        return String(b.txid || b.id || '').localeCompare(String(a.txid || a.id || ''));
+      });
   }, [movements]);
 
   const counts = useMemo(() => {
@@ -363,7 +368,7 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
                   const isQueryingThis = queryingTxid === txid;
 
                   return (
-                    <tr key={m.id || txid} className="hover:bg-[#1e2329]/60 transition align-top">
+                    <tr key={String(txid).toLowerCase()} className="hover:bg-[#1e2329]/60 transition align-top">
                       {/* ID / TXID */}
                       <td className="py-3.5 px-4 font-mono">
                         <div className="flex items-center gap-1.5">

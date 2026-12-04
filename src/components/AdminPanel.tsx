@@ -15,6 +15,8 @@ import {
   generateTxid,
   generateBitxCoreAddress,
   BITX_CORE_MAINNET,
+  mergeMovementsDeterministic,
+  deduplicateAndSortMovements,
 } from '../services/storage';
 import { getAuthHeaders } from '../services/authService';
 import { SupabaseBridge } from '../services/supabaseBridge';
@@ -125,6 +127,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [testBbResult, setTestBbResult] = useState<BBTestConnectionResult | null>(null);
   const [webhookRegisterResult, setWebhookRegisterResult] = useState<BBTestConnectionResult | null>(null);
   const isLoadingDataRef = useRef<boolean>(false);
+  const MUTATION_COOLDOWN_MS = 4500;
+  const isMutatingRef = useRef<boolean>(false);
+  const lastMutationAtRef = useRef<number>(0);
+  const fetchAbortControllerRef = useRef<AbortController | null>(null);
+  const fetchSeqIdRef = useRef<number>(0);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [isRefreshingPanel, setIsRefreshingPanel] = useState<boolean>(false);
   const [retryQueuePending, setRetryQueuePending] = useState<number>(() => {
@@ -246,9 +253,65 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     });
   };
 
-  // Carrega e atualiza dados locais com proteção anti-reentrância
-  const loadData = () => {
+  const getMovementsSignature = (list: Movement[]): string =>
+    list
+      .map(
+        (m) =>
+          `${m.txid || m.id}:${m.status || ''}:${m.bankStatus || ''}:${m.bbPagamentosProtocol || ''}:${m.endToEndId || ''}:${m.settledAt || ''}:${m.refundedAt || ''}:${m.errorDetail || ''}`
+      )
+      .join('|');
+
+  const isMutationGuardActive = () =>
+    isMutatingRef.current ||
+    Date.now() - lastMutationAtRef.current < MUTATION_COOLDOWN_MS ||
+    SupabaseBridge.isFrontendMutationLocked(MUTATION_COOLDOWN_MS);
+
+  const beginWithdrawalMutation = () => {
+    isMutatingRef.current = true;
+    lastMutationAtRef.current = Date.now();
+    if (fetchAbortControllerRef.current) {
+      try {
+        fetchAbortControllerRef.current.abort();
+      } catch {}
+      fetchAbortControllerRef.current = null;
+    }
+    fetchSeqIdRef.current += 1;
+    const endGlobalLock = SupabaseBridge.markFrontendMutationStart();
+    let closed = false;
+    return () => {
+      if (closed) return;
+      closed = true;
+      isMutatingRef.current = false;
+      lastMutationAtRef.current = Date.now();
+      endGlobalLock();
+    };
+  };
+
+  const applyMovementsSafely = (
+    nextMovements: Movement[],
+    options?: { fromMutation?: boolean; allowEmpty?: boolean }
+  ) => {
+    if (!options?.fromMutation && isMutationGuardActive()) {
+      return;
+    }
+    setMovements((prev) => {
+      if (!options?.fromMutation && !options?.allowEmpty && prev.length > 0 && nextMovements.length === 0) {
+        return prev;
+      }
+      const merged = options?.fromMutation
+        ? deduplicateAndSortMovements(nextMovements)
+        : mergeMovementsDeterministic(prev, nextMovements);
+      if (getMovementsSignature(prev) === getMovementsSignature(merged)) {
+        return prev;
+      }
+      return merged;
+    });
+  };
+
+  // Carrega e atualiza dados locais com proteção anti-reentrância e bloqueio durante mutações
+  const loadData = (options?: { fromMutation?: boolean; allowEmpty?: boolean }) => {
     if (isLoadingDataRef.current) return;
+    if (!options?.fromMutation && isMutationGuardActive()) return;
     isLoadingDataRef.current = true;
     try {
       StorageService.ensurePosterior1_5Transfer();
@@ -257,7 +320,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       if (!newPriceInput) setNewPriceInput(currentP);
 
       setClients(StorageService.deduplicateClients(StorageService.getClients()));
-      setMovements(StorageService.getMovements());
+      applyMovementsSafely(StorageService.getMovements(), options);
       setLedger(StorageService.getLedger());
       setAdminRequests(StorageService.getAdminRequests());
       setApprovedAdmins(getApprovedAdminEmails());
@@ -283,18 +346,38 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  // Ação explícita de atualização e sincronização total do Painel Administrativo
+  // Ação explícita de atualização e sincronização total do Painel Administrativo (com AbortController + Sequence ID)
   const handleRefreshPanel = async () => {
+    if (isMutatingRef.current) {
+      showFeedback('info', 'Aguarde a conclusão da operação de saque em andamento.');
+      return;
+    }
+    const seqId = ++fetchSeqIdRef.current;
+    if (fetchAbortControllerRef.current) {
+      try {
+        fetchAbortControllerRef.current.abort();
+      } catch {}
+    }
+    const controller = new AbortController();
+    fetchAbortControllerRef.current = controller;
+
     setIsRefreshingPanel(true);
     try {
       loadData();
-      await StorageService.syncBitxCoreWithGlobalExchange().catch(() => {});
+      await StorageService.syncBitxCoreWithGlobalExchange({
+        signal: controller.signal,
+        force: !isMutationGuardActive(),
+      }).catch(() => {});
+      if (controller.signal.aborted || seqId !== fetchSeqIdRef.current) return;
+
       const [diag, cStatus, events, pagStatus] = await Promise.all([
         fetchPixDiagnosticsAPI().catch(() => null),
         fetchCobrancaStatusAPI().catch(() => null),
         fetchWebhookEventsAPI().catch(() => []),
         fetchPagamentosStatusAPI().catch(() => null),
       ]);
+      if (controller.signal.aborted || seqId !== fetchSeqIdRef.current) return;
+
       if (pagStatus) {
         setPagamentosStatus(pagStatus);
       }
@@ -321,13 +404,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setBbWebhooksUrl(resolveOfficialBBWebhooksUrl(diagEnv));
       }
       if (events) setWebhookEvents(events.slice(0, 10));
-      loadData();
+      if (!isMutationGuardActive()) {
+        loadData();
+      }
       showFeedback('success', 'Painel administrativo atualizado com sucesso! Dados sincronizados com a Mainnet #348.912.');
     } catch {
-      loadData();
-      showFeedback('info', 'Painel administrativo atualizado.');
+      if (!controller.signal.aborted && seqId === fetchSeqIdRef.current && !isMutationGuardActive()) {
+        loadData();
+        showFeedback('info', 'Painel administrativo atualizado.');
+      }
     } finally {
-      setIsRefreshingPanel(false);
+      if (seqId === fetchSeqIdRef.current) {
+        setIsRefreshingPanel(false);
+      }
     }
   };
 
@@ -405,10 +494,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     let storageDebounceTimer: any = null;
     const handleStorageUpdated = () => {
+      if (isMutationGuardActive()) return;
       clearTimeout(storageDebounceTimer);
       storageDebounceTimer = setTimeout(() => {
-        loadData();
-      }, 200);
+        if (!isMutationGuardActive()) {
+          loadData();
+        }
+      }, 250);
     };
 
     const handleQueueUpdated = (e: any) => {
@@ -420,14 +512,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     window.addEventListener('gx_storage_updated', handleStorageUpdated);
     window.addEventListener('storage', handleStorageUpdated);
     window.addEventListener('gx_supabase_queue_updated', handleQueueUpdated);
-    window.addEventListener('gx_dollar_rate_updated', handleStorageUpdated);
 
     return () => {
       clearTimeout(storageDebounceTimer);
+      if (fetchAbortControllerRef.current) {
+        try {
+          fetchAbortControllerRef.current.abort();
+        } catch {}
+      }
       window.removeEventListener('gx_storage_updated', handleStorageUpdated);
       window.removeEventListener('storage', handleStorageUpdated);
       window.removeEventListener('gx_supabase_queue_updated', handleQueueUpdated);
-      window.removeEventListener('gx_dollar_rate_updated', handleStorageUpdated);
     };
   }, []);
 
@@ -679,15 +774,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     });
   };
 
-  // 3. Saques Pendentes
+  // 3. Saques Pendentes (deduplicados e alinhados com classificação oficial de liquidação)
   const pendingWithdrawals = useMemo(() => {
-    return movements.filter(
-      (m) =>
-        (m.type === 'SAQUE BANCÁRIO' || m.type === 'TRANSFERÊNCIA PIX BB') &&
-        m.status !== 'CONFIRMADO' &&
-        m.status !== 'ESTORNADO' &&
-        m.status !== 'CANCELADO'
-    );
+    return deduplicateAndSortMovements(movements).filter((m) => {
+      if (m.type !== 'SAQUE BANCÁRIO' && m.type !== 'TRANSFERÊNCIA PIX BB') return false;
+      const status = String(m.status || '').toUpperCase();
+      const bankStatus = String(m.bankStatus || '').toUpperCase();
+      const isSettled =
+        status === 'CONFIRMADO' ||
+        status === 'LIQUIDADO_BANCO_DO_BRASIL' ||
+        bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL';
+      const isCancelledOrRefunded =
+        status === 'ESTORNADO' ||
+        status === 'CANCELADO' ||
+        bankStatus === 'ESTORNADO_CUSTODIA';
+      return !isSettled && !isCancelledOrRefunded;
+    });
   }, [movements]);
 
   const handleTestPagamentosOAuth = async () => {
@@ -710,6 +812,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handleQueryPagamentosBatch = async (m: Movement) => {
     const txid = m.txid || m.id;
     setQueryingBatchTxid(txid);
+    const endMutation = beginWithdrawalMutation();
     try {
       const res = await queryPagamentosBatchStatusAPI({
         txid,
@@ -717,7 +820,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         operatorEmail: currentUser.email,
       });
       setPagamentosResult(res);
-      loadData();
+      loadData({ fromMutation: true });
       if (res.success) {
         showFeedback('success', res.message || `Consulta do lote concluída com HTTP ${res.httpStatus}.`);
       } else {
@@ -726,6 +829,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     } catch (err: any) {
       showFeedback('error', err?.message || 'Erro ao consultar status do lote no Banco do Brasil.');
     } finally {
+      endMutation();
       setQueryingBatchTxid(null);
     }
   };
@@ -776,11 +880,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handleExecuteSecurityDialog = async () => {
     if (!securityDialog || isProcessingAction) return;
     setIsProcessingAction(true);
+    const endMutation = beginWithdrawalMutation();
 
     try {
       if (securityDialog.type === 'clear_clients') {
         const res = StorageService.clearClientsRegistry();
-        loadData();
+        loadData({ fromMutation: true, allowEmpty: true });
         if (res.success) {
           showFeedback('success', res.message);
         } else {
@@ -794,11 +899,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
           body: JSON.stringify({ email: c.email }),
         }).catch(() => {});
-        loadData();
+        loadData({ fromMutation: true });
         showFeedback('info', `Cliente ${c.name} removido da carteira.`);
       } else if (securityDialog.type === 'reset_real_mode') {
         const res = StorageService.resetAllClientsInPortfolio('zero_balances');
-        loadData();
+        loadData({ fromMutation: true, allowEmpty: true });
         showFeedback('success', res.message);
       } else if (securityDialog.type === 'confirm_withdrawal' && securityDialog.targetMovement) {
         const m = securityDialog.targetMovement;
@@ -815,7 +920,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         });
 
         setPagamentosResult(pagRes);
-        loadData();
+        loadData({ fromMutation: true });
 
         if (pagRes.success) {
           showFeedback(
@@ -841,12 +946,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         });
 
         if (res.success) {
-          confirmWithdrawalSettlementAPI({
+          loadData({ fromMutation: true });
+          await confirmWithdrawalSettlementAPI({
             txid: m.txid,
             officialEndToEndId: endToEndId || undefined,
             notes: notes || undefined,
           }).catch(() => {});
-          loadData();
+          loadData({ fromMutation: true });
           showFeedback('success', `Baixa manual do saque de R$ ${m.value.toFixed(2)} confirmada com sucesso!`);
         } else {
           showFeedback('error', res.error || 'Falha ao confirmar liquidação.');
@@ -862,8 +968,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         });
 
         if (res.success) {
-          cancelWithdrawalAPI({ txid: m.txid, reason }).catch(() => {});
-          loadData();
+          loadData({ fromMutation: true });
+          await cancelWithdrawalAPI({ txid: m.txid, reason }).catch(() => {});
+          loadData({ fromMutation: true });
           showFeedback('success', `Saque estornado! R$ ${m.value.toFixed(2)} devolvidos à custódia do cliente.`);
         } else {
           showFeedback('error', res.error || 'Falha ao estornar saque.');
@@ -873,6 +980,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     } catch (err: any) {
       showFeedback('error', 'Erro ao executar ação de segurança: ' + (err?.message || 'Falha inesperada'));
     } finally {
+      endMutation();
       setIsProcessingAction(false);
     }
   };
@@ -1893,7 +2001,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <span>Saques e Transferências Bancárias</span>
               <span className="px-1.5 py-0.5 rounded-full bg-[#2b3139] text-[#eaecef] text-[10px] font-mono font-bold">
                 {
-                  movements.filter(
+                  deduplicateAndSortMovements(movements).filter(
                     (m) =>
                       m.type === 'SAQUE BANCÁRIO' ||
                       m.type === 'TRANSFERÊNCIA PIX BB' ||
@@ -2143,7 +2251,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <div className="space-y-2.5">
                     {pendingWithdrawals.map((m) => (
                       <div
-                        key={m.id || m.txid}
+                        key={String(m.txid || m.id).toLowerCase()}
                         className="p-4 bg-[#0b0e11] border border-[#cf304a]/30 rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-4"
                       >
                         <div>

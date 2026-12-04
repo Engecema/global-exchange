@@ -110,6 +110,28 @@ export function formatToIsoDate(rawDate?: any): string {
 }
 
 let isProcessingQueue = false;
+const FRONTEND_MUTATION_COOLDOWN_MS = 4500;
+let activeFrontendMutations = 0;
+let lastFrontendMutationAt = 0;
+
+function combineAbortSignals(timeoutMs: number, externalSignal?: AbortSignal): AbortSignal {
+  const timeoutSig = AbortSignal.timeout(timeoutMs);
+  if (!externalSignal) return timeoutSig;
+  if (typeof (AbortSignal as any).any === 'function') {
+    return (AbortSignal as any).any([timeoutSig, externalSignal]);
+  }
+  const controller = new AbortController();
+  const abort = () => {
+    try { controller.abort(); } catch {}
+  };
+  if (externalSignal.aborted || timeoutSig.aborted) {
+    abort();
+  } else {
+    externalSignal.addEventListener('abort', abort, { once: true });
+    timeoutSig.addEventListener('abort', abort, { once: true });
+  }
+  return controller.signal;
+}
 
 function loadStoredQueue(): RetryQueueTask[] {
   try {
@@ -146,6 +168,29 @@ function notifyQueueUpdated(pendingCount: number): void {
 }
 
 export const SupabaseBridge = {
+  markFrontendMutationStart(): () => void {
+    activeFrontendMutations += 1;
+    lastFrontendMutationAt = Date.now();
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      activeFrontendMutations = Math.max(0, activeFrontendMutations - 1);
+      lastFrontendMutationAt = Date.now();
+    };
+  },
+
+  touchFrontendMutation(): void {
+    lastFrontendMutationAt = Date.now();
+  },
+
+  isFrontendMutationLocked(cooldownMs: number = FRONTEND_MUTATION_COOLDOWN_MS): boolean {
+    return activeFrontendMutations > 0 || (Date.now() - lastFrontendMutationAt) < cooldownMs;
+  },
+
+  getLastMutationTimestamp(): number {
+    return lastFrontendMutationAt;
+  },
   /**
    * Consulta o estado atual da Fila de Reprocessamento (Retry Queue)
    */
@@ -626,7 +671,7 @@ export const SupabaseBridge = {
   /**
    * Consulta e recupera movimentações gravadas no Supabase compartilhado
    */
-  async pullMovements(clientId = 'GX-CLI-0001'): Promise<any[]> {
+  async pullMovements(clientId = 'GX-CLI-0001', options?: { signal?: AbortSignal }): Promise<any[]> {
     try {
       const headers = getHeaders();
       const safeId = /^[a-zA-Z0-9._@-]+$/.test(clientId) ? encodeURIComponent(clientId) : 'GX-CLI-0001';
@@ -634,13 +679,16 @@ export const SupabaseBridge = {
       const res = await fetch(endpoint, {
         method: 'GET',
         headers,
-        signal: AbortSignal.timeout(15000),
+        signal: combineAbortSignals(15000, options?.signal),
       });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) return data;
       }
     } catch (e: any) {
+      if (e?.name === 'AbortError') {
+        return [];
+      }
       if (e?.name === 'TimeoutError' || e?.message?.includes('timed out')) {
         console.info('[Supabase Bridge] Consulta de movimentações: latência de rede detectada, mantendo dados locais.');
       } else {
@@ -653,20 +701,23 @@ export const SupabaseBridge = {
   /**
    * Consulta e recupera lançamentos do Livro Razão gravados no Supabase
    */
-  async pullFinancialTransactions(): Promise<any[]> {
+  async pullFinancialTransactions(options?: { signal?: AbortSignal }): Promise<any[]> {
     try {
       const headers = getHeaders();
       const endpoint = `${SUPABASE_CONFIG.url}/rest/v1/financial_transactions?order=created_at.desc&limit=50`;
       const res = await fetch(endpoint, {
         method: 'GET',
         headers,
-        signal: AbortSignal.timeout(15000),
+        signal: combineAbortSignals(15000, options?.signal),
       });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data)) return data;
       }
     } catch (e: any) {
+      if (e?.name === 'AbortError') {
+        return [];
+      }
       if (e?.name === 'TimeoutError' || e?.message?.includes('timed out')) {
         console.info('[Supabase Bridge] Consulta de financial_transactions: latência de rede detectada, mantendo lançamentos locais.');
       } else {
@@ -686,6 +737,7 @@ export const SupabaseBridge = {
     balances?: Record<string, number>;
     brlBalances?: Record<string, number>;
     usdtBalances?: Record<string, number>;
+    signal?: AbortSignal;
   }): Promise<{
     success: boolean;
     latencyMs: number;
@@ -697,8 +749,22 @@ export const SupabaseBridge = {
   }> {
     const start = Date.now();
     try {
+      if (params.signal?.aborted) {
+        return {
+          success: false,
+          latencyMs: 0,
+          pulledClients: [],
+          pulledMovements: [],
+          pulledTransactions: [],
+          retryQueuePending: this.getRetryQueueStatus().pendingCount,
+          message: 'Sincronização cancelada por requisição mais recente.',
+        };
+      }
+
       // Reprocessa itens antigos que possam estar pendentes na Retry Queue
-      this.processRetryQueue().catch(() => {});
+      if (!this.isFrontendMutationLocked()) {
+        this.processRetryQueue().catch(() => {});
+      }
 
       // 1. Sincroniza e puxa clientes primeiro (tabela mestra de custódia)
       const clientSyncRes = await this.syncClients(params.clients, params.balances, params.brlBalances, params.usdtBalances);
@@ -711,8 +777,8 @@ export const SupabaseBridge = {
 
       // 3. Consulta registros atualizados de movimentações e lançamentos financeiros
       const [pulledMovs, pulledTrans] = await Promise.all([
-        this.pullMovements('GX-CLI-0001'),
-        this.pullFinancialTransactions(),
+        this.pullMovements('GX-CLI-0001', { signal: params.signal }),
+        this.pullFinancialTransactions({ signal: params.signal }),
       ]);
 
       const latencyMs = Date.now() - start;
@@ -828,6 +894,7 @@ if (typeof window !== 'undefined') {
 
   // Loop leve de reprocessamento em segundo plano a cada 15 segundos
   setInterval(() => {
+    if (SupabaseBridge.isFrontendMutationLocked()) return;
     const status = SupabaseBridge.getRetryQueueStatus();
     if (status.pendingCount > 0 && !status.isProcessing) {
       SupabaseBridge.processRetryQueue().catch(() => {});

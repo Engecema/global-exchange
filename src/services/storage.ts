@@ -626,6 +626,145 @@ export function isAdminEmail(email: string): boolean {
   return getApprovedAdminEmails().includes(clean);
 }
 
+function getMovementStatusRank(m: Movement): number {
+  const status = String(m.status || '').toUpperCase();
+  const bankStatus = String(m.bankStatus || '').toUpperCase();
+  if (
+    m.type === 'ESTORNO DE SAQUE' ||
+    status === 'ESTORNADO' ||
+    status === 'CANCELADO' ||
+    bankStatus === 'ESTORNADO_CUSTODIA'
+  ) {
+    return 4;
+  }
+  if (
+    status === 'CONFIRMADO' ||
+    status === 'LIQUIDADO_BANCO_DO_BRASIL' ||
+    bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL'
+  ) {
+    return 3;
+  }
+  if (
+    status === 'PROCESSADO_ALCADA_BB' ||
+    bankStatus === 'PROCESSADO_ALCADA_BB' ||
+    Boolean(m.bbPagamentosProtocol)
+  ) {
+    return 2;
+  }
+  if (
+    Boolean(m.errorDetail) ||
+    (m.bbPagamentosHttpStatus !== undefined && m.bbPagamentosHttpStatus >= 400)
+  ) {
+    return 1;
+  }
+  return 0;
+}
+
+function getMovementRecencyMs(m: Movement): number {
+  const ts = m.settledAt || m.refundedAt || m.cancelledAt || m.createdAt;
+  const parsed = ts ? new Date(ts).getTime() : 0;
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function mergeTwoMovements(current: Movement, candidate: Movement): Movement {
+  const curRank = getMovementStatusRank(current);
+  const candRank = getMovementStatusRank(candidate);
+
+  let primary = current;
+  let secondary = candidate;
+
+  if (candRank > curRank) {
+    primary = candidate;
+    secondary = current;
+  } else if (candRank === curRank) {
+    const curRecency = getMovementRecencyMs(current);
+    const candRecency = getMovementRecencyMs(candidate);
+    if (candRecency > curRecency) {
+      primary = candidate;
+      secondary = current;
+    } else if (candRecency === curRecency) {
+      const curScore =
+        (current.bbPagamentosProtocol ? 2 : 0) +
+        (current.bbPagamentosResponse ? 2 : 0) +
+        (current.endToEndId ? 1 : 0);
+      const candScore =
+        (candidate.bbPagamentosProtocol ? 2 : 0) +
+        (candidate.bbPagamentosResponse ? 2 : 0) +
+        (candidate.endToEndId ? 1 : 0);
+      if (candScore > curScore) {
+        primary = candidate;
+        secondary = current;
+      }
+    }
+  }
+
+  const winningRank = Math.max(curRank, candRank);
+  return {
+    ...secondary,
+    ...primary,
+    id: primary.id || secondary.id,
+    txid: primary.txid || secondary.txid,
+    endToEndId: primary.endToEndId || secondary.endToEndId,
+    bbPagamentosProtocol: primary.bbPagamentosProtocol || secondary.bbPagamentosProtocol,
+    bbPagamentosContrato: primary.bbPagamentosContrato || secondary.bbPagamentosContrato,
+    bbPagamentosConvenio: primary.bbPagamentosConvenio || secondary.bbPagamentosConvenio,
+    bbPagamentosHttpStatus: primary.bbPagamentosHttpStatus ?? secondary.bbPagamentosHttpStatus,
+    bbPagamentosResponse: primary.bbPagamentosResponse ?? secondary.bbPagamentosResponse,
+    settledAt: primary.settledAt || secondary.settledAt,
+    refundedAt: primary.refundedAt || secondary.refundedAt,
+    cancelledAt: primary.cancelledAt || secondary.cancelledAt,
+    pixKey: primary.pixKey || secondary.pixKey,
+    pixKeyType: primary.pixKeyType || secondary.pixKeyType,
+    recipient: primary.recipient || secondary.recipient,
+    errorDetail: winningRank >= 3 ? undefined : (primary.errorDetail || secondary.errorDetail),
+  };
+}
+
+export function mergeMovementsDeterministic(existing: Movement[], incoming: Movement[]): Movement[] {
+  const byCanonicalIndex = new Map<string, number>();
+  const aliasToKey = new Map<string, string>();
+  const result: Movement[] = [];
+
+  const absorb = (item: Movement) => {
+    if (!item) return;
+    const rawTxid = String(item.txid || '').trim().toLowerCase();
+    const rawId = String(item.id || '').trim().toLowerCase();
+    const lookupKey =
+      (rawTxid && aliasToKey.get(`txid:${rawTxid}`)) ||
+      (rawId && aliasToKey.get(`id:${rawId}`)) ||
+      (rawTxid ? `txid:${rawTxid}` : rawId ? `id:${rawId}` : '');
+
+    if (!lookupKey) return;
+
+    const existingIdx = byCanonicalIndex.get(lookupKey);
+    if (existingIdx !== undefined) {
+      result[existingIdx] = mergeTwoMovements(result[existingIdx], item);
+    } else {
+      byCanonicalIndex.set(lookupKey, result.length);
+      result.push(item);
+    }
+
+    if (rawTxid) aliasToKey.set(`txid:${rawTxid}`, lookupKey);
+    if (rawId) aliasToKey.set(`id:${rawId}`, lookupKey);
+  };
+
+  (Array.isArray(existing) ? existing : []).forEach(absorb);
+  (Array.isArray(incoming) ? incoming : []).forEach(absorb);
+
+  return result.sort((a, b) => {
+    const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+    const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+    if (timeB !== timeA) return timeB - timeA;
+    const keyA = String(a.txid || a.id || '');
+    const keyB = String(b.txid || b.id || '');
+    return keyA.localeCompare(keyB);
+  });
+}
+
+export function deduplicateAndSortMovements(list: Movement[]): Movement[] {
+  return mergeMovementsDeterministic(list, []);
+}
+
 export const StorageService = {
   _isSyncingBitxCore: false,
 
@@ -2535,6 +2674,7 @@ export const StorageService = {
       targetMov.cancelledAt = new Date().toISOString();
       targetMov.note = `Estornado em ${new Date().toLocaleString('pt-BR')}: ${params.reason || 'Cancelamento solicitado pelo cliente/administrador'}`;
 
+      SupabaseBridge.touchFrontendMutation();
       movements[targetMovIndex] = targetMov;
       localStorage.setItem(STORAGE_KEYS.MOVEMENTS, JSON.stringify(movements));
 
@@ -2613,6 +2753,7 @@ export const StorageService = {
       mov.settledAt = new Date().toISOString();
       mov.note = params.notes || `Liquidado pelo operador ${params.operatorEmail || 'Engecema'} no Banco do Brasil`;
 
+      SupabaseBridge.touchFrontendMutation();
       movements[movIndex] = mov;
       localStorage.setItem(STORAGE_KEYS.MOVEMENTS, JSON.stringify(movements));
 
@@ -2642,23 +2783,11 @@ export const StorageService = {
       if (!Array.isArray(parsed) || parsed.length === 0) {
         parsed = [...INITIAL_REAL_MOVEMENTS];
       } else {
-        const seenIds = new Set<string>();
-        const deduplicated: Movement[] = [];
-        parsed.forEach((m) => {
-          const key = m.id || m.txid;
-          if (key && !seenIds.has(key)) {
-            seenIds.add(key);
-            deduplicated.push(m);
-          }
-        });
-        INITIAL_REAL_MOVEMENTS.forEach((im) => {
-          const imKey = im.id || im.txid;
-          if (imKey && !seenIds.has(imKey)) {
-            seenIds.add(imKey);
-            deduplicated.push(im);
-          }
-        });
+        parsed = mergeMovementsDeterministic(parsed, INITIAL_REAL_MOVEMENTS);
+      }
+      if (parsed.length > 0) {
 
+        const deduplicated = parsed;
         // Garante que o titular Geoni possua no máximo 1 saque de R$ 5,00 no histórico
         let geoniFiveWithdrawalKept = false;
         const sanitized: Movement[] = [];
@@ -2674,7 +2803,7 @@ export const StorageService = {
           }
           sanitized.push(m);
         });
-        parsed = sanitized;
+        parsed = deduplicateAndSortMovements(sanitized);
       }
 
       // Sanitiza cada movimentação para garantir propriedades imunes a falhas
@@ -3004,8 +3133,9 @@ export const StorageService = {
       createdAt: new Date().toISOString(),
     };
 
+    SupabaseBridge.touchFrontendMutation();
     movements.unshift(movement);
-    localStorage.setItem(STORAGE_KEYS.MOVEMENTS, JSON.stringify(movements));
+    localStorage.setItem(STORAGE_KEYS.MOVEMENTS, JSON.stringify(deduplicateAndSortMovements(movements)));
 
     // Update client stats
     const clients = this.getClients();
@@ -4760,12 +4890,23 @@ export const StorageService = {
   },
 
   // 🔗 Ponte de Sincronização Global Exchange <-> BitX Core
-  async syncBitxCoreWithGlobalExchange(): Promise<{
+  async syncBitxCoreWithGlobalExchange(options?: {
+    signal?: AbortSignal;
+    force?: boolean;
+  }): Promise<{
     success: boolean;
     clients: ClientRecord[];
     ledger: CustodyLedgerEntry[];
     message: string;
   }> {
+    if (!options?.force && SupabaseBridge.isFrontendMutationLocked()) {
+      return {
+        success: true,
+        clients: this.getClients(),
+        ledger: this.getLedger(),
+        message: 'Sincronização em segundo plano adiada durante mutação ativa.',
+      };
+    }
     if (this._isSyncingBitxCore) {
       return {
         success: true,
@@ -4792,10 +4933,18 @@ export const StorageService = {
       let remoteMovements: any[] = [];
       try {
         const [cRes, lRes, mRes] = await Promise.all([
-          fetch('/api/bitx/clients', { credentials: 'include', headers: getStoredAuthHeaders() }),
-          fetch('/api/bitx/ledger', { credentials: 'include', headers: getStoredAuthHeaders() }),
-          fetch('/api/bitx/movements', { credentials: 'include', headers: getStoredAuthHeaders() }),
+          fetch('/api/bitx/clients', { credentials: 'include', headers: getStoredAuthHeaders(), signal: options?.signal }),
+          fetch('/api/bitx/ledger', { credentials: 'include', headers: getStoredAuthHeaders(), signal: options?.signal }),
+          fetch('/api/bitx/movements', { credentials: 'include', headers: getStoredAuthHeaders(), signal: options?.signal }),
         ]);
+        if (options?.signal?.aborted) {
+          return {
+            success: false,
+            clients: this.getClients(),
+            ledger: this.getLedger(),
+            message: 'Sincronização cancelada por requisição mais recente.',
+          };
+        }
         if (cRes.ok) {
           const cData = await cRes.json();
           if (Array.isArray(cData.clients) && cData.clients.length > 0) {
@@ -4814,7 +4963,15 @@ export const StorageService = {
             remoteMovements = mData.movements;
           }
         }
-      } catch (err) {
+      } catch (err: any) {
+        if (err?.name === 'AbortError') {
+          return {
+            success: false,
+            clients: this.getClients(),
+            ledger: this.getLedger(),
+            message: 'Sincronização cancelada.',
+          };
+        }
         console.warn('[Sync Bridge] Backend offline, usando dados canônicos locais:', err);
       }
 
@@ -4895,40 +5052,31 @@ export const StorageService = {
       }
       const ledger = this.getLedger();
 
-      // 3.1 Mescla Movimentações remotas com locais (sem duplicação de transferências)
+      // 3.1 Mescla Movimentações remotas com locais de forma determinística (respeitando bloqueio durante mutações)
+      if (!options?.force && SupabaseBridge.isFrontendMutationLocked()) {
+        return {
+          success: true,
+          clients: currentClients,
+          ledger,
+          message: 'Sincronização em segundo plano descartada porque uma mutação local foi iniciada.',
+        };
+      }
+
       if (remoteMovements.length > 0) {
         const localMovements = this.getMovements();
-        const existingTxids = new Set(localMovements.map((m) => (m.txid || m.id || '').toLowerCase()));
-        let addedCount = 0;
-        remoteMovements.forEach((rm) => {
-          const id = (rm.txid || rm.id || '').toLowerCase();
-          if (id && !existingTxids.has(id)) {
-            const isGeoni = isGeoniEmail(rm.clientEmail || '') || isGeoniEmail(rm.clientId || '');
-
-            // Evita duplicações por txid ou id
-            const isDuplicate = localMovements.some((lm) => {
-              if (lm.txid && rm.txid && lm.txid.toLowerCase() === rm.txid.toLowerCase()) return true;
-              if (lm.id && rm.id && lm.id.toLowerCase() === rm.id.toLowerCase()) return true;
-              return false;
-            });
-
-            if (isDuplicate) return;
-
-            const normalizedMov = isGeoni ? {
-              ...rm,
-              clientEmail: 'geonimatos31@hotmail.com',
-              clientId: 'geonimatos31@hotmail.com',
-              clientName: 'Geoni Clementino Cesar de Matos',
-            } : rm;
-
-            localMovements.unshift(normalizedMov);
-            existingTxids.add(id);
-            addedCount++;
-          }
+        const normalizedRemotes = remoteMovements.map((rm) => {
+          const isGeoni = isGeoniEmail(rm.clientEmail || '') || isGeoniEmail(rm.clientId || '');
+          return isGeoni
+            ? {
+                ...rm,
+                clientEmail: 'geonimatos31@hotmail.com',
+                clientId: 'geonimatos31@hotmail.com',
+                clientName: 'Geoni Clementino Cesar de Matos',
+              }
+            : rm;
         });
-        if (addedCount > 0) {
-          localStorage.setItem(STORAGE_KEYS.MOVEMENTS, JSON.stringify(localMovements));
-        }
+        const mergedMovements = mergeMovementsDeterministic(localMovements, normalizedRemotes);
+        localStorage.setItem(STORAGE_KEYS.MOVEMENTS, JSON.stringify(mergedMovements));
       }
 
       // 4. Sincronização Bidirecional com o Supabase (Compartilhado com BitX Core Blockchain)
@@ -4943,6 +5091,7 @@ export const StorageService = {
           balances: balancesMap,
           brlBalances: brlMap,
           usdtBalances: usdtMap,
+          signal: options?.signal,
         });
 
         // Se o Supabase retornou dados atualizados pela BitX Core, mescla com o estado local
@@ -5036,9 +5185,11 @@ export const StorageService = {
         ]);
       } catch {}
 
-      try {
-        window.dispatchEvent(new CustomEvent('gx_storage_updated'));
-      } catch {}
+      if (!options?.signal?.aborted && (options?.force || !SupabaseBridge.isFrontendMutationLocked())) {
+        try {
+          window.dispatchEvent(new CustomEvent('gx_storage_updated'));
+        } catch {}
+      }
 
       return {
         success: true,
