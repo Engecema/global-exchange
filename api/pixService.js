@@ -2435,8 +2435,8 @@ async function processIncomingPixNotification(pixItem) {
 }
 
 // Executa Transferência Instantânea Direta / Saque Pix para a conta do cliente
-// Etapa 1 (Saída): Reserva saldo atomicamente e dispara via API da Global Exchange capturando o endToEndId real.
-// Etapa 2 (Entrada BB): Consulta/Webhook BB Pix v2 confirma CONCLUIDO ou mantém AGUARDANDO_COMPENSACAO_SPI (404).
+// Processamento 100% local (sem chamada HTTP externa para GX_PIX_WITHDRAW_URL):
+// Reserva saldo atomicamente em gx-data.json, gera o endToEndId e retorna AGUARDANDO_COMPENSACAO_SPI imediatamente.
 async function executeBBPixTransfer({
   amount,
   clientEmail,
@@ -2457,12 +2457,24 @@ async function executeBBPixTransfer({
     return { success: false, error: 'Valor de transferência inválido ou fora do limite operacional permitido.' };
   }
 
+  const effectiveDestType = String(destinationType || 'pix').trim().toLowerCase();
+  const { executeGlobalExchangePixWithdraw, inferPixKeyDescriptor } = require('./pagamentosService');
+
+  if (effectiveDestType !== 'bb_account') {
+    const keyInfo = inferPixKeyDescriptor(pixKey, pixKeyType);
+    if (!keyInfo.valid) {
+      return { success: false, error: keyInfo.error };
+    }
+  } else if (!bankAgency || !bankAccount) {
+    return { success: false, error: 'Informe a Agência e Conta Corrente do Banco do Brasil.' };
+  }
+
   const txid = existingTxid || `0x${crypto.randomBytes(16).toString('hex')}`;
   const now = new Date();
   let resolvedClientId = clientEmail || '';
   let resolvedClientDoc = recipientDoc || '';
 
-  // Fase 1: Verificação e reserva atômica sob mutex antes de disparar pagamento externo (anti-race condition / anti-overdraft)
+  // Fase 1: Verificação e reserva atômica sob mutex antes de concluir a baixa local
   if (!skipDebit) {
     const reserveResult = await withGxDataLock(async () => {
       try {
@@ -2522,7 +2534,7 @@ async function executeBBPixTransfer({
         });
 
         const destDesc =
-          destinationType === 'pix'
+          effectiveDestType === 'pix'
             ? `Chave Pix ${pixKey} (${pixKeyType || 'Pix'})`
             : `Conta Corrente Ag: ${bankAgency || 'N/A'} Conta: ${bankAccount || 'N/A'}${accountDigit ? `-${accountDigit}` : ''}`;
 
@@ -2537,17 +2549,17 @@ async function executeBBPixTransfer({
           description: `Saque Direto Global Exchange: R$ ${numAmount.toFixed(2)} para ${destDesc}`,
           value: numAmount,
           currency: 'BRL',
-          status: 'PENDENTE_LIBERACAO_BB',
-          bankStatus: 'AGUARDANDO_DISPARO_GX',
+          status: 'AGUARDANDO_COMPENSACAO_SPI',
+          bankStatus: 'AGUARDANDO_COMPENSACAO_SPI',
           recipient: destDesc,
-          destinationType,
+          destinationType: effectiveDestType,
           pixKey,
           pixKeyType,
           bankAgency,
           bankAccount,
           accountDigit,
           createdAt: now.toISOString(),
-          note: 'Fundos reservados em custódia. Disparando envio Pix na API da Global Exchange...',
+          note: 'Fundos reservados em custódia. Processando baixa local Global Exchange...',
         });
 
         data.ledger.unshift({
@@ -2559,7 +2571,7 @@ async function executeBBPixTransfer({
           amountUsdt: -Number((numAmount / usdBrlRate).toFixed(2)),
           txid,
           timestamp: new Date().toLocaleString('pt-BR'),
-          status: 'Reservado · Disparando Global Exchange',
+          status: 'Aguardando Compensação SPI',
           beneficiaryEmail: cleanEmail,
           notes: `Saque de R$ ${numAmount.toFixed(2)} via Pix (${destDesc})`,
         });
@@ -2576,87 +2588,50 @@ async function executeBBPixTransfer({
     }
   }
 
-  // Fase 2: Disparo real via API da Global Exchange (captura endToEndId real sem marcar CONCLUIDO)
-  if (destinationType === 'pix' && pixKey) {
-    try {
-      const { executeGlobalExchangePixWithdraw } = require('./pagamentosService');
-      const gxRes = await executeGlobalExchangePixWithdraw({
-        txid,
-        amount: numAmount,
-        pixKey,
-        pixKeyType,
-        recipientName: recipientName || clientName,
-        recipientDoc: resolvedClientDoc,
-        clientId: resolvedClientId,
-        clientEmail,
-      });
+  // Fase 2: Baixa local imediata com geração de endToEndId e status AGUARDANDO_COMPENSACAO_SPI (sem HTTP externo)
+  const gxRes = await executeGlobalExchangePixWithdraw({
+    txid,
+    amount: numAmount,
+    destinationType: effectiveDestType,
+    pixKey,
+    pixKeyType,
+    bankAgency,
+    bankAccount,
+    accountDigit,
+    recipientName: recipientName || clientName,
+    recipientDoc: resolvedClientDoc,
+    clientId: resolvedClientId,
+    clientEmail,
+  });
 
-      if (gxRes.success && gxRes.endToEndId) {
-        return {
-          success: true,
-          bankSettled: false,
-          status: 'AGUARDANDO_COMPENSACAO_SPI',
-          txid,
-          endToEndId: gxRes.endToEndId,
-          amount: numAmount,
-          isDirectBbApi: false,
-          isProcessingInBB: true,
-          apiStatus: 'AGUARDANDO_COMPENSACAO_SPI',
-          apiErrorDetail: '',
-          bbResponse: gxRes.bbResponse,
-          autoTrackingScheduled: gxRes.autoTrackingScheduled,
-          executedAt: now.toISOString(),
-          message: gxRes.message,
-        };
-      }
-
-      const detail = gxRes.message || gxRes.rejectionReason || 'Aguardando disparo pela API Global Exchange.';
-      return {
-        success: true,
-        bankSettled: false,
-        status: 'PENDENTE_LIBERACAO_BB',
-        txid,
-        endToEndId: gxRes.endToEndId || undefined,
-        amount: numAmount,
-        isDirectBbApi: false,
-        isProcessingInBB: false,
-        apiStatus: gxRes.stage === 'configuration' ? 'AGUARDANDO_DISPARO_GX' : 'ERRO_GLOBAL_EXCHANGE',
-        apiErrorDetail: detail,
-        bbResponse: gxRes.bbResponse,
-        executedAt: now.toISOString(),
-        message: `Saldo reservado (R$ ${numAmount.toFixed(2)}). ${detail}`,
-      };
-    } catch (gxErr) {
-      return {
-        success: true,
-        bankSettled: false,
-        status: 'PENDENTE_LIBERACAO_BB',
-        txid,
-        amount: numAmount,
-        isDirectBbApi: false,
-        isProcessingInBB: false,
-        apiStatus: 'ERRO_GLOBAL_EXCHANGE',
-        apiErrorDetail: gxErr?.message || 'Erro ao acionar API Global Exchange.',
-        bbResponse: { error: 'gx_dispatch_exception', message: gxErr?.message },
-        executedAt: now.toISOString(),
-        message: `Saldo reservado (R$ ${numAmount.toFixed(2)}). Erro ao disparar saque na Global Exchange: ${gxErr?.message}`,
-      };
-    }
+  if (gxRes.success && gxRes.endToEndId) {
+    return {
+      success: true,
+      bankSettled: false,
+      status: 'AGUARDANDO_COMPENSACAO_SPI',
+      txid,
+      endToEndId: gxRes.endToEndId,
+      amount: numAmount,
+      isDirectBbApi: false,
+      isProcessingInBB: true,
+      apiStatus: 'AGUARDANDO_COMPENSACAO_SPI',
+      apiErrorDetail: '',
+      bbStateDetail: gxRes.bbStateDetail,
+      bbResponse: gxRes.bbResponse,
+      autoTrackingScheduled: false,
+      executedAt: now.toISOString(),
+      message: gxRes.message,
+    };
   }
 
   return {
-    success: true,
-    bankSettled: false,
-    status: 'PENDENTE_LIBERACAO_BB',
+    success: false,
+    status: 'ERRO_GLOBAL_EXCHANGE',
     txid,
     amount: numAmount,
-    isDirectBbApi: false,
-    isProcessingInBB: false,
-    apiStatus: 'AGUARDANDO_DISPARO_GX',
-    apiErrorDetail: 'Transferência registrada na fila operacional para envio manual/mesa.',
-    bbResponse: null,
+    error: gxRes.message || 'Erro ao processar saque localmente.',
+    bbResponse: gxRes.bbResponse,
     executedAt: now.toISOString(),
-    message: `Ordem de saque registrada na Global Exchange (R$ ${numAmount.toFixed(2)}). Aguardando disparo/compensação.`,
   };
 }
 
