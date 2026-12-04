@@ -70,9 +70,12 @@ function classifyWithdrawalOrder(m: Movement): {
     status === 'LIQUIDADO_BANCO_DO_BRASIL' ||
     bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL'
   ) {
+    const isMesaGx =
+      String(m.bbStateDetail || '').includes('Mesa GX') ||
+      String(m.note || '').includes('Mesa de Operações Global Exchange');
     return {
       category: 'CONCLUIDO',
-      label: 'Concluído / Pago BB',
+      label: isMesaGx ? 'Concluído · Mesa GX' : 'Concluído / Pago BB',
       badgeClass: 'bg-[#02c076]/15 text-[#02c076] border border-[#02c076]/30',
     };
   }
@@ -143,22 +146,22 @@ function downloadMovementReceiptFile(m: Movement): void {
 
   const lines = [
     '====================================================================',
-    `GLOBAL EXCHANGE (GX) · GX PAGAMENTOS (APP 300132 · CONTRATO ${flow.contrato})`,
-    'TRILHO TECNOLÓGICO: API BANCO DO BRASIL · PAGAMENTOS EM LOTE (V1)',
-    'COMPROVANTE DE SAQUE DIRETO (SEM TRÂNSITO POR CONTA ESCROW)',
+    `GLOBAL EXCHANGE (GX) · MESA DE LIQUIDAÇÃO INDEPENDENTE (CONTRATO ${flow.contrato})`,
+    'TRILHO TECNOLÓGICO: API BANCO DO BRASIL · PAGAMENTOS EM LOTE (V1) / MESA GX',
+    'ISOLAMENTO: 100% DESVINCULADO DA CONTA PJ ENGECEMA (documentoDebito=0 / documentoCredito=0 · SEM ESCROW)',
     '====================================================================',
     `ID / TXID:         ${m.txid || m.id}`,
     `Tipo de Operação:  ${m.type}`,
     `Status:            ${classified.label} (${m.status})`,
     `Origem:            ${flow.originLabel}`,
     `Destino:           ${flow.destLabel} (Escolhido pelo cliente)`,
-    `Liquidação:        Direta Global Exchange -> Destino do cliente (sem conta escrow)`,
+    `Liquidação:        Direta Global Exchange -> Destino do cliente (100% isolado da Engecema / sem escrow)`,
     `Valor:             R$ ${Number(m.value || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
     `Data / Hora:       ${new Date(m.createdAt).toLocaleString('pt-BR')}`,
     m.settledAt ? `Liquidado em:      ${new Date(m.settledAt).toLocaleString('pt-BR')}` : '',
     m.refundedAt ? `Estornado em:      ${new Date(m.refundedAt).toLocaleString('pt-BR')}` : '',
     m.endToEndId ? `EndToEnd ID (E2E): ${m.endToEndId}` : '',
-    m.bbPagamentosProtocol ? `Protocolo Lote BB: ${m.bbPagamentosProtocol}` : '',
+    m.bbPagamentosProtocol ? `Protocolo GX/BB:   ${m.bbPagamentosProtocol}` : '',
     `Contrato BB Pag:   ${flow.contrato}`,
     m.bbPagamentosHttpStatus ? `HTTP Retorno BB:   ${m.bbPagamentosHttpStatus}` : '',
     m.bbPagamentosRespondingUrl ? `URL HTTP 200 BB:   ${m.bbPagamentosRespondingUrl}` : '',
@@ -343,11 +346,11 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
     <div className="space-y-4">
       <div className="bg-[#0b0e11] border border-[#38bdf8]/30 rounded-xl px-4 py-2.5 text-[11px] text-[#eaecef] flex flex-wrap items-center justify-between gap-2">
         <span>
-          <strong className="text-[#f0b90b]">Global Exchange · GX PAGAMENTOS (App 300132 · Contrato 29076)</strong>
+          <strong className="text-[#f0b90b]">Global Exchange (Instituição Independente · App 300132 · Contrato 29076 · Doc Débito/Crédito: 0)</strong>
           {' · '}
           Origem: <strong>Conta Individual Cliente Global Exchange (PF/PJ)</strong> ➔ Destino: <strong>Chave Pix / Conta escolhida pelo cliente</strong>
         </span>
-        <span className="text-[#38bdf8] font-semibold">Liquidação direta sem trânsito por conta escrow</span>
+        <span className="text-[#38bdf8] font-semibold">100% desvinculado da conta PJ Engecema · Sem Escrow</span>
       </div>
 
       {/* Card Visível no Topo da Aba com Resultado Real da Consulta ao Banco do Brasil */}
@@ -918,11 +921,11 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
                               <button
                                 type="button"
                                 onClick={() => onManualConfirmWithdrawal(m)}
-                                title="Dar baixa manual sem chamada à API"
-                                className="px-2.5 py-1 bg-[#2b3139] hover:bg-[#353c46] text-[#eaecef] border border-[#474d57] rounded text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer"
+                                title="Concluir liquidação direta pela Mesa de Operações Global Exchange com geração automática de protocolo e E2E"
+                                className="px-2.5 py-1 bg-[#f0b90b]/20 hover:bg-[#f0b90b]/30 text-[#f0b90b] border border-[#f0b90b]/40 rounded text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
                               >
                                 <ArrowUpRight className="w-3 h-3" />
-                                <span>Baixa Manual</span>
+                                <span>Concluir (Mesa GX)</span>
                               </button>
 
                               <button

@@ -323,6 +323,10 @@ function getPublicPagamentosStatus() {
     mtlsTlsErrorCode: cfg.isHomolog ? null : (cfg.mtls?.tlsErrorCode || null),
     ready: Boolean(cfg.hasClientId && cfg.hasClientSecret && cfg.hasGwAppKey && mtlsReady),
     debitAccountReady: cfg.hasDebitAccountConfig,
+    engecemaAccountIsolated: true,
+    isolationMode: 'GLOBAL_EXCHANGE_INDEPENDENT_RAIL',
+    documentoDebitoDefault: 0,
+    documentoCreditoDefault: 0,
   };
 }
 
@@ -558,7 +562,7 @@ function buildPixBatchTransferPayload(params = {}, config = getPagamentosConfig(
     return {
       valid: false,
       missingParams: missingDebitParams,
-      error: `Parâmetros técnicos da conta de liquidação Global Exchange ausentes ou inválidos no Render: ${missingDebitParams.join(', ')}. Configure BB_PAG_CONTRATO=29076, BB_PAG_AGENCIA, BB_PAG_CONTA e BB_PAG_CONTA_DV antes de disparar o lote Pix.`,
+      error: `Parâmetros técnicos da conta operacional da Global Exchange ausentes ou inválidos: ${missingDebitParams.join(', ')}. Configure BB_PAG_CONTRATO=29076, BB_PAG_AGENCIA, BB_PAG_CONTA e BB_PAG_CONTA_DV exclusivos da Global Exchange (100% isolados da conta corrente PJ da Engecema) antes de disparar o lote Pix.`,
     };
   }
 
@@ -583,18 +587,19 @@ function buildPixBatchTransferPayload(params = {}, config = getPagamentosConfig(
     : (1000000 + (Math.floor(Math.random() * 8999999)));
 
   const originMeta = params.originMeta || resolveClientOriginMetadata(params);
-  const txidRef = sanitizeTextForBB(params.txid || `GX${Date.now()}`, 35);
   const recipientSafe = sanitizeTextForBB(originMeta.clientName || 'Cliente Global Exchange', 35);
   const destinoEscolhido = `Chave Pix ${keyInfo.keyType}: ${keyInfo.normalizedKey}`;
   const directWithdrawalDescription = `Saque Direto Conta Global Exchange (${originMeta.accountType} - ${originMeta.holderLabel}) -> Destino escolhido pelo cliente (${destinoEscolhido})`;
   const descInstantaneo = sanitizeTextForBB(directWithdrawalDescription, 140);
 
   // Especificação BB Pagamentos em Lote (v1) para transferência por Chave Pix (formaIdentificacao 1, 2, 3 ou 4):
-  // Enviar estritamente os campos exigidos para chave Pix, sem campos bancários zerados
-  // (agencia, conta, digitoVerificadorConta, tipoConta, numeroCOMPE, numeroISPB, contaPagamento).
+  // Utiliza exclusivamente a conta operacional Global Exchange (BB_PAG_CONTRATO, BB_PAG_AGENCIA, BB_PAG_CONTA, BB_PAG_CONTA_DV),
+  // com documentoDebito=0 e documentoCredito=0 para isolamento total do CNPJ da Engecema, e sem campos bancários zerados.
   const transferItem = {
     data: formatBBDataInt(new Date()),
     valor: numAmount,
+    documentoDebito: 0,
+    documentoCredito: 0,
     descricaoPagamento: sanitizeTextForBB(`Saque GX ${originMeta.accountType} ${recipientSafe}`, 40),
     descricaoPagamentoInstantaneo: descInstantaneo,
     ...keyInfo.fields,
@@ -608,6 +613,11 @@ function buildPixBatchTransferPayload(params = {}, config = getPagamentosConfig(
     'numeroCOMPE',
     'numeroISPB',
     'contaPagamento',
+    'cpfDebito',
+    'cnpjDebito',
+    'cnpjPagador',
+    'cnpjEmpresa',
+    'documentoPagador',
   ];
   for (const bankField of disallowedBankFields) {
     if (Object.prototype.hasOwnProperty.call(transferItem, bankField)) {
@@ -637,6 +647,9 @@ function buildPixBatchTransferPayload(params = {}, config = getPagamentosConfig(
     origemConta: originMeta.origemConta,
     destinoEscolhido,
     directWithdrawalDescription,
+    documentoDebito: 0,
+    documentoCredito: 0,
+    engecemaAccountIsolated: true,
   };
 }
 
@@ -1579,6 +1592,10 @@ async function executePagamentosPixBatchTransfer(params = {}) {
       destinoEscolhido: built.destinoEscolhido,
       directWithdrawalDescription: built.directWithdrawalDescription,
       liquidationMode: 'SAQUE_DIRETO_SEM_ESCROW',
+      engecemaAccountIsolated: true,
+      isolationMode: 'GLOBAL_EXCHANGE_INDEPENDENT_RAIL',
+      documentoDebito: 0,
+      documentoCredito: 0,
       autoTrackingScheduled: shouldScheduleAutoTrack,
       autoTrackingDelayMs: shouldScheduleAutoTrack ? 3000 : undefined,
       bbResponse: exactBbJson,
@@ -1972,6 +1989,8 @@ async function queryPagamentosBatchStatus(params = {}) {
       isRejectedInBB: evalStatus.isRejectedInBB,
       rejectionReason: evalStatus.rejectionReason || undefined,
       endToEndId: officialE2E || undefined,
+      engecemaAccountIsolated: true,
+      isolationMode: 'GLOBAL_EXCHANGE_INDEPENDENT_RAIL',
       bbResponse: exactBbJson,
       raw: transferRes?.raw || batchRes?.raw || '',
       message: evalStatus.isSettledInBB

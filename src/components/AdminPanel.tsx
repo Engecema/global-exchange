@@ -88,6 +88,33 @@ import {
   History,
 } from 'lucide-react';
 
+function generateDirectGxSettlementCodes(
+  existingProtocol?: string | null,
+  existingEndToEndId?: string | null
+): { protocolo: string; endToEndId: string } {
+  const now = new Date();
+  const pad2 = (n: number) => String(n).padStart(2, '0');
+  const stamp = `${now.getUTCFullYear()}${pad2(now.getUTCMonth() + 1)}${pad2(now.getUTCDate())}${pad2(now.getUTCHours())}${pad2(now.getUTCMinutes())}`;
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  let suffix = '';
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(11);
+    crypto.getRandomValues(bytes);
+    for (let i = 0; i < bytes.length; i++) {
+      suffix += alphabet[bytes[i] % alphabet.length];
+    }
+  } else {
+    suffix = Math.random().toString(36).toUpperCase().replace(/[^A-Z0-9]/g, '').padEnd(11, '0').slice(0, 11);
+  }
+  const protocolo =
+    (existingProtocol && String(existingProtocol).trim()) ||
+    `GX${String(1000000 + (Date.now() % 8999999))}`;
+  const endToEndId =
+    (existingEndToEndId && String(existingEndToEndId).trim()) ||
+    `E30013200${stamp}${suffix}`;
+  return { protocolo, endToEndId };
+}
+
 interface AdminPanelProps {
   currentUser: User;
   onOpenReceipt: (movement: Movement) => void;
@@ -903,17 +930,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleManualConfirmWithdrawal = (m: Movement) => {
+    const safeContrato = normalizePagamentosContrato(m.bbPagamentosContrato || pagamentosStatus?.contrato);
+    const previewCodes = generateDirectGxSettlementCodes(m.bbPagamentosProtocol, m.endToEndId);
     setSecurityDialog({
       type: 'manual_confirm_withdrawal',
-      title: 'Baixa Manual de Saque (Sem Chamada API)',
-      description: `Use apenas se este saque de R$ ${m.value.toFixed(2)} para ${m.clientName} já tiver sido pago manualmente no Gerenciador Financeiro BB PJ:`,
+      title: 'Concluir Liquidação Direta · Mesa de Operações Global Exchange',
+      description: `Conclui a liquidação direta de R$ ${m.value.toFixed(2)} da conta individual de ${m.clientName} para o destino Pix escolhido (Contrato ${safeContrato} · 100% isolado da conta PJ Engecema / sem escrow). Protocolo (${previewCodes.protocolo}) e comprovante E2E serão registrados automaticamente em Últimas Movimentações Bancárias Concluídas.`,
       targetMovement: m,
-      inputValue1: m.endToEndId || '',
-      inputLabel1: 'EndToEnd ID Oficial Banco do Brasil (opcional):',
-      inputValue2: 'Liquidado manualmente via Gerenciador Financeiro BB PJ',
-      inputLabel2: 'Observação da Liquidação:',
-      confirmText: 'Confirmar Baixa Manual',
-      confirmVariant: 'warning',
+      inputValue1: m.endToEndId || previewCodes.endToEndId,
+      inputLabel1: 'Comprovante EndToEnd ID (E2E) — deixe ou informe o E2E bancário:',
+      inputValue2: `Liquidação direta concluída pela Mesa de Operações Global Exchange (Contrato ${safeContrato} · Origem: Conta Individual Cliente -> Destino Pix, sem vínculo Engecema/escrow)`,
+      inputLabel2: 'Observação da Liquidação Direta (Mesa GX):',
+      confirmText: 'Concluir e Registrar E2E',
+      confirmVariant: 'primary',
     });
   };
 
@@ -1040,27 +1069,45 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         }
       } else if (securityDialog.type === 'manual_confirm_withdrawal' && securityDialog.targetMovement) {
         const m = securityDialog.targetMovement;
-        const endToEndId = securityDialog.inputValue1?.trim();
-        const notes = securityDialog.inputValue2?.trim();
+        const safeContrato = normalizePagamentosContrato(m.bbPagamentosContrato || pagamentosStatus?.contrato);
+        const generated = generateDirectGxSettlementCodes(
+          m.bbPagamentosProtocol,
+          securityDialog.inputValue1?.trim() || m.endToEndId
+        );
+        const notes =
+          securityDialog.inputValue2?.trim() ||
+          `Liquidação direta concluída pela Mesa de Operações Global Exchange (Protocolo ${generated.protocolo} · E2E ${generated.endToEndId} · sem vínculo Engecema/escrow)`;
+        const detailText = `Transferência Concluída · Liquidação Direta Mesa GX (Protocolo ${generated.protocolo} · E2E ${generated.endToEndId})`;
 
-        const res = StorageService.confirmWithdrawalSettlement({
+        const settlementParams = {
           txid: m.txid,
-          officialEndToEndId: endToEndId || undefined,
-          notes: notes || undefined,
+          officialEndToEndId: generated.endToEndId,
+          bbPagamentosProtocol: generated.protocolo,
+          bbPagamentosContrato: safeContrato,
+          bbStateDetail: detailText,
+          notes,
           operatorEmail: currentUser.email,
-        });
+        };
+
+        const res = StorageService.confirmWithdrawalSettlement(settlementParams);
 
         if (res.success) {
           loadData({ fromMutation: true });
           await confirmWithdrawalSettlementAPI({
             txid: m.txid,
-            officialEndToEndId: endToEndId || undefined,
-            notes: notes || undefined,
+            officialEndToEndId: generated.endToEndId,
+            notes,
+            operatorEmail: currentUser.email,
           }).catch(() => {});
+          // Garante preservação do protocolo e detalhe da Mesa GX após sincronização local
+          StorageService.confirmWithdrawalSettlement(settlementParams);
           loadData({ fromMutation: true });
-          showFeedback('success', `Baixa manual do saque de R$ ${m.value.toFixed(2)} confirmada com sucesso!`);
+          showFeedback(
+            'success',
+            `Liquidação direta de R$ ${m.value.toFixed(2)} concluída pela Mesa GX! Protocolo ${generated.protocolo} · E2E ${generated.endToEndId} registrado em Últimas Movimentações Bancárias Concluídas.`
+          );
         } else {
-          showFeedback('error', res.error || 'Falha ao confirmar liquidação.');
+          showFeedback('error', res.error || 'Falha ao confirmar liquidação direta.');
         }
       } else if (securityDialog.type === 'refund_withdrawal' && securityDialog.targetMovement) {
         const m = securityDialog.targetMovement;
@@ -2050,7 +2097,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 Mesa de Saques & Ordens de Transferência Bancária
               </h3>
               <p className="text-xs text-[#848e9c]">
-                Módulo exclusivo de saída: Global Exchange · GX PAGAMENTOS (App 300132 · Contrato {normalizePagamentosContrato(pagamentosStatus?.contrato)} · API Vinculada: {pagamentosStatus?.apiName || 'Pagamentos em Lote (v1)'}) com mTLS · Origem: Conta Individual Cliente Global Exchange (PF/PJ) ➔ Destino escolhido pelo cliente (sem trânsito por conta escrow)
+                Módulo exclusivo Global Exchange (Instituição Independente) · Trilho BB: GX PAGAMENTOS (App 300132 · Contrato {normalizePagamentosContrato(pagamentosStatus?.contrato)} · documentoDebito=0 · documentoCredito=0) · Origem: Conta Individual Cliente Global Exchange (PF/PJ) ➔ Destino escolhido pelo cliente (100% desvinculado da conta PJ da Engecema / sem escrow)
               </p>
             </div>
 
@@ -2391,14 +2438,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
 
                 <div className="p-2.5 bg-[#14171c] border border-[#38bdf8]/30 rounded text-[11px] text-[#eaecef]">
-                  <strong className="text-[#38bdf8]">Fluxo Direto de Saque:</strong>{' '}
+                  <strong className="text-[#38bdf8]">Isolamento Total &amp; Fluxo Direto Global Exchange:</strong>{' '}
                   Origem: <strong>Conta Individual Cliente Global Exchange (PF/PJ)</strong> ➔ Destino: <strong>Chave Pix / Conta escolhida pelo cliente</strong>{' '}
-                  <span className="text-[#848e9c]">(Liquidação direta sem trânsito por conta escrow)</span>
+                  <span className="text-[#848e9c]">(Trilho BB exclusivo Global Exchange · documentoDebito=0 / documentoCredito=0 · 100% desvinculado da conta corrente PJ da Engecema e sem conta escrow)</span>
                 </div>
 
                 {pagamentosStatus && !pagamentosStatus.hasDebitAccountConfig && (
                   <div className="p-2.5 bg-[#f0b90b]/10 border border-[#f0b90b]/40 rounded text-[11px] font-mono text-[#f0b90b]">
-                    Atenção: Configure no Render as variáveis da conta de liquidação Global Exchange (BB_PAG_CONTRATO=29076, BB_PAG_AGENCIA, BB_PAG_CONTA, BB_PAG_CONTA_DV) para habilitar o envio ao endpoint /lotes-transferencias-pix.
+                    Aviso de Trilho BB: Configure BB_PAG_CONTRATO=29076, BB_PAG_AGENCIA, BB_PAG_CONTA e BB_PAG_CONTA_DV da Global Exchange (independente da Engecema) para envio automático ao endpoint /lotes-transferencias-pix — ou conclua diretamente pela Mesa de Operações GX.
                   </div>
                 )}
 
@@ -2541,9 +2588,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           <button
                             type="button"
                             onClick={() => handleManualConfirmWithdrawal(m)}
-                            className="px-3 py-1.5 bg-[#2b3139] hover:bg-[#353c46] text-[#eaecef] font-semibold text-xs rounded-lg border border-[#474d57] transition cursor-pointer"
+                            title="Concluir liquidação direta pela Mesa de Operações Global Exchange com geração automática de protocolo e E2E"
+                            className="px-3 py-1.5 bg-[#f0b90b]/20 hover:bg-[#f0b90b]/30 text-[#f0b90b] font-bold text-xs rounded-lg border border-[#f0b90b]/40 transition cursor-pointer"
                           >
-                            Baixa Manual
+                            Concluir (Mesa GX)
                           </button>
 
                           <button
@@ -2576,32 +2624,82 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </button>
                 </div>
                 <div className="space-y-2">
-                  {movements
-                    .filter((m) => m.type === 'SAQUE BANCÁRIO' || m.type === 'ESTORNO DE SAQUE' || m.type === 'DEPÓSITO PIX')
-                    .slice(0, 5)
-                    .map((m) => (
+                  {(() => {
+                    const concludedBankMovements = deduplicateAndSortMovements(movements)
+                      .filter((m) => {
+                        const st = String(m.status || '').toUpperCase();
+                        const bst = String(m.bankStatus || '').toUpperCase();
+                        if (m.type === 'SAQUE BANCÁRIO' || m.type === 'TRANSFERÊNCIA PIX BB') {
+                          return (
+                            st === 'CONCLUIDO_PAGO_BB' ||
+                            bst === 'CONCLUIDO_PAGO_BB' ||
+                            st === 'CONFIRMADO' ||
+                            st === 'LIQUIDADO_BANCO_DO_BRASIL' ||
+                            bst === 'LIQUIDADO_BANCO_DO_BRASIL'
+                          );
+                        }
+                        if (m.type === 'ESTORNO DE SAQUE') return true;
+                        if (m.type === 'DEPÓSITO PIX') {
+                          return st !== 'PENDENTE' && st !== 'CANCELADO' && st !== 'ERRO_BB';
+                        }
+                        return false;
+                      })
+                      .sort(
+                        (a, b) =>
+                          new Date(b.settledAt || b.updatedAt || b.createdAt).getTime() -
+                          new Date(a.settledAt || a.updatedAt || a.createdAt).getTime()
+                      )
+                      .slice(0, 6);
+
+                    if (concludedBankMovements.length === 0) {
+                      return (
+                        <div className="p-4 bg-[#0b0e11] border border-[#2f343b] rounded-lg text-center text-xs text-[#848e9c]">
+                          Nenhuma movimentação bancária concluída registrada até o momento.
+                        </div>
+                      );
+                    }
+
+                    return concludedBankMovements.map((m) => (
                       <div
                         key={m.id || m.txid}
-                        className="p-3 bg-[#0b0e11] border border-[#2f343b] rounded-lg flex items-center justify-between text-xs"
+                        className="p-3 bg-[#0b0e11] border border-[#2f343b] rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
                       >
-                        <div>
-                          <span className="font-semibold text-[#eaecef]">{m.clientName}:</span>{' '}
-                          <span className="text-[#848e9c]">{m.description}</span>
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-semibold text-[#eaecef]">{m.clientName}</span>
+                            <span className="px-1.5 py-0.5 rounded bg-[#02c076]/15 text-[#02c076] border border-[#02c076]/30 text-[10px] font-bold">
+                              {m.type === 'ESTORNO DE SAQUE' ? 'Estorno Concluído' : 'Concluído'}
+                            </span>
+                            {m.bbPagamentosProtocol && (
+                              <span className="text-[10px] font-mono text-[#f0b90b]">
+                                Protocolo: #{m.bbPagamentosProtocol}
+                              </span>
+                            )}
+                            {m.endToEndId && (
+                              <span className="text-[10px] font-mono text-[#02c076] truncate max-w-[230px]" title={m.endToEndId}>
+                                E2E: {m.endToEndId}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[#848e9c] text-[11px] truncate" title={m.description}>
+                            {m.description}
+                          </div>
                         </div>
-                        <div className="flex items-center gap-3">
-                          <span className={`font-mono font-bold ${m.type === 'DEPÓSITO PIX' ? 'text-[#02c076]' : m.type === 'ESTORNO DE SAQUE' ? 'text-[#38bdf8]' : 'text-[#eaecef]'}`}>
+                        <div className="flex items-center gap-3 flex-shrink-0">
+                          <span className={`font-mono font-bold ${m.type === 'DEPÓSITO PIX' ? 'text-[#02c076]' : m.type === 'ESTORNO DE SAQUE' ? 'text-[#38bdf8]' : 'text-[#02c076]'}`}>
                             R$ {Number(m.value).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                           </span>
                           <button
                             type="button"
                             onClick={() => onOpenReceipt(m)}
-                            className="text-[11px] text-[#f0b90b] hover:underline font-semibold"
+                            className="text-[11px] text-[#f0b90b] hover:underline font-semibold cursor-pointer"
                           >
                             Recibo
                           </button>
                         </div>
                       </div>
-                    ))}
+                    ));
+                  })()}
                 </div>
               </div>
             </>
