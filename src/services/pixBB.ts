@@ -1449,7 +1449,7 @@ export interface PagamentosStatusResult {
   environment?: 'production' | 'homologation';
   scope: string;
   scopeOmitted?: boolean;
-  contrato: string;
+  contrato?: string;
   numeroContratoPagamento?: number;
   hasAgencia?: boolean;
   hasConta?: boolean;
@@ -1545,13 +1545,10 @@ export async function fetchPagamentosStatusAPI(): Promise<PagamentosStatusResult
     if (!res.ok) return null;
     const data = await parseSafeJson<PagamentosStatusResult>(res);
     if (!data) return null;
-    const normalizedContrato = normalizePagamentosContrato(data.contrato || data.numeroContratoPagamento);
     return {
       ...data,
       operatorName: data.operatorName || 'Global Exchange',
       apiName: data.apiName || 'Pagamentos em Lote (v1)',
-      contrato: normalizedContrato,
-      numeroContratoPagamento: parseInt(normalizedContrato, 10) || 29076,
     };
   } catch {
     return null;
@@ -1577,7 +1574,6 @@ export async function testPagamentosOAuthAPI(): Promise<PagamentosTransferResult
       applicationName: data?.applicationName || 'GX PAGAMENTOS',
       operatorName: data?.operatorName || 'Global Exchange',
       apiName: data?.apiName || 'Pagamentos em Lote (v1)',
-      contrato: normalizePagamentosContrato(data?.contrato),
       oauthUrl: data?.oauthUrl,
       scope: data?.scope || '',
       scopeOmitted: Boolean(data?.scopeOmitted),
@@ -1625,7 +1621,6 @@ export async function executePagamentosPixTransferAPI(params: {
     const exactBbResponse = data?.bbResponse !== undefined ? data.bbResponse : (data || { httpStatus });
     const ok = Boolean(res.ok && data?.success);
 
-    const resolvedContrato = normalizePagamentosContrato(data?.contrato || data?.numeroContratoPagamento);
     const resolvedProtocol = data?.protocolo || data?.bbResponse?.numeroRequisicao ? String(data?.protocolo || data?.bbResponse?.numeroRequisicao) : undefined;
     const resolvedIdentificador =
       data?.identificadorPagamento ||
@@ -1640,13 +1635,12 @@ export async function executePagamentosPixTransferAPI(params: {
           officialEndToEndId: data?.endToEndId || undefined,
           bbPagamentosHttpStatus: httpStatus,
           bbPagamentosResponse: exactBbResponse,
-          bbPagamentosContrato: resolvedContrato,
           bbPagamentosProtocol: resolvedProtocol,
           bbPagamentosIdentificador: resolvedIdentificador ? String(resolvedIdentificador) : undefined,
           bbStateDetail: data?.bbStateDetail,
           codigoEstado: data?.codigoEstado,
           operatorEmail: params.operatorEmail,
-          notes: `Transferência Concluída · Creditado na Conta Destino (Global Exchange · App 300132 · Contrato ${resolvedContrato} · Req ${resolvedProtocol || '—'} · HTTP ${httpStatus}) · Origem: ${data?.origemConta || 'Conta Individual Cliente Global Exchange (PF/PJ)'} -> Destino: ${data?.destinoEscolhido || params.pixKey}`,
+          notes: `Transferência Concluída · Creditado na Conta Destino (Global Exchange · Trilho Pix Direto · Req ${resolvedProtocol || '—'} · HTTP ${httpStatus}) · Origem: ${data?.origemConta || 'Conta Individual Cliente Global Exchange (PF/PJ)'} -> Destino: ${data?.destinoEscolhido || params.pixKey}`,
         });
       } else if (ok && !data?.isRejectedInBB) {
         StorageService.markWithdrawalProcessingInBB({
@@ -1654,12 +1648,11 @@ export async function executePagamentosPixTransferAPI(params: {
           officialEndToEndId: data?.endToEndId || undefined,
           bbPagamentosHttpStatus: httpStatus,
           bbPagamentosResponse: exactBbResponse,
-          bbPagamentosContrato: resolvedContrato,
           bbPagamentosProtocol: resolvedProtocol,
           bbPagamentosIdentificador: resolvedIdentificador ? String(resolvedIdentificador) : undefined,
           bbStateDetail: data?.bbStateDetail || `Processando Lote / Aguardando Liquidação Destino (estadoRequisicao: ${data?.estadoRequisicao ?? '1'})`,
           codigoEstado: data?.codigoEstado,
-          notes: `Processando Lote / Aguardando Liquidação Destino (Global Exchange · App 300132 · Contrato ${resolvedContrato} · Req ${resolvedProtocol || '—'}${resolvedIdentificador ? ` · ID ${resolvedIdentificador}` : ''} · estadoRequisicao: ${data?.estadoRequisicao ?? '1'} · HTTP ${httpStatus})`,
+          notes: `Processando Lote / Aguardando Liquidação Destino (Global Exchange · Trilho Pix Direto · Req ${resolvedProtocol || '—'}${resolvedIdentificador ? ` · ID ${resolvedIdentificador}` : ''} · estadoRequisicao: ${data?.estadoRequisicao ?? '1'} · HTTP ${httpStatus})`,
         });
       } else if (data?.isRejectedInBB || httpStatus >= 400) {
         StorageService.markWithdrawalErrorInBB({
@@ -1667,12 +1660,11 @@ export async function executePagamentosPixTransferAPI(params: {
           errorDetail: data?.rejectionReason || data?.message || `BB HTTP ${httpStatus}`,
           bbPagamentosHttpStatus: httpStatus,
           bbPagamentosResponse: exactBbResponse,
-          bbPagamentosContrato: resolvedContrato,
           bbPagamentosProtocol: resolvedProtocol,
           bbPagamentosIdentificador: resolvedIdentificador ? String(resolvedIdentificador) : undefined,
           bbStateDetail: data?.bbStateDetail || data?.rejectionReason || data?.message,
           codigoEstado: data?.codigoEstado,
-          notes: `Falha/Rejeição BB Pagamentos V1 (Contrato ${resolvedContrato} · HTTP ${httpStatus}): ${data?.rejectionReason || data?.message || 'Erro no lote'}`,
+          notes: `Falha/Rejeição BB Pagamentos V1 (Global Exchange · Trilho Pix Direto · HTTP ${httpStatus}): ${data?.rejectionReason || data?.message || 'Erro no lote'}`,
         });
       }
     }
@@ -1686,8 +1678,6 @@ export async function executePagamentosPixTransferAPI(params: {
       applicationName: data?.applicationName || 'GX PAGAMENTOS',
       operatorName: data?.operatorName || 'Global Exchange',
       apiName: data?.apiName || 'Pagamentos em Lote (v1)',
-      contrato: resolvedContrato,
-      numeroContratoPagamento: parseInt(resolvedContrato, 10) || 29076,
       oauthUrl: data?.oauthUrl,
       endpoint: data?.endpoint,
       requestPayload: data?.requestPayload,
@@ -1747,7 +1737,6 @@ export async function queryPagamentosBatchStatusAPI(params: {
     const httpStatus = Number(data?.httpStatus || res.status || 500);
     const exactBbResponse = data?.bbResponse !== undefined ? data.bbResponse : (data || { httpStatus });
     const ok = Boolean(res.ok && data?.success);
-    const resolvedContrato = normalizePagamentosContrato(data?.contrato || data?.numeroContratoPagamento);
     const resolvedProtocol = data?.protocolo || params.numeroRequisicao || undefined;
     const resolvedIdentificador = data?.identificadorPagamento || params.identificadorPagamento || undefined;
 
@@ -1758,11 +1747,10 @@ export async function queryPagamentosBatchStatusAPI(params: {
           officialEndToEndId: data?.endToEndId || undefined,
           bbPagamentosHttpStatus: httpStatus,
           bbPagamentosResponse: exactBbJsonSafe(exactBbResponse),
-          bbPagamentosContrato: resolvedContrato,
           bbPagamentosProtocol: resolvedProtocol,
           bbPagamentosIdentificador: resolvedIdentificador,
           operatorEmail: params.operatorEmail,
-          notes: `Confirmado via consulta de lote BB (Global Exchange · App 300132 · Contrato ${resolvedContrato} · Req ${resolvedProtocol || '—'}${resolvedIdentificador ? ` · ID ${resolvedIdentificador}` : ''} · HTTP ${httpStatus}) · Liquidação direta sem trânsito por conta escrow`,
+          notes: `Confirmado via consulta de lote BB (Global Exchange · Trilho Pix Direto · Req ${resolvedProtocol || '—'}${resolvedIdentificador ? ` · ID ${resolvedIdentificador}` : ''} · HTTP ${httpStatus}) · Liquidação direta sem trânsito por conta escrow`,
         });
       } else if (data?.isRejectedInBB) {
         StorageService.markWithdrawalErrorInBB({
@@ -1770,10 +1758,9 @@ export async function queryPagamentosBatchStatusAPI(params: {
           errorDetail: data?.rejectionReason || data?.message || `Rejeitado pelo BB (HTTP ${httpStatus})`,
           bbPagamentosHttpStatus: httpStatus,
           bbPagamentosResponse: exactBbJsonSafe(exactBbResponse),
-          bbPagamentosContrato: resolvedContrato,
           bbPagamentosProtocol: resolvedProtocol,
           bbPagamentosIdentificador: resolvedIdentificador,
-          notes: `Rejeição/Devolução confirmada pelo BB (Contrato ${resolvedContrato} · Req ${resolvedProtocol || '—'} · HTTP ${httpStatus}): ${data?.rejectionReason || data?.message}`,
+          notes: `Rejeição/Devolução confirmada pelo BB (Global Exchange · Trilho Pix Direto · Req ${resolvedProtocol || '—'} · HTTP ${httpStatus}): ${data?.rejectionReason || data?.message}`,
         });
       } else if (ok) {
         StorageService.markWithdrawalProcessingInBB({
@@ -1781,10 +1768,9 @@ export async function queryPagamentosBatchStatusAPI(params: {
           officialEndToEndId: data?.endToEndId || undefined,
           bbPagamentosHttpStatus: httpStatus,
           bbPagamentosResponse: exactBbJsonSafe(exactBbResponse),
-          bbPagamentosContrato: resolvedContrato,
           bbPagamentosProtocol: resolvedProtocol,
           bbPagamentosIdentificador: resolvedIdentificador,
-          notes: `Processando Lote BB (Contrato ${resolvedContrato} · Req ${resolvedProtocol || '—'}${resolvedIdentificador ? ` · ID ${resolvedIdentificador}` : ''} · estadoRequisicao: ${data?.estadoRequisicao ?? '—'}${data?.estadoPagamento ? ` · ${data.estadoPagamento}` : ''} · HTTP ${httpStatus})`,
+          notes: `Processando Lote BB (Global Exchange · Trilho Pix Direto · Req ${resolvedProtocol || '—'}${resolvedIdentificador ? ` · ID ${resolvedIdentificador}` : ''} · estadoRequisicao: ${data?.estadoRequisicao ?? '—'}${data?.estadoPagamento ? ` · ${data.estadoPagamento}` : ''} · HTTP ${httpStatus})`,
         });
       }
     }
@@ -1798,10 +1784,10 @@ export async function queryPagamentosBatchStatusAPI(params: {
       applicationName: data?.applicationName || 'GX PAGAMENTOS',
       operatorName: data?.operatorName || 'Global Exchange',
       apiName: data?.apiName || 'Pagamentos em Lote (v1)',
-      contrato: resolvedContrato,
-      numeroContratoPagamento: parseInt(resolvedContrato, 10) || 29076,
       oauthUrl: data?.oauthUrl,
       endpoint: data?.endpoint,
+      respondingUrl: data?.respondingUrl,
+      respondingUrls: data?.respondingUrls,
       batchEndpoint: data?.batchEndpoint,
       transferQueryEndpoint: data?.transferQueryEndpoint,
       queriedEndpoints: data?.queriedEndpoints,

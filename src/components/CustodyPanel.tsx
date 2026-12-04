@@ -2054,7 +2054,7 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
               </div>
 
               <p className="text-[11px] text-[#848e9c] leading-relaxed">
-                ℹ️ <strong>Status Operacional:</strong> O valor foi debitado diretamente da sua conta individual na Global Exchange (sem trânsito por conta escrow) e aguarda liquidação final para o destino escolhido por você via GX PAGAMENTOS (App 300132 · Contrato 29076). Caso não deseje aguardar, você pode cancelar e estornar o valor imediatamente para o seu saldo:
+                ℹ️ <strong>Status Operacional:</strong> O valor foi debitado diretamente da sua conta individual na Global Exchange (sem trânsito por conta escrow) e aguarda liquidação final para o destino escolhido por você via Global Exchange · Trilho Pix Direto. Caso não deseje aguardar, você pode cancelar e estornar o valor imediatamente para o seu saldo:
               </p>
 
               <div className="pt-1 flex items-center justify-between gap-2 flex-wrap text-xs">

@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { Movement } from '../types/exchange';
 import { deduplicateAndSortMovements } from '../services/storage';
-import { normalizePagamentosContrato, PagamentosTransferResult } from '../services/pixBB';
+import { PagamentosTransferResult } from '../services/pixBB';
 import {
   Search,
   RefreshCw,
@@ -117,11 +117,18 @@ function classifyWithdrawalOrder(m: Movement): {
   };
 }
 
+function sanitizeOperationalNote(rawNote?: string): string {
+  return String(rawNote || '')
+    .replace(/\s*·?\s*Contrato\s*\d+/gi, '')
+    .replace(/GX PAGAMENTOS\s*\(App\s*300132\s*\)/gi, 'Global Exchange · Trilho Pix Direto')
+    .replace(/App\s*300132\s*·?/gi, '')
+    .trim();
+}
+
 function resolveDirectFlowMetadata(m: Movement): {
   accountType: string;
   originLabel: string;
   destLabel: string;
-  contrato: string;
 } {
   const docDigits = String(m.clientDocument || '').replace(/\D/g, '');
   const accountType = m.accountType || (docDigits.length === 14 ? 'PJ' : docDigits.length === 11 ? 'PF' : 'PF/PJ');
@@ -136,17 +143,17 @@ function resolveDirectFlowMetadata(m: Movement): {
       : m.bankAgency || m.bankAccount
         ? `Conta BB · Ag ${m.bankAgency || '—'} · Cc ${m.bankAccount || '—'}${m.accountDigit ? `-${m.accountDigit}` : ''}`
         : m.recipient || 'Destino escolhido pelo cliente');
-  const contrato = normalizePagamentosContrato(m.bbPagamentosContrato || m.bbPagamentosConvenio);
-  return { accountType, originLabel, destLabel, contrato };
+  return { accountType, originLabel, destLabel };
 }
 
 function downloadMovementReceiptFile(m: Movement): void {
   const classified = classifyWithdrawalOrder(m);
   const flow = resolveDirectFlowMetadata(m);
+  const cleanNote = sanitizeOperationalNote(m.note);
 
   const lines = [
     '====================================================================',
-    `GLOBAL EXCHANGE (GX) · MESA DE LIQUIDAÇÃO INDEPENDENTE (CONTRATO ${flow.contrato})`,
+    'GLOBAL EXCHANGE · TRILHO PIX DIRETO · MESA DE LIQUIDAÇÃO INDEPENDENTE',
     'TRILHO TECNOLÓGICO: API BANCO DO BRASIL · PAGAMENTOS EM LOTE (V1) / MESA GX',
     'ISOLAMENTO: 100% DESVINCULADO DA CONTA PJ ENGECEMA (documentoDebito=0 / documentoCredito=0 · SEM ESCROW)',
     '====================================================================',
@@ -162,12 +169,12 @@ function downloadMovementReceiptFile(m: Movement): void {
     m.refundedAt ? `Estornado em:      ${new Date(m.refundedAt).toLocaleString('pt-BR')}` : '',
     m.endToEndId ? `EndToEnd ID (E2E): ${m.endToEndId}` : '',
     m.bbPagamentosProtocol ? `Protocolo GX/BB:   ${m.bbPagamentosProtocol}` : '',
-    `Contrato BB Pag:   ${flow.contrato}`,
+    'Trilho Bancário:   Global Exchange · Trilho Pix Direto',
     m.bbPagamentosHttpStatus ? `HTTP Retorno BB:   ${m.bbPagamentosHttpStatus}` : '',
     m.bbPagamentosRespondingUrl ? `URL HTTP 200 BB:   ${m.bbPagamentosRespondingUrl}` : '',
     m.bbStateDetail ? `Estado Real BB:    ${m.bbStateDetail}` : '',
     `Descrição:         ${m.description || '—'}`,
-    m.note ? `Observação:        ${m.note}` : '',
+    cleanNote ? `Observação:        ${cleanNote}` : '',
     m.errorDetail ? `Detalhe do Erro:   ${m.errorDetail}` : '',
     m.bbPagamentosResponse
       ? `\nRetorno API BB:\n${typeof m.bbPagamentosResponse === 'string' ? m.bbPagamentosResponse : JSON.stringify(m.bbPagamentosResponse, null, 2)}`
@@ -346,7 +353,7 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
     <div className="space-y-4">
       <div className="bg-[#0b0e11] border border-[#38bdf8]/30 rounded-xl px-4 py-2.5 text-[11px] text-[#eaecef] flex flex-wrap items-center justify-between gap-2">
         <span>
-          <strong className="text-[#f0b90b]">Global Exchange (Instituição Independente · App 300132 · Contrato 29076 · Doc Débito/Crédito: 0)</strong>
+          <strong className="text-[#f0b90b]">Global Exchange · Trilho Pix Direto (Instituição Independente · Doc Débito/Crédito: 0)</strong>
           {' · '}
           Origem: <strong>Conta Individual Cliente Global Exchange (PF/PJ)</strong> ➔ Destino: <strong>Chave Pix / Conta escolhida pelo cliente</strong>
         </span>
@@ -392,7 +399,7 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
                     : 'Processando Lote / Aguardando Liquidação Destino'}
               </span>
               <span className="font-bold text-xs text-[#eaecef]">
-                Retorno Banco do Brasil · Consulta Lote V1 (Contrato {normalizePagamentosContrato(activeQueryResult.contrato)})
+                Retorno Banco do Brasil · Consulta Lote V1 · Global Exchange · Trilho Pix Direto
               </span>
             </div>
 
@@ -441,63 +448,36 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
             </div>
           )}
 
-          {/* URL(s) que responderam HTTP 200 */}
-          {Array.isArray(activeQueryResult.respondingUrls) && activeQueryResult.respondingUrls.length > 0 ? (
-            <div className="p-2.5 bg-[#02c076]/10 border border-[#02c076]/40 rounded-lg space-y-1 text-[11px] font-mono">
-              <span className="text-[10px] font-bold uppercase text-[#02c076] block">
-                URL(s) Oficial(is) que Responderam HTTP 200 no Gateway BB:
-              </span>
-              {activeQueryResult.respondingUrls.map((ru, idx) => (
-                <div key={`${ru.url}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 text-[#eaecef] break-all">
-                  <span>
-                    <strong className="text-[#02c076] mr-1.5">[{ru.tipo}]</strong>
-                    {ru.url}
-                  </span>
-                  <span className="px-1.5 py-0.5 rounded bg-[#02c076] text-black font-bold text-[10px]">
-                    HTTP {ru.httpStatus}
-                  </span>
-                </div>
-              ))}
-            </div>
-          ) : activeQueryResult.respondingUrl ? (
-            <div className="p-2.5 bg-[#02c076]/10 border border-[#02c076]/40 rounded-lg text-[11px] font-mono text-[#eaecef] break-all">
-              <strong className="text-[#02c076] mr-1.5">URL HTTP 200:</strong>
-              {activeQueryResult.respondingUrl}
-            </div>
-          ) : null}
+          {/* Endpoint oficial consultado: exibir exclusivamente GET [LOTE_SOLICITACAO] */}
+          {(() => {
+            const rawEndpoints = Array.isArray(activeQueryResult.queriedEndpoints)
+              ? activeQueryResult.queriedEndpoints
+              : [];
+            const loteEp =
+              rawEndpoints.find((ep) => ep.tipo === 'LOTE_SOLICITACAO') ||
+              (Array.isArray(activeQueryResult.respondingUrls)
+                ? activeQueryResult.respondingUrls.find((ru) => ru.tipo === 'LOTE_SOLICITACAO')
+                : undefined);
+            const displayUrl =
+              loteEp?.url || activeQueryResult.respondingUrl || activeQueryResult.batchEndpoint || activeQueryResult.endpoint;
+            const displayHttp = loteEp?.httpStatus ?? activeQueryResult.httpStatus;
 
-          {/* Todas as URLs testadas na consulta resiliente */}
-          <div className="space-y-1.5 text-[11px] font-mono">
-            {Array.isArray(activeQueryResult.queriedEndpoints) && activeQueryResult.queriedEndpoints.length > 0 ? (
-              activeQueryResult.queriedEndpoints.map((ep, idx) => (
-                <div
-                  key={`${ep.url}-${idx}`}
-                  className={`bg-[#0b0e11] border rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 ${
-                    ep.httpStatus >= 200 && ep.httpStatus < 300 ? 'border-[#02c076]/40' : 'border-[#2f343b]'
+            if (!displayUrl) return null;
+
+            const is2xx = displayHttp >= 200 && displayHttp < 300;
+            return (
+              <div className="bg-[#0b0e11] border border-[#02c076]/40 rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
+                <span className="text-[#eaecef] break-all">{displayUrl}</span>
+                <span
+                  className={`px-2 py-0.5 rounded font-bold text-[10px] ${
+                    is2xx ? 'bg-[#02c076]/20 text-[#02c076] border border-[#02c076]/40' : 'bg-[#cf304a]/20 text-[#cf304a]'
                   }`}
                 >
-                  <div className="break-all text-[#eaecef]">
-                    <span className="text-[#38bdf8] font-bold mr-2">GET [{ep.tipo}]</span>
-                    <span>{ep.url}</span>
-                  </div>
-                  <span
-                    className={`px-1.5 py-0.5 rounded font-bold text-[10px] ${
-                      ep.httpStatus >= 200 && ep.httpStatus < 300
-                        ? 'bg-[#02c076]/20 text-[#02c076]'
-                        : 'bg-[#cf304a]/20 text-[#cf304a]'
-                    }`}
-                  >
-                    HTTP {ep.httpStatus}
-                  </span>
-                </div>
-              ))
-            ) : activeQueryResult.endpoint ? (
-              <div className="bg-[#0b0e11] border border-[#2f343b] rounded-lg px-3 py-2 break-all text-[#eaecef]">
-                <span className="text-[#38bdf8] font-bold mr-2">URL Consultada:</span>
-                <span>{activeQueryResult.endpoint}</span>
+                  GET [LOTE_SOLICITACAO] HTTP {displayHttp}
+                </span>
               </div>
-            ) : null}
-          </div>
+            );
+          })()}
 
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px] font-mono">
             <div className="bg-[#0b0e11] border border-[#2f343b] rounded p-2">
@@ -563,7 +543,7 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
             type="text"
             value={manualIdentificador}
             onChange={(e) => setManualIdentificador(e.target.value)}
-            placeholder="Identificador Pagamento (ex: 97997837029076000)"
+            placeholder="Identificador Pagamento (ex: 97997837000000000)"
             className="flex-1 px-3 py-1.5 bg-[#1e2329] border border-[#2f343b] focus:border-[#38bdf8] rounded-lg text-xs font-mono text-[#eaecef] placeholder-[#848e9c] outline-none"
           />
           <button
@@ -788,7 +768,7 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
                           })}
                         </div>
                         <div className="text-[10px] text-[#848e9c]">
-                          Contrato {flow.contrato}
+                          Global Exchange · Trilho Pix Direto
                         </div>
                       </td>
 
@@ -826,8 +806,11 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
                           </div>
                         )}
                         {m.note && (
-                          <div className="text-[10px] text-[#848e9c] mt-1 max-w-[200px] line-clamp-2" title={m.note}>
-                            {m.note}
+                          <div
+                            className="text-[10px] text-[#848e9c] mt-1 max-w-[200px] line-clamp-2"
+                            title={sanitizeOperationalNote(m.note)}
+                          >
+                            {sanitizeOperationalNote(m.note)}
                           </div>
                         )}
                       </td>

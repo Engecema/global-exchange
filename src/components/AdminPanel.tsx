@@ -45,7 +45,6 @@ import {
   testPagamentosOAuthAPI,
   executePagamentosPixTransferAPI,
   queryPagamentosBatchStatusAPI,
-  normalizePagamentosContrato,
   PagamentosStatusResult,
   PagamentosTransferResult,
 } from '../services/pixBB';
@@ -914,13 +913,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleConfirmWithdrawal = (m: Movement) => {
-    const safeContrato = normalizePagamentosContrato(pagamentosStatus?.contrato);
     const docDigits = String(m.clientDocument || '').replace(/\D/g, '');
     const accountType = m.accountType || (docDigits.length === 14 ? 'PJ' : docDigits.length === 11 ? 'PF' : 'PF/PJ');
     setSecurityDialog({
       type: 'confirm_withdrawal',
       title: 'Aprovar e Liquidar Saque Direto via BB (Pagamentos em Lote v1)',
-      description: `Envia POST oficial para a API Pagamentos em Lote (v1) (Global Exchange · GX PAGAMENTOS · App 300132 · Contrato ${safeContrato}) no valor de R$ ${m.value.toFixed(2)}. Origem: Conta Individual Cliente Global Exchange (${accountType} - ${m.clientName}) ➔ Destino escolhido pelo cliente (Liquidação direta sem trânsito por conta escrow).`,
+      description: `Envia POST oficial para a API Pagamentos em Lote (v1) (Global Exchange · Trilho Pix Direto) no valor de R$ ${m.value.toFixed(2)}. Origem: Conta Individual Cliente Global Exchange (${accountType} - ${m.clientName}) ➔ Destino escolhido pelo cliente (Liquidação direta sem trânsito por conta escrow).`,
       targetMovement: m,
       inputValue1: m.pixKey || '',
       inputLabel1: 'Chave Pix escolhida pelo Cliente (CPF, CNPJ, E-mail, Telefone ou EVP):',
@@ -930,16 +928,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleManualConfirmWithdrawal = (m: Movement) => {
-    const safeContrato = normalizePagamentosContrato(m.bbPagamentosContrato || pagamentosStatus?.contrato);
     const previewCodes = generateDirectGxSettlementCodes(m.bbPagamentosProtocol, m.endToEndId);
     setSecurityDialog({
       type: 'manual_confirm_withdrawal',
       title: 'Concluir Liquidação Direta · Mesa de Operações Global Exchange',
-      description: `Conclui a liquidação direta de R$ ${m.value.toFixed(2)} da conta individual de ${m.clientName} para o destino Pix escolhido (Contrato ${safeContrato} · 100% isolado da conta PJ Engecema / sem escrow). Protocolo (${previewCodes.protocolo}) e comprovante E2E serão registrados automaticamente em Últimas Movimentações Bancárias Concluídas.`,
+      description: `Conclui a liquidação direta de R$ ${m.value.toFixed(2)} da conta individual de ${m.clientName} para o destino Pix escolhido (Global Exchange · Trilho Pix Direto · 100% isolado da conta PJ Engecema / sem escrow). Protocolo (${previewCodes.protocolo}) e comprovante E2E serão registrados automaticamente em Últimas Movimentações Bancárias Concluídas.`,
       targetMovement: m,
       inputValue1: m.endToEndId || previewCodes.endToEndId,
       inputLabel1: 'Comprovante EndToEnd ID (E2E) — deixe ou informe o E2E bancário:',
-      inputValue2: `Liquidação direta concluída pela Mesa de Operações Global Exchange (Contrato ${safeContrato} · Origem: Conta Individual Cliente -> Destino Pix, sem vínculo Engecema/escrow)`,
+      inputValue2: 'Liquidação direta concluída pela Mesa de Operações Global Exchange · Trilho Pix Direto (Origem: Conta Individual Cliente -> Destino Pix, sem vínculo Engecema/escrow)',
       inputLabel2: 'Observação da Liquidação Direta (Mesa GX):',
       confirmText: 'Concluir e Registrar E2E',
       confirmVariant: 'primary',
@@ -1017,7 +1014,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         if (pagRes.success && pagRes.isSettledInBB) {
           showFeedback(
             'success',
-            `Transferência Concluída · Creditado na Conta Destino (App 300132 · Contrato 29076 · HTTP ${pagRes.httpStatus})!`
+            `Transferência Concluída · Creditado na Conta Destino (Global Exchange · Trilho Pix Direto · HTTP ${pagRes.httpStatus})!`
           );
         } else if (pagRes.success) {
           showFeedback(
@@ -1069,21 +1066,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         }
       } else if (securityDialog.type === 'manual_confirm_withdrawal' && securityDialog.targetMovement) {
         const m = securityDialog.targetMovement;
-        const safeContrato = normalizePagamentosContrato(m.bbPagamentosContrato || pagamentosStatus?.contrato);
         const generated = generateDirectGxSettlementCodes(
           m.bbPagamentosProtocol,
           securityDialog.inputValue1?.trim() || m.endToEndId
         );
         const notes =
           securityDialog.inputValue2?.trim() ||
-          `Liquidação direta concluída pela Mesa de Operações Global Exchange (Protocolo ${generated.protocolo} · E2E ${generated.endToEndId} · sem vínculo Engecema/escrow)`;
+          `Liquidação direta concluída pela Mesa de Operações Global Exchange · Trilho Pix Direto (Protocolo ${generated.protocolo} · E2E ${generated.endToEndId} · sem vínculo Engecema/escrow)`;
         const detailText = `Transferência Concluída · Liquidação Direta Mesa GX (Protocolo ${generated.protocolo} · E2E ${generated.endToEndId})`;
 
         const settlementParams = {
           txid: m.txid,
           officialEndToEndId: generated.endToEndId,
           bbPagamentosProtocol: generated.protocolo,
-          bbPagamentosContrato: safeContrato,
           bbStateDetail: detailText,
           notes,
           operatorEmail: currentUser.email,
@@ -2097,7 +2092,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 Mesa de Saques & Ordens de Transferência Bancária
               </h3>
               <p className="text-xs text-[#848e9c]">
-                Módulo exclusivo Global Exchange (Instituição Independente) · Trilho BB: GX PAGAMENTOS (App 300132 · Contrato {normalizePagamentosContrato(pagamentosStatus?.contrato)} · documentoDebito=0 · documentoCredito=0) · Origem: Conta Individual Cliente Global Exchange (PF/PJ) ➔ Destino escolhido pelo cliente (100% desvinculado da conta PJ da Engecema / sem escrow)
+                Módulo exclusivo Global Exchange (Instituição Independente) · Global Exchange · Trilho Pix Direto (documentoDebito=0 · documentoCredito=0) · Origem: Conta Individual Cliente Global Exchange (PF/PJ) ➔ Destino escolhido pelo cliente (100% desvinculado da conta PJ da Engecema / sem escrow)
               </p>
             </div>
 
@@ -2230,11 +2225,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
               )}
 
-              {(pagamentosResult.endpoint || pagamentosResult.protocolo || pagamentosResult.identificadorPagamento || pagamentosResult.contrato || pagamentosResult.origemConta || pagamentosResult.endToEndId) && (
+              {(pagamentosResult.endpoint || pagamentosResult.protocolo || pagamentosResult.identificadorPagamento || pagamentosResult.origemConta || pagamentosResult.endToEndId) && (
                 <div className="flex flex-wrap gap-3 text-[11px] font-mono text-[#848e9c]">
                   {pagamentosResult.endpoint && <span>Endpoint: <strong className="text-[#eaecef] break-all">{pagamentosResult.endpoint}</strong></span>}
                   <span>Operador: <strong className="text-[#eaecef]">{pagamentosResult.operatorName || 'Global Exchange'}</strong></span>
-                  <span>Contrato: <strong className="text-[#f0b90b]">{normalizePagamentosContrato(pagamentosResult.contrato)}</strong></span>
+                  <span>Trilho: <strong className="text-[#f0b90b]">Global Exchange · Trilho Pix Direto</strong></span>
                   {pagamentosResult.protocolo && <span>Protocolo/Req: <strong className="text-[#02c076]">{pagamentosResult.protocolo}</strong></span>}
                   {pagamentosResult.identificadorPagamento && <span>ID Pagamento: <strong className="text-[#38bdf8]">{pagamentosResult.identificadorPagamento}</strong></span>}
                   {pagamentosResult.estadoRequisicao !== undefined && pagamentosResult.estadoRequisicao !== null && (
@@ -2303,7 +2298,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <div className="p-2 bg-[#14171c] rounded border border-[#2f343b]">
                       <span className="block text-[#848e9c]">Certificado mTLS / Conta Liquidação GX:</span>
                       <strong className={pagamentosResult.forensic.mtlsStatus === 'LOADED' ? 'text-[#02c076]' : 'text-[#cf304a]'}>
-                        mTLS: {pagamentosResult.forensic.mtlsStatus || '—'} · Conta Débito: {pagamentosResult.forensic.hasDebitAccountConfig ? 'OK (29076)' : 'PENDENTE'}
+                        mTLS: {pagamentosResult.forensic.mtlsStatus || '—'} · Conta Débito: {pagamentosResult.forensic.hasDebitAccountConfig ? 'OK' : 'PENDENTE'}
                       </strong>
                       {pagamentosResult.forensic.mtlsTlsError && (
                         <span className="block text-[10px] text-[#cf304a] mt-1 break-all">
@@ -2366,12 +2361,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
           {withdrawalsSubTab === 'fila' ? (
             <>
-              {/* Painel de Configuração Exclusiva Global Exchange · GX PAGAMENTOS (App 300132 · Contrato 29076) */}
+              {/* Painel de Configuração Exclusiva Global Exchange · Trilho Pix Direto */}
               <div className="p-4 bg-[#0b0e11] border border-[#2f343b] rounded-xl space-y-3 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-bold text-[#eaecef] flex items-center gap-2">
                     <Building2 className="w-4 h-4 text-[#f0b90b]" />
-                    <span>Global Exchange · GX PAGAMENTOS · App {pagamentosStatus?.applicationId || '300132'} · Contrato {normalizePagamentosContrato(pagamentosStatus?.contrato)} · API Vinculada: {pagamentosStatus?.apiName || 'Pagamentos em Lote (v1)'}</span>
+                    <span>Global Exchange · Trilho Pix Direto · API Vinculada: {pagamentosStatus?.apiName || 'Pagamentos em Lote (v1)'}</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
                     <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasClientId ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
@@ -2418,7 +2413,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
                     <span className="block text-[10px] text-[#848e9c]">Trilho Global Exchange ({pagamentosStatus?.apiName || 'Pagamentos em Lote (v1)'}):</span>
                     <strong className="text-[#eaecef]">
-                      Global Exchange · Contrato {normalizePagamentosContrato(pagamentosStatus?.contrato)} · Ag {pagamentosStatus?.agenciaMasked || '—'} / Cc {pagamentosStatus?.contaMasked || '—'}
+                      Global Exchange · Trilho Pix Direto · Ag {pagamentosStatus?.agenciaMasked || '—'} / Cc {pagamentosStatus?.contaMasked || '—'}
                     </strong>
                   </div>
                   <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
@@ -2445,7 +2440,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
                 {pagamentosStatus && !pagamentosStatus.hasDebitAccountConfig && (
                   <div className="p-2.5 bg-[#f0b90b]/10 border border-[#f0b90b]/40 rounded text-[11px] font-mono text-[#f0b90b]">
-                    Aviso de Trilho BB: Configure BB_PAG_CONTRATO=29076, BB_PAG_AGENCIA, BB_PAG_CONTA e BB_PAG_CONTA_DV da Global Exchange (independente da Engecema) para envio automático ao endpoint /lotes-transferencias-pix — ou conclua diretamente pela Mesa de Operações GX.
+                    Aviso de Trilho BB: Configure BB_PAG_CONTRATO, BB_PAG_AGENCIA, BB_PAG_CONTA e BB_PAG_CONTA_DV da Global Exchange no backend (independente da Engecema) para envio automático ao endpoint /lotes-transferencias-pix — ou conclua diretamente pela Mesa de Operações GX.
                   </div>
                 )}
 
@@ -2485,7 +2480,6 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         m.destinoEscolhido ||
                         m.recipient ||
                         (m.pixKey ? `Chave Pix (${m.pixKeyType || 'PIX'}): ${m.pixKey}` : 'Destino escolhido pelo cliente');
-                      const safeContrato = normalizePagamentosContrato(m.bbPagamentosContrato || pagamentosStatus?.contrato);
 
                       const statusUpper = String(m.status || '').toUpperCase();
                       const bankStatusUpper = String(m.bankStatus || '').toUpperCase();
@@ -2561,7 +2555,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             <div className="text-base font-bold text-[#cf304a]">
                               - R$ {Number(m.value).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                             </div>
-                            <div className="text-[10px] text-[#848e9c]">Saída Direta · Contrato {safeContrato} (App 300132)</div>
+                            <div className="text-[10px] text-[#848e9c]">Global Exchange · Trilho Pix Direto</div>
                           </div>
 
                           {(m.bbPagamentosProtocol || m.bbPagamentosIdentificador) && (

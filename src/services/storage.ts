@@ -2648,7 +2648,7 @@ export const StorageService = {
       accountDigit: params.accountDigit,
       errorDetail: params.errorDetail,
       note: isDirectLiquidated
-        ? `Liquidado diretamente via Global Exchange · GX PAGAMENTOS (App 300132 · Contrato 29076) sem trânsito por conta escrow`
+        ? `Liquidado diretamente via Global Exchange · Trilho Pix Direto sem trânsito por conta escrow`
         : `Origem: ${origemConta} -> Destino: ${destDesc} (Liquidação direta Global Exchange sem trânsito por conta escrow)`,
     });
 
@@ -2806,7 +2806,7 @@ export const StorageService = {
       mov.errorDetail = undefined;
       mov.settledAt = mov.settledAt || nowIso;
       mov.updatedAt = nowIso;
-      mov.note = params.notes || `Transferência Concluída · Creditado na Conta Destino (${params.operatorEmail || 'Global Exchange'} · GX PAGAMENTOS App 300132 · Contrato 29076)`;
+      mov.note = params.notes || `Transferência Concluída · Creditado na Conta Destino (${params.operatorEmail || 'Global Exchange'} · Global Exchange · Trilho Pix Direto)`;
 
       SupabaseBridge.touchFrontendMutation();
       movements[movIndex] = mov;
