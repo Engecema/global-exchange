@@ -836,14 +836,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
   const handleConfirmWithdrawal = (m: Movement) => {
     const safeContrato = normalizePagamentosContrato(pagamentosStatus?.contrato);
-    const safeCnpj = pagamentosStatus?.companyCnpj || '05368602000110';
+    const docDigits = String(m.clientDocument || '').replace(/\D/g, '');
+    const accountType = m.accountType || (docDigits.length === 14 ? 'PJ' : docDigits.length === 11 ? 'PF' : 'PF/PJ');
     setSecurityDialog({
       type: 'confirm_withdrawal',
-      title: 'Aprovar e Liquidar Saque via BB (Pagamentos em Lote (v1))',
-      description: `Envia POST oficial para a API Pagamentos em Lote (v1) (GX PAGAMENTOS · App 300132 · Contrato ${safeContrato} · CNPJ ${safeCnpj}) no valor de R$ ${m.value.toFixed(2)} para ${m.clientName}.`,
+      title: 'Aprovar e Liquidar Saque Direto via BB (Pagamentos em Lote v1)',
+      description: `Envia POST oficial para a API Pagamentos em Lote (v1) (Global Exchange · GX PAGAMENTOS · App 300132 · Contrato ${safeContrato}) no valor de R$ ${m.value.toFixed(2)}. Origem: Conta Individual Cliente Global Exchange (${accountType} - ${m.clientName}) ➔ Destino escolhido pelo cliente (Liquidação direta sem trânsito por conta escrow).`,
       targetMovement: m,
       inputValue1: m.pixKey || '',
-      inputLabel1: 'Chave Pix do Favorecido (CPF, CNPJ, E-mail, Telefone ou EVP):',
+      inputLabel1: 'Chave Pix escolhida pelo Cliente (CPF, CNPJ, E-mail, Telefone ou EVP):',
       confirmText: 'Enviar Transferência BB (Lote V1)',
       confirmVariant: 'primary',
     });
@@ -908,6 +909,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       } else if (securityDialog.type === 'confirm_withdrawal' && securityDialog.targetMovement) {
         const m = securityDialog.targetMovement;
         const pixKeyToUse = (securityDialog.inputValue1 || m.pixKey || '').trim();
+        const matchedClient = clients.find(
+          (c) =>
+            (m.clientEmail && c.email?.toLowerCase() === m.clientEmail.toLowerCase()) ||
+            (m.clientId && c.id === m.clientId)
+        );
 
         const pagRes = await executePagamentosPixTransferAPI({
           txid: m.txid,
@@ -915,6 +921,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           pixKey: pixKeyToUse,
           pixKeyType: m.pixKeyType,
           recipientName: m.clientName,
+          clientId: m.clientId || matchedClient?.id,
+          clientEmail: m.clientEmail,
+          clientName: m.clientName,
+          clientDocument: m.clientDocument || matchedClient?.document,
+          accountType: m.accountType,
           description: m.description,
           operatorEmail: currentUser.email,
         });
@@ -1945,7 +1956,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 Mesa de Saques & Ordens de Transferência Bancária
               </h3>
               <p className="text-xs text-[#848e9c]">
-                Módulo exclusivo de saída: GX PAGAMENTOS (App 300132 · API Vinculada: {pagamentosStatus?.apiName || 'Pagamentos em Lote (v1)'}) com mTLS
+                Módulo exclusivo de saída: Global Exchange · GX PAGAMENTOS (App 300132 · Contrato {normalizePagamentosContrato(pagamentosStatus?.contrato)} · API Vinculada: {pagamentosStatus?.apiName || 'Pagamentos em Lote (v1)'}) com mTLS · Origem: Conta Individual Cliente Global Exchange (PF/PJ) ➔ Destino escolhido pelo cliente (sem trânsito por conta escrow)
               </p>
             </div>
 
@@ -2047,12 +2058,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
               <div className="text-[11px] text-[#eaecef]">{pagamentosResult.message}</div>
 
-              {(pagamentosResult.endpoint || pagamentosResult.protocolo || pagamentosResult.contrato) && (
+              {(pagamentosResult.endpoint || pagamentosResult.protocolo || pagamentosResult.contrato || pagamentosResult.origemConta) && (
                 <div className="flex flex-wrap gap-3 text-[11px] font-mono text-[#848e9c]">
                   {pagamentosResult.endpoint && <span>Endpoint: <strong className="text-[#eaecef]">{pagamentosResult.endpoint}</strong></span>}
+                  <span>Operador: <strong className="text-[#eaecef]">{pagamentosResult.operatorName || 'Global Exchange'}</strong></span>
                   <span>Contrato: <strong className="text-[#f0b90b]">{normalizePagamentosContrato(pagamentosResult.contrato)}</strong></span>
-                  <span>CNPJ Engecema: <strong className="text-[#eaecef]">{pagamentosResult.companyCnpj || '05368602000110'}</strong></span>
                   {pagamentosResult.protocolo && <span>Protocolo/Req: <strong className="text-[#02c076]">{pagamentosResult.protocolo}</strong></span>}
+                  {pagamentosResult.origemConta && <span>Origem: <strong className="text-[#38bdf8]">{pagamentosResult.origemConta}</strong></span>}
+                  {pagamentosResult.destinoEscolhido && <span>Destino: <strong className="text-[#02c076]">{pagamentosResult.destinoEscolhido}</strong></span>}
                 </div>
               )}
 
@@ -2103,9 +2116,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <strong className="text-[#38bdf8] break-all">{pagamentosResult.forensic.scopeConfigured || '(omitido — padrão App 300132)'}</strong>
                     </div>
                     <div className="p-2 bg-[#14171c] rounded border border-[#2f343b]">
-                      <span className="block text-[#848e9c]">Certificado mTLS / CNPJ Match:</span>
+                      <span className="block text-[#848e9c]">Certificado mTLS / Conta Liquidação GX:</span>
                       <strong className={pagamentosResult.forensic.mtlsStatus === 'LOADED' ? 'text-[#02c076]' : 'text-[#cf304a]'}>
-                        {pagamentosResult.forensic.mtlsStatus || '—'} · CNPJ: {pagamentosResult.forensic.mtlsCertCnpjMatch === true ? 'OK (05368602000110)' : pagamentosResult.forensic.mtlsCertCnpjMatch === false ? 'DIVERGENTE' : 'N/A'}
+                        mTLS: {pagamentosResult.forensic.mtlsStatus || '—'} · Conta Débito: {pagamentosResult.forensic.hasDebitAccountConfig ? 'OK (29067)' : 'PENDENTE'}
                       </strong>
                       {pagamentosResult.forensic.mtlsTlsError && (
                         <span className="block text-[10px] text-[#cf304a] mt-1 break-all">
@@ -2168,12 +2181,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
           {withdrawalsSubTab === 'fila' ? (
             <>
-              {/* Painel de Configuração Exclusiva GX PAGAMENTOS (App 300132) */}
+              {/* Painel de Configuração Exclusiva Global Exchange · GX PAGAMENTOS (App 300132 · Contrato 29067) */}
               <div className="p-4 bg-[#0b0e11] border border-[#2f343b] rounded-xl space-y-3 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-bold text-[#eaecef] flex items-center gap-2">
                     <Building2 className="w-4 h-4 text-[#f0b90b]" />
-                    <span>GX PAGAMENTOS · App {pagamentosStatus?.applicationId || '300132'} · Contrato {normalizePagamentosContrato(pagamentosStatus?.contrato)} · API Vinculada: {pagamentosStatus?.apiName || 'Pagamentos em Lote (v1)'}</span>
+                    <span>Global Exchange · GX PAGAMENTOS · App {pagamentosStatus?.applicationId || '300132'} · Contrato {normalizePagamentosContrato(pagamentosStatus?.contrato)} · API Vinculada: {pagamentosStatus?.apiName || 'Pagamentos em Lote (v1)'}</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
                     <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasClientId ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
@@ -2184,6 +2197,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </span>
                     <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasGwAppKey ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
                       BB_PAG_GW_APP_KEY: {pagamentosStatus?.hasGwAppKey ? 'OK' : 'AUSENTE'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasAgencia ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
+                      BB_PAG_AGENCIA: {pagamentosStatus?.hasAgencia ? 'OK' : 'AUSENTE'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasConta ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
+                      BB_PAG_CONTA: {pagamentosStatus?.hasConta ? 'OK' : 'AUSENTE'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasContaDv ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
+                      BB_PAG_CONTA_DV: {pagamentosStatus?.hasContaDv ? 'OK' : 'AUSENTE'}
                     </span>
                     {(() => {
                       const pagIsHomolog = pagamentosStatus?.environment === 'homologation';
@@ -2209,9 +2231,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] font-mono text-[#848e9c]">
                   <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
-                    <span className="block text-[10px] text-[#848e9c]">Identificação Engecema ({pagamentosStatus?.apiName || 'Pagamentos em Lote (v1)'}):</span>
+                    <span className="block text-[10px] text-[#848e9c]">Trilho Global Exchange ({pagamentosStatus?.apiName || 'Pagamentos em Lote (v1)'}):</span>
                     <strong className="text-[#eaecef]">
-                      CNPJ {pagamentosStatus?.companyCnpj || '05368602000110'} · Contrato {normalizePagamentosContrato(pagamentosStatus?.contrato)}
+                      Global Exchange · Contrato {normalizePagamentosContrato(pagamentosStatus?.contrato)} · Ag {pagamentosStatus?.agenciaMasked || '—'} / Cc {pagamentosStatus?.contaMasked || '—'}
                     </strong>
                   </div>
                   <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
@@ -2229,6 +2251,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </strong>
                   </div>
                 </div>
+
+                <div className="p-2.5 bg-[#14171c] border border-[#38bdf8]/30 rounded text-[11px] text-[#eaecef]">
+                  <strong className="text-[#38bdf8]">Fluxo Direto de Saque:</strong>{' '}
+                  Origem: <strong>Conta Individual Cliente Global Exchange (PF/PJ)</strong> ➔ Destino: <strong>Chave Pix / Conta escolhida pelo cliente</strong>{' '}
+                  <span className="text-[#848e9c]">(Liquidação direta sem trânsito por conta escrow)</span>
+                </div>
+
+                {pagamentosStatus && !pagamentosStatus.hasDebitAccountConfig && (
+                  <div className="p-2.5 bg-[#f0b90b]/10 border border-[#f0b90b]/40 rounded text-[11px] font-mono text-[#f0b90b]">
+                    Atenção: Configure no Render as variáveis da conta de liquidação Global Exchange (BB_PAG_CONTRATO=29067, BB_PAG_AGENCIA, BB_PAG_CONTA, BB_PAG_CONTA_DV) para habilitar o envio ao endpoint /lotes-transferencias-pix.
+                  </div>
+                )}
+
                 {pagamentosStatus?.environment !== 'homologation' && pagamentosStatus?.mtlsTlsError && (
                   <div className="p-2 bg-[#cf304a]/10 border border-[#cf304a]/30 rounded text-[11px] font-mono text-[#cf304a] break-all">
                     Diagnóstico TLS (e-CNPJ A1): {pagamentosStatus.mtlsTlsError}
@@ -2249,23 +2284,49 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </div>
                 ) : (
                   <div className="space-y-2.5">
-                    {pendingWithdrawals.map((m) => (
+                    {pendingWithdrawals.map((m) => {
+                      const matchedClient = clients.find(
+                        (c) =>
+                          (m.clientEmail && c.email?.toLowerCase() === m.clientEmail.toLowerCase()) ||
+                          (m.clientId && c.id === m.clientId)
+                      );
+                      const doc = m.clientDocument || matchedClient?.document || '';
+                      const docDigits = String(doc).replace(/\D/g, '');
+                      const accType = m.accountType || (docDigits.length === 14 ? 'PJ' : docDigits.length === 11 ? 'PF' : 'PF/PJ');
+                      const originText =
+                        m.origemConta ||
+                        `Conta Individual Cliente Global Exchange (${accType} - ${m.clientName || m.clientEmail}${doc ? ` · ${doc}` : ''})`;
+                      const destText =
+                        m.destinoEscolhido ||
+                        m.recipient ||
+                        (m.pixKey ? `Chave Pix (${m.pixKeyType || 'PIX'}): ${m.pixKey}` : 'Destino escolhido pelo cliente');
+                      const safeContrato = normalizePagamentosContrato(m.bbPagamentosContrato || pagamentosStatus?.contrato);
+
+                      return (
                       <div
                         key={String(m.txid || m.id).toLowerCase()}
                         className="p-4 bg-[#0b0e11] border border-[#cf304a]/30 rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-4"
                       >
-                        <div>
+                        <div className="space-y-1">
                           <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-bold text-[#eaecef]">{m.clientName}</span>
                             <span className="text-xs font-mono text-[#848e9c]">({m.clientEmail})</span>
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-[#38bdf8]/15 text-[#38bdf8] border border-[#38bdf8]/30">
+                              Conta {accType}
+                            </span>
                             <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#cf304a]/20 text-[#cf304a]">
                               {m.status}
                             </span>
                           </div>
-                          <div className="text-xs text-[#848e9c] mt-1">
+                          <div className="text-[11px] text-[#eaecef] bg-[#14171c] border border-[#2f343b] rounded px-2.5 py-1.5">
+                            <span className="text-[#38bdf8] font-semibold">Origem:</span> {originText}{' '}
+                            <span className="text-[#f0b90b] font-bold">➔ Destino:</span> {destText}{' '}
+                            <span className="text-[#848e9c]">(Liquidação direta sem trânsito por conta escrow)</span>
+                          </div>
+                          <div className="text-xs text-[#848e9c]">
                             {m.description}
                           </div>
-                          <div className="text-[10px] font-mono text-[#848e9c] mt-1">
+                          <div className="text-[10px] font-mono text-[#848e9c]">
                             TXID: {m.txid} {m.pixKey ? `• Chave Pix: ${m.pixKey}` : ''} • Data: {new Date(m.createdAt).toLocaleString('pt-BR')}
                           </div>
                         </div>
@@ -2275,7 +2336,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             <div className="text-base font-bold text-[#cf304a]">
                               - R$ {Number(m.value).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                             </div>
-                            <div className="text-[10px] text-[#848e9c]">Saída · Lote V1 (300132)</div>
+                            <div className="text-[10px] text-[#848e9c]">Saída Direta · Contrato {safeContrato} (App 300132)</div>
                           </div>
 
                           <button
@@ -2303,7 +2364,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           </button>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

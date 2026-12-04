@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { Movement } from '../types/exchange';
 import { deduplicateAndSortMovements } from '../services/storage';
+import { normalizePagamentosContrato } from '../services/pixBB';
 import {
   Search,
   RefreshCw,
@@ -101,32 +102,52 @@ function classifyWithdrawalOrder(m: Movement): {
   };
 }
 
+function resolveDirectFlowMetadata(m: Movement): {
+  accountType: string;
+  originLabel: string;
+  destLabel: string;
+  contrato: string;
+} {
+  const docDigits = String(m.clientDocument || '').replace(/\D/g, '');
+  const accountType = m.accountType || (docDigits.length === 14 ? 'PJ' : docDigits.length === 11 ? 'PF' : 'PF/PJ');
+  const holderIdentity = `${m.clientName || 'Cliente'}${m.clientDocument ? ` · ${m.clientDocument}` : m.clientEmail ? ` · ${m.clientEmail}` : ''}`;
+  const originLabel =
+    m.origemConta ||
+    `Conta Individual Cliente Global Exchange (${accountType} - ${holderIdentity})`;
+  const destLabel =
+    m.destinoEscolhido ||
+    (m.pixKey
+      ? `Chave Pix (${m.pixKeyType || 'PIX'}): ${m.pixKey}`
+      : m.bankAgency || m.bankAccount
+        ? `Conta BB · Ag ${m.bankAgency || '—'} · Cc ${m.bankAccount || '—'}${m.accountDigit ? `-${m.accountDigit}` : ''}`
+        : m.recipient || 'Destino escolhido pelo cliente');
+  const contrato = normalizePagamentosContrato(m.bbPagamentosContrato || m.bbPagamentosConvenio);
+  return { accountType, originLabel, destLabel, contrato };
+}
+
 function downloadMovementReceiptFile(m: Movement): void {
   const classified = classifyWithdrawalOrder(m);
-  const bankDetails = m.pixKey
-    ? `Chave Pix (${m.pixKeyType || 'PIX'}): ${m.pixKey}`
-    : m.bankAgency || m.bankAccount
-      ? `Banco do Brasil · Ag ${m.bankAgency || '—'} · Cc ${m.bankAccount || '—'}${m.accountDigit ? `-${m.accountDigit}` : ''}`
-      : m.recipient || '—';
+  const flow = resolveDirectFlowMetadata(m);
 
   const lines = [
     '====================================================================',
-    'GLOBAL EXCHANGE (GX) · ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA',
-    'CNPJ: 05.368.602/0001-10 · Campinas do Piauí - PI',
-    'COMPROVANTE DE ORDEM DE SAQUE E TRANSFERÊNCIA BANCÁRIA (LOTE V1)',
+    `GLOBAL EXCHANGE (GX) · GX PAGAMENTOS (APP 300132 · CONTRATO ${flow.contrato})`,
+    'TRILHO TECNOLÓGICO: API BANCO DO BRASIL · PAGAMENTOS EM LOTE (V1)',
+    'COMPROVANTE DE SAQUE DIRETO (SEM TRÂNSITO POR CONTA ESCROW)',
     '====================================================================',
     `ID / TXID:         ${m.txid || m.id}`,
     `Tipo de Operação:  ${m.type}`,
     `Status:            ${classified.label} (${m.status})`,
-    `Beneficiário:      ${m.clientName || '—'} (${m.clientEmail || '—'})`,
-    `Destino Bancário:  ${bankDetails}`,
+    `Origem:            ${flow.originLabel}`,
+    `Destino:           ${flow.destLabel} (Escolhido pelo cliente)`,
+    `Liquidação:        Direta Global Exchange -> Destino do cliente (sem conta escrow)`,
     `Valor:             R$ ${Number(m.value || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
     `Data / Hora:       ${new Date(m.createdAt).toLocaleString('pt-BR')}`,
     m.settledAt ? `Liquidado em:      ${new Date(m.settledAt).toLocaleString('pt-BR')}` : '',
     m.refundedAt ? `Estornado em:      ${new Date(m.refundedAt).toLocaleString('pt-BR')}` : '',
     m.endToEndId ? `EndToEnd ID (E2E): ${m.endToEndId}` : '',
     m.bbPagamentosProtocol ? `Protocolo Lote BB: ${m.bbPagamentosProtocol}` : '',
-    m.bbPagamentosContrato ? `Contrato BB Pag:   ${m.bbPagamentosContrato}` : '',
+    `Contrato BB Pag:   ${flow.contrato}`,
     m.bbPagamentosHttpStatus ? `HTTP Retorno BB:   ${m.bbPagamentosHttpStatus}` : '',
     `Descrição:         ${m.description || '—'}`,
     m.note ? `Observação:        ${m.note}` : '',
@@ -249,6 +270,15 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
 
   return (
     <div className="space-y-4">
+      <div className="bg-[#0b0e11] border border-[#38bdf8]/30 rounded-xl px-4 py-2.5 text-[11px] text-[#eaecef] flex flex-wrap items-center justify-between gap-2">
+        <span>
+          <strong className="text-[#f0b90b]">Global Exchange · GX PAGAMENTOS (App 300132 · Contrato 29067)</strong>
+          {' · '}
+          Origem: <strong>Conta Individual Cliente Global Exchange (PF/PJ)</strong> ➔ Destino: <strong>Chave Pix / Conta escolhida pelo cliente</strong>
+        </span>
+        <span className="text-[#38bdf8] font-semibold">Liquidação direta sem trânsito por conta escrow</span>
+      </div>
+
       {/* Resumo Financeiro da Aba */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <div className="bg-[#0b0e11] border border-[#2f343b] rounded-xl p-3.5">
@@ -356,6 +386,7 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
               <tbody className="divide-y divide-[#2f343b]">
                 {filteredOrders.map((m) => {
                   const classified = classifyWithdrawalOrder(m);
+                  const flow = resolveDirectFlowMetadata(m);
                   const txid = m.txid || m.id;
                   const isWithdrawalOrder =
                     m.type === 'SAQUE BANCÁRIO' || m.type === 'TRANSFERÊNCIA PIX BB';
@@ -400,35 +431,38 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
                         )}
                       </td>
 
-                      {/* Beneficiário */}
+                      {/* Origem: Conta Individual Cliente Global Exchange (PF/PJ) */}
                       <td className="py-3.5 px-4">
                         <div className="font-semibold text-[#eaecef]">{m.clientName || '—'}</div>
                         <div className="text-[11px] font-mono text-[#848e9c]">{m.clientEmail}</div>
+                        <div className="text-[10px] text-[#38bdf8] mt-1">
+                          Origem: Conta Individual Cliente GX ({flow.accountType})
+                        </div>
                         <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-[#1e2329] border border-[#2f343b] text-[10px] text-[#848e9c]">
-                          {m.type}
+                          {m.type} · Sem Escrow
                         </span>
                       </td>
 
-                      {/* Chave Pix / Dados Bancários */}
+                      {/* Destino escolhido pelo cliente */}
                       <td className="py-3.5 px-4 max-w-[230px]">
                         {m.pixKey ? (
                           <div>
                             <span className="text-[10px] uppercase font-bold text-[#38bdf8] block">
-                              Pix ({m.pixKeyType || 'CHAVE'})
+                              Destino Pix ({m.pixKeyType || 'CHAVE'})
                             </span>
                             <span className="font-mono text-[#eaecef] break-all">{m.pixKey}</span>
                           </div>
                         ) : m.bankAgency || m.bankAccount ? (
                           <div className="font-mono text-[#eaecef]">
                             <span className="text-[10px] uppercase text-[#848e9c] block">
-                              Conta BB
+                              Destino Conta BB
                             </span>
                             Ag {m.bankAgency || '—'} · Cc {m.bankAccount || '—'}
                             {m.accountDigit ? `-${m.accountDigit}` : ''}
                           </div>
                         ) : (
                           <span className="text-[#848e9c] text-[11px] break-words">
-                            {m.recipient || m.description}
+                            {flow.destLabel}
                           </span>
                         )}
                       </td>
@@ -451,7 +485,7 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
                           })}
                         </div>
                         <div className="text-[10px] text-[#848e9c]">
-                          Contrato {m.bbPagamentosContrato || '29076'}
+                          Contrato {flow.contrato}
                         </div>
                       </td>
 

@@ -91,6 +91,10 @@ export interface Movement {
   bbPagamentosContrato?: string;
   bbPagamentosConvenio?: string;
   bbPagamentosProtocol?: string;
+  clientDocument?: string;
+  accountType?: 'PF' | 'PJ' | string;
+  origemConta?: string;
+  destinoEscolhido?: string;
 }
 
 export interface ClientCorrectionRequest {

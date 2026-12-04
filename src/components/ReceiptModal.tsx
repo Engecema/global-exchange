@@ -14,6 +14,22 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 }) => {
   if (!movement) return null;
 
+  const isWithdrawalFlow =
+    movement.type === 'SAQUE BANCÁRIO' ||
+    movement.type === 'TRANSFERÊNCIA PIX BB' ||
+    movement.type === 'ESTORNO DE SAQUE';
+  const docDigits = String(movement.clientDocument || '').replace(/\D/g, '');
+  const accountType =
+    movement.accountType ||
+    (docDigits.length === 14 ? 'PJ' : docDigits.length === 11 ? 'PF' : 'PF/PJ');
+  const originDisplay =
+    movement.origemConta ||
+    `Conta Individual Cliente Global Exchange (${accountType} - ${movement.clientName || movement.clientEmail}${movement.clientDocument ? ` · ${movement.clientDocument}` : ''})`;
+  const destDisplay =
+    movement.destinoEscolhido ||
+    movement.recipient ||
+    (movement.pixKey ? `Chave Pix (${movement.pixKeyType || 'PIX'}): ${movement.pixKey}` : 'Destino escolhido pelo cliente');
+
   const handlePrint = () => {
     window.print();
   };
@@ -109,6 +125,22 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             </p>
           </div>
 
+          {isWithdrawalFlow && (
+            <div className="p-3 bg-[#0b0e11] border border-[#38bdf8]/30 rounded-lg space-y-1 text-[11px]">
+              <div>
+                <span className="text-[#38bdf8] font-bold">Origem:</span>{' '}
+                <span className="text-[#eaecef]">{originDisplay}</span>
+              </div>
+              <div>
+                <span className="text-[#f0b90b] font-bold">➔ Destino:</span>{' '}
+                <span className="text-[#eaecef]">{destDisplay}</span>
+              </div>
+              <div className="text-[10px] text-[#848e9c]">
+                Liquidação direta sem trânsito por conta escrow · Trilho: Global Exchange · GX PAGAMENTOS (App 300132 · Contrato {normalizePagamentosContrato(movement.bbPagamentosContrato || movement.bbPagamentosConvenio)})
+              </div>
+            </div>
+          )}
+
           {movement.recipient && (
             <div>
               <span className="text-[#848e9c] block text-[11px]">Destinatário Registrado:</span>
@@ -131,7 +163,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             <div className="p-3 bg-[#0b0e11] border border-[#02c076]/30 rounded-lg space-y-1.5">
               <div className="flex items-center justify-between text-[11px]">
                 <span className="font-bold text-[#02c076]">
-                  Comprovante BB · GX PAGAMENTOS (App 300132 · Contrato {normalizePagamentosContrato(movement.bbPagamentosContrato || movement.bbPagamentosConvenio)} · CNPJ 05368602000110)
+                  Comprovante BB · Global Exchange · GX PAGAMENTOS (App 300132 · Contrato {normalizePagamentosContrato(movement.bbPagamentosContrato || movement.bbPagamentosConvenio)})
                 </span>
                 {movement.bbPagamentosHttpStatus !== undefined && (
                   <span className="px-1.5 py-0.5 rounded bg-[#02c076]/15 text-[#02c076] font-mono font-bold text-[10px]">
@@ -156,22 +188,24 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
 
           {movement.status === 'ESTORNADO' || movement.bankStatus === 'ESTORNADO_CUSTODIA' ? (
             <div className="p-2.5 bg-[#38bdf8]/10 border border-[#38bdf8]/30 rounded text-[11px] text-[#eaecef] leading-relaxed">
-              <strong className="text-[#38bdf8] block mb-0.5">Nota de Estorno da Custódia:</strong>
-              Esta ordem de saque foi estornada. O valor integral de R$ {movement.value.toFixed(2)} foi restituído de imediato para o Saldo Real com Liquidez do cliente. {movement.note || ''}
+              <strong className="text-[#38bdf8] block mb-0.5">Nota de Estorno da Conta Individual:</strong>
+              Esta ordem de saque foi estornada. O valor integral de R$ {movement.value.toFixed(2)} foi restituído de imediato para o Saldo Real com Liquidez do cliente na Global Exchange. {movement.note || ''}
             </div>
           ) : (movement.type === 'SAQUE BANCÁRIO' || movement.type === 'TRANSFERÊNCIA PIX BB') && movement.bankStatus !== 'LIQUIDADO_BANCO_DO_BRASIL' && movement.status !== 'CONFIRMADO' ? (
             <div className="p-2.5 bg-[#f0b90b]/10 border border-[#f0b90b]/30 rounded text-[11px] text-[#eaecef] leading-relaxed">
-              <strong className="text-[#f0b90b] block mb-0.5">Nota Operacional Banco do Brasil (Alçada Corporativa):</strong>
-              O montante foi debitado em custódia na Global Exchange. O envio físico dos recursos para a conta bancária do favorecido aguarda a liquidação pelo operador no Gerenciador Financeiro BB PJ ou transmissão direta. Caso deseje, você pode solicitar o estorno imediato no painel de custódia.
+              <strong className="text-[#f0b90b] block mb-0.5">Nota Operacional Global Exchange (Liquidação Direta · Contrato 29067):</strong>
+              O montante foi debitado diretamente da conta individual do cliente na Global Exchange (PF/PJ), sem trânsito por conta escrow, e aguarda a liquidação final para a chave Pix ou conta escolhida pelo cliente via GX PAGAMENTOS (App 300132). Caso deseje, você pode solicitar o estorno imediato no painel.
             </div>
           ) : null}
 
           <div className="pt-2 border-t border-[#2f343b] flex items-center justify-between text-[11px] text-[#848e9c]">
             <span className="flex items-center gap-1">
               <ShieldCheck className="w-3.5 h-3.5 text-[#f0b90b]" />
-              Custódia Engecema (CNPJ {PIX_BB_CONFIG.formattedCnpj})
+              {isWithdrawalFlow
+                ? `Global Exchange · GX PAGAMENTOS (App 300132 · Contrato ${normalizePagamentosContrato(movement.bbPagamentosContrato || movement.bbPagamentosConvenio)})`
+                : `Custódia Escrow Engecema (CNPJ ${PIX_BB_CONFIG.formattedCnpj})`}
             </span>
-            <span>Campinas do Piauí - PI</span>
+            <span>{isWithdrawalFlow ? 'Liquidação Direta Sem Escrow' : 'Campinas do Piauí - PI'}</span>
           </div>
         </div>
 

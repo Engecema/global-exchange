@@ -1165,13 +1165,14 @@ export async function executeInstantPixWithdrawalAPI(params: {
       endToEndId: backendResult?.endToEndId || '',
       amount: params.amount,
       isDirectBbApi: backendResult?.isDirectBbApi || false,
-      message: backendResult?.message || 'Ordem de saque registrada com sucesso na custódia Engecema (Alçada corporativa Banco do Brasil).',
+      message: backendResult?.message || 'Ordem de saque direto registrada na conta individual Global Exchange.',
     };
   }
 
   // Executa atualização no storage local garantindo sincronia perfeita
   const localRes = StorageService.executeWithdrawal({
     ...params,
+    clientDocument: params.recipientDoc,
     txid: backendResult?.txid,
     endToEndId: backendResult?.endToEndId,
     isDirectBbApi: backendResult?.isDirectBbApi || false,
@@ -1195,7 +1196,7 @@ export async function executeInstantPixWithdrawalAPI(params: {
     isDirectBbApi: backendResult?.isDirectBbApi || false,
     message:
       backendResult?.message ||
-      'Ordem de saque registrada com sucesso na custódia Engecema (Alçada corporativa Banco do Brasil).',
+      'Ordem de saque direto registrada na conta individual Global Exchange.',
   };
 }
 
@@ -1406,14 +1407,14 @@ export async function clearBBCredentialsAPI(applicationId?: string): Promise<{
 }
 
 // =========================================================================
-// MÓDULO SEPARADO: GX PAGAMENTOS (APP 300132 · PAGAMENTOS EM LOTE (V1))
-// Exclusivo para transferências Pix de saída (Saques Pix)
+// MÓDULO SEPARADO: GLOBAL EXCHANGE · GX PAGAMENTOS (APP 300132 · CONTRATO 29067 · PAGAMENTOS EM LOTE (V1))
+// Exclusivo para saques diretos: Conta Individual Cliente Global Exchange (PF/PJ) -> Destino escolhido pelo cliente
 // =========================================================================
 
 export function normalizePagamentosContrato(rawValue?: string | number | null): string {
   const digits = String(rawValue ?? '').replace(/\D/g, '');
-  if (!digits || ['99069', '29067', '300132', '306878'].includes(digits) || /^3906\d{3}$/.test(digits)) {
-    return '29076';
+  if (!digits || ['99069', '29076', '300132', '306878'].includes(digits) || /^3906\d{3}$/.test(digits)) {
+    return '29067';
   }
   return digits;
 }
@@ -1422,6 +1423,7 @@ export interface PagamentosStatusResult {
   success: boolean;
   applicationId: string;
   applicationName: string;
+  operatorName?: string;
   apiName: string;
   linkedApiLabel?: string;
   environment?: 'production' | 'homologation';
@@ -1429,7 +1431,13 @@ export interface PagamentosStatusResult {
   scopeOmitted?: boolean;
   contrato: string;
   numeroContratoPagamento?: number;
-  companyCnpj: string;
+  hasAgencia?: boolean;
+  hasConta?: boolean;
+  hasContaDv?: boolean;
+  hasDebitAccountConfig?: boolean;
+  agenciaMasked?: string | null;
+  contaMasked?: string | null;
+  debitAccountReady?: boolean;
   oauthUrl: string;
   transferEndpoint: string;
   tipoPagamento: number;
@@ -1455,10 +1463,10 @@ export interface PagamentosTransferResult {
   stage?: string;
   applicationId?: string;
   applicationName?: string;
+  operatorName?: string;
   apiName?: string;
   contrato?: string;
   numeroContratoPagamento?: number;
-  companyCnpj?: string;
   oauthUrl?: string;
   endpoint?: string;
   scope?: string;
@@ -1467,6 +1475,11 @@ export interface PagamentosTransferResult {
   txid?: string;
   protocolo?: string;
   endToEndId?: string;
+  origemConta?: string;
+  destinoEscolhido?: string;
+  directWithdrawalDescription?: string;
+  liquidationMode?: string;
+  missingParams?: string[];
   estadoRequisicao?: any;
   isSettledInBB?: boolean;
   bbResponse: any;
@@ -1491,10 +1504,10 @@ export async function fetchPagamentosStatusAPI(): Promise<PagamentosStatusResult
     const normalizedContrato = normalizePagamentosContrato(data.contrato || data.numeroContratoPagamento);
     return {
       ...data,
+      operatorName: data.operatorName || 'Global Exchange',
       apiName: data.apiName || 'Pagamentos em Lote (v1)',
       contrato: normalizedContrato,
-      numeroContratoPagamento: parseInt(normalizedContrato, 10) || 29076,
-      companyCnpj: String(data.companyCnpj || '05368602000110').replace(/\D/g, '') || '05368602000110',
+      numeroContratoPagamento: parseInt(normalizedContrato, 10) || 29067,
     };
   } catch {
     return null;
@@ -1518,9 +1531,9 @@ export async function testPagamentosOAuthAPI(): Promise<PagamentosTransferResult
       statusCode: httpStatus,
       applicationId: data?.applicationId || '300132',
       applicationName: data?.applicationName || 'GX PAGAMENTOS',
+      operatorName: data?.operatorName || 'Global Exchange',
       apiName: data?.apiName || 'Pagamentos em Lote (v1)',
       contrato: normalizePagamentosContrato(data?.contrato),
-      companyCnpj: String(data?.companyCnpj || '05368602000110').replace(/\D/g, '') || '05368602000110',
       oauthUrl: data?.oauthUrl,
       scope: data?.scope || '',
       scopeOmitted: Boolean(data?.scopeOmitted),
@@ -1547,6 +1560,11 @@ export async function executePagamentosPixTransferAPI(params: {
   pixKey: string;
   pixKeyType?: string;
   recipientName?: string;
+  clientId?: string;
+  clientEmail?: string;
+  clientName?: string;
+  clientDocument?: string;
+  accountType?: string;
   description?: string;
   operatorEmail?: string;
 }): Promise<PagamentosTransferResult> {
@@ -1564,7 +1582,6 @@ export async function executePagamentosPixTransferAPI(params: {
     const ok = Boolean(res.ok && data?.success);
 
     const resolvedContrato = normalizePagamentosContrato(data?.contrato || data?.numeroContratoPagamento);
-    const resolvedCnpj = String(data?.companyCnpj || '05368602000110').replace(/\D/g, '') || '05368602000110';
 
     if (ok && params.txid) {
       StorageService.confirmWithdrawalSettlement({
@@ -1575,7 +1592,7 @@ export async function executePagamentosPixTransferAPI(params: {
         bbPagamentosContrato: resolvedContrato,
         bbPagamentosProtocol: data?.protocolo || undefined,
         operatorEmail: params.operatorEmail,
-        notes: `Liquidado via GX PAGAMENTOS (App 300132 · Contrato ${resolvedContrato} · CNPJ ${resolvedCnpj} · Req ${data?.protocolo || '—'} · HTTP ${httpStatus})`,
+        notes: `Liquidado via Global Exchange · GX PAGAMENTOS (App 300132 · Contrato ${resolvedContrato} · Req ${data?.protocolo || '—'} · HTTP ${httpStatus}) · Origem: ${data?.origemConta || 'Conta Individual Cliente Global Exchange (PF/PJ)'} -> Destino: ${data?.destinoEscolhido || params.pixKey} (Liquidação direta sem trânsito por conta escrow)`,
       });
     }
 
@@ -1586,16 +1603,21 @@ export async function executePagamentosPixTransferAPI(params: {
       stage: data?.stage,
       applicationId: data?.applicationId || '300132',
       applicationName: data?.applicationName || 'GX PAGAMENTOS',
+      operatorName: data?.operatorName || 'Global Exchange',
       apiName: data?.apiName || 'Pagamentos em Lote (v1)',
       contrato: resolvedContrato,
-      numeroContratoPagamento: parseInt(resolvedContrato, 10) || 29076,
-      companyCnpj: resolvedCnpj,
+      numeroContratoPagamento: parseInt(resolvedContrato, 10) || 29067,
       oauthUrl: data?.oauthUrl,
       endpoint: data?.endpoint,
       requestPayload: data?.requestPayload,
       txid: params.txid,
       protocolo: data?.protocolo,
       endToEndId: data?.endToEndId,
+      origemConta: data?.origemConta,
+      destinoEscolhido: data?.destinoEscolhido,
+      directWithdrawalDescription: data?.directWithdrawalDescription,
+      liquidationMode: data?.liquidationMode || 'SAQUE_DIRETO_SEM_ESCROW',
+      missingParams: data?.missingParams,
       bbResponse: exactBbResponse,
       raw: data?.raw,
       message: data?.message || data?.error || `HTTP ${httpStatus}`,
@@ -1632,18 +1654,17 @@ export async function queryPagamentosBatchStatusAPI(params: {
     const exactBbResponse = data?.bbResponse !== undefined ? data.bbResponse : (data || { httpStatus });
     const ok = Boolean(res.ok && data?.success);
     const resolvedContrato = normalizePagamentosContrato(data?.contrato || data?.numeroContratoPagamento);
-    const resolvedCnpj = String(data?.companyCnpj || '05368602000110').replace(/\D/g, '') || '05368602000110';
 
     if (ok && data?.isSettledInBB && params.txid) {
       StorageService.confirmWithdrawalSettlement({
         txid: params.txid,
         officialEndToEndId: data?.endToEndId || undefined,
         bbPagamentosHttpStatus: httpStatus,
-        bbPagamentosResponse: exactBbResponse,
+        bbPagamentosResponse: exactBbJsonSafe(exactBbResponse),
         bbPagamentosContrato: resolvedContrato,
         bbPagamentosProtocol: data?.protocolo || params.numeroRequisicao || undefined,
         operatorEmail: params.operatorEmail,
-        notes: `Confirmado via consulta de lote BB (App 300132 · Req ${data?.protocolo || params.numeroRequisicao || '—'} · HTTP ${httpStatus})`,
+        notes: `Confirmado via consulta de lote BB (Global Exchange · App 300132 · Contrato ${resolvedContrato} · Req ${data?.protocolo || params.numeroRequisicao || '—'} · HTTP ${httpStatus}) · Liquidação direta sem trânsito por conta escrow`,
       });
     }
 
@@ -1654,10 +1675,10 @@ export async function queryPagamentosBatchStatusAPI(params: {
       stage: data?.stage || 'query_batch',
       applicationId: data?.applicationId || '300132',
       applicationName: data?.applicationName || 'GX PAGAMENTOS',
+      operatorName: data?.operatorName || 'Global Exchange',
       apiName: data?.apiName || 'Pagamentos em Lote (v1)',
       contrato: resolvedContrato,
-      numeroContratoPagamento: parseInt(resolvedContrato, 10) || 29076,
-      companyCnpj: resolvedCnpj,
+      numeroContratoPagamento: parseInt(resolvedContrato, 10) || 29067,
       oauthUrl: data?.oauthUrl,
       endpoint: data?.endpoint,
       txid: params.txid,
@@ -1681,6 +1702,10 @@ export async function queryPagamentosBatchStatusAPI(params: {
       message: err?.message || 'Falha ao consultar lote na API Pagamentos em Lote (v1).',
     };
   }
+}
+
+function exactBbJsonSafe<T>(val: T): T {
+  return val;
 }
 
 

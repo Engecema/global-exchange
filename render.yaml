@@ -94,11 +94,11 @@ services:
         sync: false
 
       # =========================================================================
-      # 2C. BANCO DO BRASIL — SAQUES / GX PAGAMENTOS V1 (APP 300132 · CONTRATO 29076 · CNPJ 05368602000110)
+      # 2C. BANCO DO BRASIL — SAQUES / GLOBAL EXCHANGE · GX PAGAMENTOS V1 (APP 300132 · CONTRATO 29067)
       # =========================================================================
-      # Credenciais EXCLUSIVAS da aplicação GX PAGAMENTOS (App 300132).
-      # Deixe BB_PAG_SCOPE vazio no Render para omitir `scope` no OAuth 2.0 (recomendado para v1),
-      # ou defina apenas o escopo oficial da Pagamentos em Lote (v1) liberado para App 300132.
+      # Credenciais e parâmetros de liquidação EXCLUSIVOS da Global Exchange (App 300132 · Contrato 29067).
+      # Os saques debitam diretamente a conta individual do cliente na Global Exchange -> destino escolhido pelo cliente,
+      # sem trânsito pela conta escrow da Engecema.
       - key: BB_PAG_CLIENT_ID
         sync: false
       - key: BB_PAG_CLIENT_SECRET
@@ -106,7 +106,13 @@ services:
       - key: BB_PAG_GW_APP_KEY
         sync: false
       - key: BB_PAG_CONTRATO
-        value: "29076"
+        value: "29067"
+      - key: BB_PAG_AGENCIA
+        sync: false
+      - key: BB_PAG_CONTA
+        sync: false
+      - key: BB_PAG_CONTA_DV
+        sync: false
       - key: BB_PAG_TIPO_PAGAMENTO
         value: "128"
       - key: BB_PAG_OAUTH_URL

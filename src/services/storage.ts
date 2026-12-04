@@ -290,8 +290,12 @@ export const INITIAL_REAL_MOVEMENTS: Movement[] = [
     clientId: 'geonicesar31@hotmail.com',
     clientEmail: 'geonicesar31@hotmail.com',
     clientName: 'Geoni Clementino Cesar de Matos',
+    clientDocument: '70781338387',
+    accountType: 'PF',
+    origemConta: 'Conta Individual Cliente Global Exchange (PF - Geoni Clementino Cesar de Matos · 70781338387)',
+    destinoEscolhido: 'Chave Pix CPF: 70781338387',
     type: 'SAQUE BANCÁRIO',
-    description: 'Transferência Instantânea Direta Banco do Brasil: Saque de R$ 5.00 para Chave Pix 70781338387 (CPF)',
+    description: 'Saque Direto Conta Global Exchange (PF - Geoni Clementino Cesar de Matos · 70781338387) -> Destino escolhido pelo cliente (Chave Pix CPF: 70781338387)',
     value: 5.0,
     currency: 'BRL',
     recipient: 'Chave Pix 70781338387 (CPF)',
@@ -302,7 +306,7 @@ export const INITIAL_REAL_MOVEMENTS: Movement[] = [
     pixKey: '70781338387',
     pixKeyType: 'CPF',
     createdAt: '2026-10-23T07:07:39.000Z',
-    note: 'O montante foi debitado em custódia na Global Exchange. O envio físico dos recursos para a conta bancária do favorecido aguarda a liquidação pelo operador no Gerenciador Financeiro BB PJ ou transmissão direta. Caso deseje, você pode solicitar o estorno imediato no painel de custódia.',
+    note: 'Origem: Conta Individual Cliente Global Exchange (PF) -> Destino escolhido pelo cliente (Liquidação direta sem trânsito por conta escrow).',
   },
   {
     id: 'tx_transfer_bitx_mempool_3_5',
@@ -842,8 +846,12 @@ export const StorageService = {
           clientId: 'geonicesar31@hotmail.com',
           clientEmail: 'geonicesar31@hotmail.com',
           clientName: 'Geoni Clementino Cesar de Matos',
+          clientDocument: '70781338387',
+          accountType: 'PF',
+          origemConta: 'Conta Individual Cliente Global Exchange (PF - Geoni Clementino Cesar de Matos · 70781338387)',
+          destinoEscolhido: 'Chave Pix CPF: 70781338387',
           type: 'SAQUE BANCÁRIO',
-          description: 'Transferência Instantânea Direta Banco do Brasil: Saque de R$ 5.00 para Chave Pix 70781338387 (CPF)',
+          description: 'Saque Direto Conta Global Exchange (PF - Geoni Clementino Cesar de Matos · 70781338387) -> Destino escolhido pelo cliente (Chave Pix CPF: 70781338387)',
           value: 5.0,
           currency: 'BRL',
           recipient: 'Chave Pix 70781338387 (CPF)',
@@ -854,7 +862,7 @@ export const StorageService = {
           pixKey: '70781338387',
           pixKeyType: 'CPF',
           createdAt: '2026-10-23T07:07:39.000Z',
-          note: 'O montante foi debitado em custódia na Global Exchange. O envio físico dos recursos para a conta bancária do favorecido aguarda a liquidação pelo operador no Gerenciador Financeiro BB PJ ou transmissão direta. Caso deseje, você pode solicitar o estorno imediato no painel de custódia.',
+          note: 'Origem: Conta Individual Cliente Global Exchange (PF) -> Destino escolhido pelo cliente (Liquidação direta sem trânsito por conta escrow).',
         });
       }
 
@@ -2527,10 +2535,12 @@ export const StorageService = {
     return { success: true, movement: mov, newBalance: newBal };
   },
 
-  // Transferência Instantânea Direta / Saque para Conta Bancária Banco do Brasil
+  // Saque Direto Global Exchange: Conta Individual do Cliente (PF ou PJ) -> Destino escolhido pelo cliente
   executeWithdrawal(params: {
     clientEmail: string;
     clientName?: string;
+    clientDocument?: string;
+    accountType?: 'PF' | 'PJ' | string;
     amount: number;
     destinationType: 'pix' | 'bb_account';
     pixKey?: string;
@@ -2564,25 +2574,35 @@ export const StorageService = {
     if (amount > currentBrlBal) {
       return {
         success: false,
-        error: `Saldo insuficiente em custódia (R$) para este envio/saque Pix. Saldo disponível em Reais: R$ ${currentBrlBal.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`,
+        error: `Saldo insuficiente na conta individual Global Exchange para este saque. Saldo disponível em Reais: R$ ${currentBrlBal.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`,
       };
     }
 
     const newBrlBal = Math.max(0, currentBrlBal - amount);
     this.setCustodyBrlBalance(cleanEmail, newBrlBal);
 
-    // Nota: O saldo em GX já foi devidamente deduzido no momento da venda no mercado (liquidateGxToBrl).
-    // O saque em Reais debita exclusivamente o saldo com liquidez em R$, preservando o patrimônio remanescente em moedas do cliente.
-
     const client = this.getClients().find((c) => c.email.toLowerCase() === cleanEmail);
     const dateStr = new Date().toISOString().replace(/\D/g, '').slice(0, 14);
     const txid = params.txid || generateTxid();
     const endToEndId = params.endToEndId || `E00000000${dateStr}${generateTxid().slice(2, 12).toUpperCase()}`;
 
+    const clientDoc = String(params.clientDocument || params.recipientDoc || client?.document || '').trim();
+    const docDigits = clientDoc.replace(/\D/g, '');
+    const declaredType = String(params.accountType || '').trim().toUpperCase();
+    const accountType: 'PF' | 'PJ' | 'PF/PJ' =
+      declaredType === 'PJ' || docDigits.length === 14
+        ? 'PJ'
+        : declaredType === 'PF' || docDigits.length === 11
+        ? 'PF'
+        : 'PF/PJ';
+    const holderName = String(params.recipientName || params.clientName || client?.name || cleanEmail).trim();
+    const holderLabel = `${holderName} · ${clientDoc || client?.id || cleanEmail}`;
+    const origemConta = `Conta Individual Cliente Global Exchange (${accountType} - ${holderLabel})`;
+
     const destDesc =
       params.destinationType === 'pix'
-        ? `Chave Pix ${params.pixKey || ''} (${(params.pixKeyType || 'Pix').toUpperCase()})`
-        : `Conta Corrente BB Ag: ${params.bankAgency || '0001'} Conta: ${params.bankAccount || ''}${params.accountDigit ? `-${params.accountDigit}` : ''}`;
+        ? `Chave Pix ${(params.pixKeyType || 'Pix').toUpperCase()}: ${params.pixKey || ''}`
+        : `Conta BB Ag: ${params.bankAgency || '0001'} Cc: ${params.bankAccount || ''}${params.accountDigit ? `-${params.accountDigit}` : ''}`;
 
     const isDirectLiquidated = Boolean(params.isDirectBbApi && params.bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL');
     const bankStatus = isDirectLiquidated ? 'LIQUIDADO_BANCO_DO_BRASIL' : 'AGUARDANDO_ALCADA_BB';
@@ -2590,11 +2610,15 @@ export const StorageService = {
 
     const mov = this.addMovement({
       txid,
-      clientId: cleanEmail,
+      clientId: client?.id || cleanEmail,
       clientEmail: cleanEmail,
-      clientName: params.recipientName || params.clientName || client?.name || cleanEmail,
+      clientName: holderName,
+      clientDocument: clientDoc || undefined,
+      accountType,
+      origemConta,
+      destinoEscolhido: destDesc,
       type: 'SAQUE BANCÁRIO',
-      description: `Transferência Instantânea Direta Banco do Brasil: Saque de R$ ${amount.toFixed(2)} para ${destDesc}`,
+      description: `Saque Direto Conta Global Exchange (${accountType} - ${holderLabel}) -> Destino escolhido pelo cliente (${destDesc})`,
       value: amount,
       currency: 'BRL',
       recipient: destDesc,
@@ -2609,8 +2633,8 @@ export const StorageService = {
       accountDigit: params.accountDigit,
       errorDetail: params.errorDetail,
       note: isDirectLiquidated
-        ? 'Liquidado via API Banco do Brasil'
-        : 'Aguardando liberação na alçada corporativa do Gerenciador Financeiro BB PJ ou liquidação pelo operador Engecema',
+        ? `Liquidado diretamente via Global Exchange · GX PAGAMENTOS (App 300132 · Contrato 29067) sem trânsito por conta escrow`
+        : `Origem: ${origemConta} -> Destino: ${destDesc} (Liquidação direta Global Exchange sem trânsito por conta escrow)`,
     });
 
     return {
@@ -2751,7 +2775,7 @@ export const StorageService = {
       }
       mov.errorDetail = undefined;
       mov.settledAt = new Date().toISOString();
-      mov.note = params.notes || `Liquidado pelo operador ${params.operatorEmail || 'Engecema'} no Banco do Brasil`;
+      mov.note = params.notes || `Liquidado diretamente pelo operador ${params.operatorEmail || 'Global Exchange'} via GX PAGAMENTOS (App 300132 · Contrato 29067) sem trânsito por conta escrow`;
 
       SupabaseBridge.touchFrontendMutation();
       movements[movIndex] = mov;

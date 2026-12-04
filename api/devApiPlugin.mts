@@ -3692,7 +3692,7 @@ export function pixApiDevPlugin(): Plugin {
         // 8.1.1 Retentar envio via API oficial GX PAGAMENTOS (App 300132 · Pagamentos em Lote V1)
         if (pathname === '/api/pix/retry-withdrawal' && req.method === 'POST') {
           const body = await readJsonBody();
-          const { txid, amount, pixKey, pixKeyType, recipientName, description } = body || {};
+          const { txid, amount, pixKey, pixKeyType, recipientName, clientId, clientEmail, clientName, clientDocument, accountType, description } = body || {};
           if (!txid) {
             return sendJson(400, { error: 'TXID da ordem é obrigatório para retentar.' });
           }
@@ -3704,6 +3704,11 @@ export function pixApiDevPlugin(): Plugin {
                 pixKey,
                 pixKeyType,
                 recipientName,
+                clientId,
+                clientEmail,
+                clientName,
+                clientDocument,
+                accountType,
                 description,
               });
               return sendJson(res?.httpStatus || (res?.success ? 200 : 400), res);
@@ -3834,7 +3839,7 @@ export function pixApiDevPlugin(): Plugin {
         // 8.3 Confirmação de Liquidação Bancária no BB (com suporte direto a Pagamentos em Lote V1)
         if (pathname === '/api/pix/confirm-withdrawal' && req.method === 'POST') {
           const body = await readJsonBody();
-          const { txid, officialEndToEndId, notes, executeBankTransfer, amount, pixKey, pixKeyType, recipientName, description } = body || {};
+          const { txid, officialEndToEndId, notes, executeBankTransfer, amount, pixKey, pixKeyType, recipientName, clientId, clientEmail, clientName, clientDocument, accountType, description } = body || {};
           if (!txid) {
             return sendJson(400, { success: false, error: 'TXID da ordem é obrigatório.' });
           }
@@ -3847,6 +3852,11 @@ export function pixApiDevPlugin(): Plugin {
                 pixKey,
                 pixKeyType,
                 recipientName,
+                clientId,
+                clientEmail,
+                clientName,
+                clientDocument,
+                accountType,
                 description: description || notes,
               });
               return sendJson(pagRes?.httpStatus || (pagRes?.success ? 200 : 400), pagRes);
@@ -3910,10 +3920,10 @@ export function pixApiDevPlugin(): Plugin {
               statusCode: oauthRes.statusCode,
               applicationId: pagamentosService.BB_PAG_APPLICATION_ID,
               applicationName: pagamentosService.BB_PAG_APPLICATION_NAME,
+              operatorName: pagamentosService.BB_PAG_OPERATOR_NAME || 'Global Exchange',
               apiName: pagCfg?.apiName || 'Pagamentos em Lote (v1)',
               linkedApiLabel: pagCfg?.linkedApiLabel || 'API Vinculada / Escopo OAuth 2.0: Pagamentos em Lote (v1)',
-              contrato: pagCfg?.contrato || '29076',
-              companyCnpj: pagCfg?.companyCnpj || '05368602000110',
+              contrato: pagCfg?.contrato || '29067',
               oauthUrl: oauthRes.oauthUrl,
               scope: oauthRes.scope || '',
               scopeOmitted: Boolean(oauthRes.scopeOmitted),
@@ -3941,6 +3951,11 @@ export function pixApiDevPlugin(): Plugin {
               pixKey: body?.pixKey,
               pixKeyType: body?.pixKeyType,
               recipientName: body?.recipientName || body?.clientName,
+              clientId: body?.clientId,
+              clientEmail: body?.clientEmail,
+              clientName: body?.clientName,
+              clientDocument: body?.clientDocument,
+              accountType: body?.accountType,
               description: body?.description || body?.notes,
               numeroRequisicao: body?.numeroRequisicao,
             });

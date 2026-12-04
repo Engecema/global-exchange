@@ -573,6 +573,7 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
       const res = StorageService.executeWithdrawal({
         clientEmail: currentUser.email,
         clientName: currentUser.name,
+        clientDocument: currentUser.document,
         amount,
         destinationType: withdrawDestType,
         pixKey: withdrawPixKey.trim(),
@@ -591,6 +592,7 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
         amount,
         clientEmail: currentUser.email,
         clientName: currentUser.name,
+        recipientDoc: currentUser.document,
         destinationType: withdrawDestType,
         pixKey: withdrawPixKey.trim(),
         pixKeyType: withdrawPixType,
@@ -2048,7 +2050,7 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
               </div>
 
               <p className="text-[11px] text-[#848e9c] leading-relaxed">
-                ℹ️ <strong>Status Operacional:</strong> O valor foi debitado da sua custódia na Global Exchange. A liquidação bancária final aguarda a autorização corporativa no Gerenciador Financeiro BB PJ ou transmissão pela Mesa de Operações. Caso não deseje aguardar, você pode cancelar e estornar o valor imediatamente para o seu saldo:
+                ℹ️ <strong>Status Operacional:</strong> O valor foi debitado diretamente da sua conta individual na Global Exchange (sem trânsito por conta escrow) e aguarda liquidação final para o destino escolhido por você via GX PAGAMENTOS (App 300132 · Contrato 29067). Caso não deseje aguardar, você pode cancelar e estornar o valor imediatamente para o seu saldo:
               </p>
 
               <div className="pt-1 flex items-center justify-between gap-2 flex-wrap text-xs">
@@ -2630,6 +2632,7 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
                         const res = StorageService.executeWithdrawal({
                           clientEmail: currentUser.email,
                           clientName: currentUser.name,
+                          clientDocument: currentUser.document,
                           amount,
                           destinationType: 'pix',
                           pixKey: modalPixKey.trim(),
@@ -2643,6 +2646,7 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
                           amount,
                           clientEmail: currentUser.email,
                           clientName: currentUser.name,
+                          recipientDoc: currentUser.document,
                           destinationType: 'pix',
                           pixKey: modalPixKey.trim(),
                           pixKeyType: modalPixType,
