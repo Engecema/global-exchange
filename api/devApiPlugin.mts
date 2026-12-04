@@ -3988,7 +3988,7 @@ export function pixApiDevPlugin(): Plugin {
           }
         }
 
-        // 8.4 Módulo Exclusivo GX PAGAMENTOS (App 300132 · API Pagamentos em Lote V1 · Saques Pix)
+        // 8.4 Módulo Exclusivo GX PAGAMENTOS (App 300132 · API Pagamentos em Lote (v1) · Saques Pix)
         if (pathname === '/api/pagamentos/status' && req.method === 'GET') {
           if (!pagamentosService?.getPublicPagamentosStatus) {
             return sendJson(500, { success: false, error: 'Módulo GX PAGAMENTOS V1 indisponível.' });
@@ -4012,11 +4012,13 @@ export function pixApiDevPlugin(): Plugin {
               statusCode: oauthRes.statusCode,
               applicationId: pagamentosService.BB_PAG_APPLICATION_ID,
               applicationName: pagamentosService.BB_PAG_APPLICATION_NAME,
-              apiName: pagCfg?.apiName || 'Pagamento em Lote (v1)',
+              apiName: pagCfg?.apiName || 'Pagamentos em Lote (v1)',
+              linkedApiLabel: pagCfg?.linkedApiLabel || 'API Vinculada / Escopo OAuth 2.0: Pagamentos em Lote (v1)',
               contrato: pagCfg?.contrato || '29076',
               companyCnpj: pagCfg?.companyCnpj || '05368602000110',
               oauthUrl: oauthRes.oauthUrl,
-              scope: oauthRes.scope,
+              scope: oauthRes.scope || '',
+              scopeOmitted: Boolean(oauthRes.scopeOmitted),
               hasAccessToken: Boolean(oauthRes.access_token),
               token_type: oauthRes.token_type,
               expires_in: oauthRes.expires_in,
@@ -4050,6 +4052,27 @@ export function pixApiDevPlugin(): Plugin {
               httpStatus: 500,
               bbResponse: { error: 'server_error', message: err?.message || 'Erro inesperado no módulo GX PAGAMENTOS V1.' },
               message: err?.message || 'Erro inesperado no módulo GX PAGAMENTOS V1.',
+            });
+          }
+        }
+
+        if (pathname === '/api/pagamentos/query-batch' && req.method === 'POST') {
+          if (!pagamentosService?.queryPagamentosBatchStatus) {
+            return sendJson(500, { success: false, error: 'Consulta de lote GX PAGAMENTOS V1 indisponível.' });
+          }
+          const body = await readJsonBody();
+          try {
+            const result = await pagamentosService.queryPagamentosBatchStatus({
+              txid: body?.txid,
+              numeroRequisicao: body?.numeroRequisicao || body?.protocolo,
+            });
+            return sendJson(result?.httpStatus || (result?.success ? 200 : 400), result);
+          } catch (err: any) {
+            return sendJson(500, {
+              success: false,
+              httpStatus: 500,
+              bbResponse: { error: 'server_error', message: err?.message || 'Erro ao consultar status do lote no Banco do Brasil.' },
+              message: err?.message || 'Erro ao consultar status do lote no Banco do Brasil.',
             });
           }
         }

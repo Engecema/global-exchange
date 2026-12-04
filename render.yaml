@@ -104,6 +104,8 @@ services:
         value: "https://oauth.bb.com.br/oauth/token"
       - key: BB_PAG_API_URL
         value: "https://api-ip.bb.com.br/pagamentos-lote/v1/lotes-transferencias-pix"
+      - key: BB_PAG_SCOPE
+        sync: false
 
       # =========================================================================
       # 3. SUPABASE & ADMINISTRAÇÃO

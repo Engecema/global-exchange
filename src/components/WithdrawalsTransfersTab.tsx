@@ -1,0 +1,678 @@
+import React, { useState, useMemo } from 'react';
+import { Movement } from '../types/exchange';
+import {
+  Search,
+  RefreshCw,
+  FileText,
+  Download,
+  CheckCircle2,
+  Clock,
+  AlertTriangle,
+  RotateCcw,
+  Send,
+  Copy,
+  Check,
+  Eye,
+  X,
+  Building2,
+  ArrowUpRight,
+} from 'lucide-react';
+
+export type WithdrawalFilterStatus =
+  | 'TODOS'
+  | 'PENDENTE'
+  | 'PROCESSANDO'
+  | 'CONCLUIDO'
+  | 'ESTORNADO_ERRO';
+
+interface WithdrawalsTransfersTabProps {
+  movements: Movement[];
+  queryingTxid: string | null;
+  onQueryBatchStatus: (movement: Movement) => void;
+  onConfirmWithdrawal: (movement: Movement) => void;
+  onManualConfirmWithdrawal: (movement: Movement) => void;
+  onRefundWithdrawal: (movement: Movement) => void;
+  onOpenReceipt: (movement: Movement) => void;
+}
+
+type NormalizedCategory = 'PENDENTE' | 'PROCESSANDO' | 'CONCLUIDO' | 'ESTORNADO_ERRO';
+
+function classifyWithdrawalOrder(m: Movement): {
+  category: NormalizedCategory;
+  label: string;
+  badgeClass: string;
+} {
+  const status = String(m.status || '').toUpperCase();
+  const bankStatus = String(m.bankStatus || '').toUpperCase();
+
+  if (
+    m.type === 'ESTORNO DE SAQUE' ||
+    status === 'ESTORNADO' ||
+    status === 'CANCELADO' ||
+    bankStatus === 'ESTORNADO_CUSTODIA'
+  ) {
+    return {
+      category: 'ESTORNADO_ERRO',
+      label: m.type === 'ESTORNO DE SAQUE' ? 'Estorno Creditado' : 'Estornado / Cancelado',
+      badgeClass: 'bg-[#38bdf8]/15 text-[#38bdf8] border border-[#38bdf8]/30',
+    };
+  }
+
+  if (
+    status === 'CONFIRMADO' ||
+    status === 'LIQUIDADO_BANCO_DO_BRASIL' ||
+    bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL'
+  ) {
+    return {
+      category: 'CONCLUIDO',
+      label: 'Concluído / Pago BB',
+      badgeClass: 'bg-[#02c076]/15 text-[#02c076] border border-[#02c076]/30',
+    };
+  }
+
+  if (
+    Boolean(m.errorDetail) ||
+    (m.bbPagamentosHttpStatus !== undefined && m.bbPagamentosHttpStatus >= 400)
+  ) {
+    return {
+      category: 'ESTORNADO_ERRO',
+      label: `Erro BB (HTTP ${m.bbPagamentosHttpStatus || 'API'})`,
+      badgeClass: 'bg-[#cf304a]/15 text-[#cf304a] border border-[#cf304a]/30',
+    };
+  }
+
+  if (
+    status === 'PROCESSADO_ALCADA_BB' ||
+    bankStatus === 'PROCESSADO_ALCADA_BB' ||
+    Boolean(m.bbPagamentosProtocol)
+  ) {
+    return {
+      category: 'PROCESSANDO',
+      label: 'Processando Lote BB',
+      badgeClass: 'bg-[#38bdf8]/15 text-[#38bdf8] border border-[#38bdf8]/30',
+    };
+  }
+
+  return {
+    category: 'PENDENTE',
+    label: 'Pendente Liberação BB',
+    badgeClass: 'bg-[#f0b90b]/15 text-[#f0b90b] border border-[#f0b90b]/30',
+  };
+}
+
+function downloadMovementReceiptFile(m: Movement): void {
+  const classified = classifyWithdrawalOrder(m);
+  const bankDetails = m.pixKey
+    ? `Chave Pix (${m.pixKeyType || 'PIX'}): ${m.pixKey}`
+    : m.bankAgency || m.bankAccount
+      ? `Banco do Brasil · Ag ${m.bankAgency || '—'} · Cc ${m.bankAccount || '—'}${m.accountDigit ? `-${m.accountDigit}` : ''}`
+      : m.recipient || '—';
+
+  const lines = [
+    '====================================================================',
+    'GLOBAL EXCHANGE (GX) · ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA',
+    'CNPJ: 05.368.602/0001-10 · Campinas do Piauí - PI',
+    'COMPROVANTE DE ORDEM DE SAQUE E TRANSFERÊNCIA BANCÁRIA (LOTE V1)',
+    '====================================================================',
+    `ID / TXID:         ${m.txid || m.id}`,
+    `Tipo de Operação:  ${m.type}`,
+    `Status:            ${classified.label} (${m.status})`,
+    `Beneficiário:      ${m.clientName || '—'} (${m.clientEmail || '—'})`,
+    `Destino Bancário:  ${bankDetails}`,
+    `Valor:             R$ ${Number(m.value || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`,
+    `Data / Hora:       ${new Date(m.createdAt).toLocaleString('pt-BR')}`,
+    m.settledAt ? `Liquidado em:      ${new Date(m.settledAt).toLocaleString('pt-BR')}` : '',
+    m.refundedAt ? `Estornado em:      ${new Date(m.refundedAt).toLocaleString('pt-BR')}` : '',
+    m.endToEndId ? `EndToEnd ID (E2E): ${m.endToEndId}` : '',
+    m.bbPagamentosProtocol ? `Protocolo Lote BB: ${m.bbPagamentosProtocol}` : '',
+    m.bbPagamentosContrato ? `Contrato BB Pag:   ${m.bbPagamentosContrato}` : '',
+    m.bbPagamentosHttpStatus ? `HTTP Retorno BB:   ${m.bbPagamentosHttpStatus}` : '',
+    `Descrição:         ${m.description || '—'}`,
+    m.note ? `Observação:        ${m.note}` : '',
+    m.errorDetail ? `Detalhe do Erro:   ${m.errorDetail}` : '',
+    m.bbPagamentosResponse
+      ? `\nRetorno API BB:\n${typeof m.bbPagamentosResponse === 'string' ? m.bbPagamentosResponse : JSON.stringify(m.bbPagamentosResponse, null, 2)}`
+      : '',
+    '====================================================================',
+  ].filter(Boolean);
+
+  const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `comprovante-saque-${String(m.txid || m.id).slice(0, 16)}.txt`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = ({
+  movements,
+  queryingTxid,
+  onQueryBatchStatus,
+  onConfirmWithdrawal,
+  onManualConfirmWithdrawal,
+  onRefundWithdrawal,
+  onOpenReceipt,
+}) => {
+  const [statusFilter, setStatusFilter] = useState<WithdrawalFilterStatus>('TODOS');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [copiedTxid, setCopiedTxid] = useState<string | null>(null);
+  const [inspectingBbMovement, setInspectingBbMovement] = useState<Movement | null>(null);
+
+  const allTransferOrders = useMemo(() => {
+    return movements
+      .filter(
+        (m) =>
+          m.type === 'SAQUE BANCÁRIO' ||
+          m.type === 'TRANSFERÊNCIA PIX BB' ||
+          m.type === 'ESTORNO DE SAQUE'
+      )
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }, [movements]);
+
+  const counts = useMemo(() => {
+    const summary = {
+      TODOS: allTransferOrders.length,
+      PENDENTE: 0,
+      PROCESSANDO: 0,
+      CONCLUIDO: 0,
+      ESTORNADO_ERRO: 0,
+      totalPendenteValor: 0,
+      totalConcluidoValor: 0,
+      totalEstornadoValor: 0,
+    };
+    allTransferOrders.forEach((m) => {
+      const { category } = classifyWithdrawalOrder(m);
+      summary[category] += 1;
+      const val = Number(m.value) || 0;
+      if (category === 'PENDENTE' || category === 'PROCESSANDO') {
+        summary.totalPendenteValor += val;
+      } else if (category === 'CONCLUIDO') {
+        summary.totalConcluidoValor += val;
+      } else {
+        summary.totalEstornadoValor += val;
+      }
+    });
+    return summary;
+  }, [allTransferOrders]);
+
+  const filteredOrders = useMemo(() => {
+    const q = searchQuery.toLowerCase().trim();
+    return allTransferOrders.filter((m) => {
+      const { category } = classifyWithdrawalOrder(m);
+      if (statusFilter !== 'TODOS' && category !== statusFilter) {
+        return false;
+      }
+      if (!q) return true;
+      const haystack = [
+        m.id,
+        m.txid,
+        m.clientName,
+        m.clientEmail,
+        m.recipient,
+        m.pixKey,
+        m.bankAgency,
+        m.bankAccount,
+        m.endToEndId,
+        m.bbPagamentosProtocol,
+        m.description,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [allTransferOrders, statusFilter, searchQuery]);
+
+  const handleCopyTxid = (txid: string) => {
+    try {
+      navigator.clipboard.writeText(txid);
+      setCopiedTxid(txid);
+      setTimeout(() => setCopiedTxid(null), 1800);
+    } catch {}
+  };
+
+  const filterButtons: Array<{ id: WithdrawalFilterStatus; label: string; count: number }> = [
+    { id: 'TODOS', label: 'Todos', count: counts.TODOS },
+    { id: 'PENDENTE', label: 'Pendente Liberação BB', count: counts.PENDENTE },
+    { id: 'PROCESSANDO', label: 'Processando Lote', count: counts.PROCESSANDO },
+    { id: 'CONCLUIDO', label: 'Concluído/Pago', count: counts.CONCLUIDO },
+    { id: 'ESTORNADO_ERRO', label: 'Estornado/Erro', count: counts.ESTORNADO_ERRO },
+  ];
+
+  return (
+    <div className="space-y-4">
+      {/* Resumo Financeiro da Aba */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-[#0b0e11] border border-[#2f343b] rounded-xl p-3.5">
+          <span className="text-[11px] text-[#848e9c] block">Total de Ordens Registradas</span>
+          <div className="text-lg font-bold font-mono text-[#eaecef] mt-1">{counts.TODOS}</div>
+          <span className="text-[10px] text-[#848e9c]">Saques Pix, TED BB & Estornos</span>
+        </div>
+        <div className="bg-[#0b0e11] border border-[#f0b90b]/30 rounded-xl p-3.5">
+          <span className="text-[11px] text-[#848e9c] block">Em Fila / Processando Lote</span>
+          <div className="text-lg font-bold font-mono text-[#f0b90b] mt-1">
+            {counts.PENDENTE + counts.PROCESSANDO}
+          </div>
+          <span className="text-[10px] font-mono text-[#848e9c]">
+            R$ {counts.totalPendenteValor.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+          </span>
+        </div>
+        <div className="bg-[#0b0e11] border border-[#02c076]/30 rounded-xl p-3.5">
+          <span className="text-[11px] text-[#848e9c] block">Concluídos / Pagos BB</span>
+          <div className="text-lg font-bold font-mono text-[#02c076] mt-1">{counts.CONCLUIDO}</div>
+          <span className="text-[10px] font-mono text-[#848e9c]">
+            R$ {counts.totalConcluidoValor.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+          </span>
+        </div>
+        <div className="bg-[#0b0e11] border border-[#cf304a]/30 rounded-xl p-3.5">
+          <span className="text-[11px] text-[#848e9c] block">Estornados / Ocorrências</span>
+          <div className="text-lg font-bold font-mono text-[#cf304a] mt-1">{counts.ESTORNADO_ERRO}</div>
+          <span className="text-[10px] font-mono text-[#848e9c]">
+            R$ {counts.totalEstornadoValor.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+          </span>
+        </div>
+      </div>
+
+      {/* Filtros Rápidos + Busca */}
+      <div className="bg-[#0b0e11] border border-[#2f343b] rounded-xl p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {filterButtons.map((btn) => {
+            const isActive = statusFilter === btn.id;
+            return (
+              <button
+                key={btn.id}
+                type="button"
+                onClick={() => setStatusFilter(btn.id)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 ${
+                  isActive
+                    ? 'bg-[#f0b90b] text-black font-bold'
+                    : 'bg-[#1e2329] text-[#848e9c] hover:text-[#eaecef] border border-[#2f343b]'
+                }`}
+              >
+                <span>{btn.label}</span>
+                <span
+                  className={`px-1.5 py-0.2 rounded text-[10px] font-mono ${
+                    isActive ? 'bg-black/20 text-black' : 'bg-[#0b0e11] text-[#848e9c]'
+                  }`}
+                >
+                  {btn.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="relative w-full lg:w-80">
+          <Search className="w-3.5 h-3.5 text-[#848e9c] absolute left-3 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Buscar por nome, CPF/Chave Pix ou TXID..."
+            className="w-full pl-8 pr-8 py-2 bg-[#1e2329] border border-[#2f343b] focus:border-[#f0b90b] rounded-lg text-xs text-[#eaecef] placeholder-[#848e9c] outline-none"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#848e9c] hover:text-[#eaecef]"
+              title="Limpar busca"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Tabela Completa de Saques e Transferências Bancárias */}
+      <div className="bg-[#0b0e11] border border-[#2f343b] rounded-xl overflow-hidden">
+        {filteredOrders.length === 0 ? (
+          <div className="p-8 text-center text-xs text-[#848e9c]">
+            Nenhuma ordem de saque ou transferência bancária encontrada para os filtros selecionados.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#14171c] border-b border-[#2f343b] text-[10px] uppercase tracking-wider text-[#848e9c]">
+                <tr>
+                  <th className="py-3 px-4">ID / TXID</th>
+                  <th className="py-3 px-4">Beneficiário</th>
+                  <th className="py-3 px-4">Chave Pix / Dados Bancários</th>
+                  <th className="py-3 px-4 text-right">Valor</th>
+                  <th className="py-3 px-4">Data / Hora</th>
+                  <th className="py-3 px-4">Status Liquidação</th>
+                  <th className="py-3 px-4">Retorno API BB</th>
+                  <th className="py-3 px-4 text-right">Ações Rápidas</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#2f343b]">
+                {filteredOrders.map((m) => {
+                  const classified = classifyWithdrawalOrder(m);
+                  const txid = m.txid || m.id;
+                  const isWithdrawalOrder =
+                    m.type === 'SAQUE BANCÁRIO' || m.type === 'TRANSFERÊNCIA PIX BB';
+                  const isActionablePending =
+                    isWithdrawalOrder &&
+                    classified.category !== 'CONCLUIDO' &&
+                    m.status !== 'ESTORNADO' &&
+                    m.status !== 'CANCELADO' &&
+                    m.bankStatus !== 'ESTORNADO_CUSTODIA';
+                  const isQueryingThis = queryingTxid === txid;
+
+                  return (
+                    <tr key={m.id || txid} className="hover:bg-[#1e2329]/60 transition align-top">
+                      {/* ID / TXID */}
+                      <td className="py-3.5 px-4 font-mono">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[#f0b90b] font-bold" title={txid}>
+                            {txid.length > 16 ? `${txid.slice(0, 10)}...${txid.slice(-4)}` : txid}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyTxid(txid)}
+                            className="text-[#848e9c] hover:text-[#eaecef] p-0.5 cursor-pointer"
+                            title="Copiar TXID completo"
+                          >
+                            {copiedTxid === txid ? (
+                              <Check className="w-3 h-3 text-[#02c076]" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                          </button>
+                        </div>
+                        {m.bbPagamentosProtocol && (
+                          <div className="text-[10px] text-[#38bdf8] mt-1">
+                            Lote Req: #{m.bbPagamentosProtocol}
+                          </div>
+                        )}
+                        {m.endToEndId && (
+                          <div className="text-[10px] text-[#02c076] mt-0.5 truncate max-w-[165px]" title={m.endToEndId}>
+                            E2E: {m.endToEndId}
+                          </div>
+                        )}
+                      </td>
+
+                      {/* Beneficiário */}
+                      <td className="py-3.5 px-4">
+                        <div className="font-semibold text-[#eaecef]">{m.clientName || '—'}</div>
+                        <div className="text-[11px] font-mono text-[#848e9c]">{m.clientEmail}</div>
+                        <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-[#1e2329] border border-[#2f343b] text-[10px] text-[#848e9c]">
+                          {m.type}
+                        </span>
+                      </td>
+
+                      {/* Chave Pix / Dados Bancários */}
+                      <td className="py-3.5 px-4 max-w-[230px]">
+                        {m.pixKey ? (
+                          <div>
+                            <span className="text-[10px] uppercase font-bold text-[#38bdf8] block">
+                              Pix ({m.pixKeyType || 'CHAVE'})
+                            </span>
+                            <span className="font-mono text-[#eaecef] break-all">{m.pixKey}</span>
+                          </div>
+                        ) : m.bankAgency || m.bankAccount ? (
+                          <div className="font-mono text-[#eaecef]">
+                            <span className="text-[10px] uppercase text-[#848e9c] block">
+                              Conta BB
+                            </span>
+                            Ag {m.bankAgency || '—'} · Cc {m.bankAccount || '—'}
+                            {m.accountDigit ? `-${m.accountDigit}` : ''}
+                          </div>
+                        ) : (
+                          <span className="text-[#848e9c] text-[11px] break-words">
+                            {m.recipient || m.description}
+                          </span>
+                        )}
+                      </td>
+
+                      {/* Valor */}
+                      <td className="py-3.5 px-4 text-right font-mono whitespace-nowrap">
+                        <div
+                          className={`font-bold text-sm ${
+                            m.type === 'ESTORNO DE SAQUE'
+                              ? 'text-[#38bdf8]'
+                              : classified.category === 'CONCLUIDO'
+                                ? 'text-[#02c076]'
+                                : 'text-[#eaecef]'
+                          }`}
+                        >
+                          {m.type === 'ESTORNO DE SAQUE' ? '+' : '-'} R${' '}
+                          {Number(m.value || 0).toLocaleString('pt-BR', {
+                            minimumFractionDigits: 2,
+                            maximumFractionDigits: 2,
+                          })}
+                        </div>
+                        <div className="text-[10px] text-[#848e9c]">
+                          Contrato {m.bbPagamentosContrato || '29076'}
+                        </div>
+                      </td>
+
+                      {/* Data / Hora */}
+                      <td className="py-3.5 px-4 font-mono text-[11px] text-[#848e9c] whitespace-nowrap">
+                        <div className="text-[#eaecef]">
+                          {new Date(m.createdAt).toLocaleString('pt-BR')}
+                        </div>
+                        {m.settledAt && (
+                          <div className="text-[10px] text-[#02c076] mt-0.5">
+                            Pago: {new Date(m.settledAt).toLocaleString('pt-BR')}
+                          </div>
+                        )}
+                        {m.refundedAt && (
+                          <div className="text-[10px] text-[#38bdf8] mt-0.5">
+                            Estorno: {new Date(m.refundedAt).toLocaleString('pt-BR')}
+                          </div>
+                        )}
+                      </td>
+
+                      {/* Status Liquidação */}
+                      <td className="py-3.5 px-4">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold whitespace-nowrap ${classified.badgeClass}`}
+                        >
+                          {classified.category === 'CONCLUIDO' && <CheckCircle2 className="w-3 h-3" />}
+                          {classified.category === 'PENDENTE' && <Clock className="w-3 h-3" />}
+                          {classified.category === 'PROCESSANDO' && <RefreshCw className="w-3 h-3" />}
+                          {classified.category === 'ESTORNADO_ERRO' && <AlertTriangle className="w-3 h-3" />}
+                          {classified.label}
+                        </span>
+                        {m.note && (
+                          <div className="text-[10px] text-[#848e9c] mt-1 max-w-[200px] line-clamp-2" title={m.note}>
+                            {m.note}
+                          </div>
+                        )}
+                      </td>
+
+                      {/* Retorno API BB */}
+                      <td className="py-3.5 px-4 max-w-[220px]">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {m.bbPagamentosHttpStatus !== undefined ? (
+                            <span
+                              className={`px-1.5 py-0.5 rounded font-mono font-bold text-[10px] ${
+                                m.bbPagamentosHttpStatus >= 200 && m.bbPagamentosHttpStatus < 300
+                                  ? 'bg-[#02c076]/15 text-[#02c076]'
+                                  : 'bg-[#cf304a]/15 text-[#cf304a]'
+                              }`}
+                            >
+                              HTTP {m.bbPagamentosHttpStatus}
+                            </span>
+                          ) : (
+                            <span className="px-1.5 py-0.5 rounded bg-[#1e2329] text-[#848e9c] font-mono text-[10px]">
+                              Sem retorno BB
+                            </span>
+                          )}
+
+                          {m.bbPagamentosResponse && (
+                            <button
+                              type="button"
+                              onClick={() => setInspectingBbMovement(m)}
+                              className="px-1.5 py-0.5 rounded bg-[#2b3139] hover:bg-[#353c46] text-[#f0b90b] text-[10px] font-semibold flex items-center gap-1 cursor-pointer"
+                            >
+                              <Eye className="w-3 h-3" />
+                              JSON BB
+                            </button>
+                          )}
+                        </div>
+                        {m.errorDetail && (
+                          <div className="text-[10px] text-[#cf304a] mt-1 break-words">
+                            {m.errorDetail}
+                          </div>
+                        )}
+                      </td>
+
+                      {/* Ações Rápidas */}
+                      <td className="py-3.5 px-4">
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          {isWithdrawalOrder && (
+                            <button
+                              type="button"
+                              onClick={() => onQueryBatchStatus(m)}
+                              disabled={isQueryingThis}
+                              title="Consultar status do lote na API Pagamentos em Lote (v1) do Banco do Brasil"
+                              className="px-2.5 py-1 bg-[#1e2329] hover:bg-[#2b3139] text-[#38bdf8] border border-[#38bdf8]/30 rounded text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
+                            >
+                              <RefreshCw className={`w-3 h-3 ${isQueryingThis ? 'animate-spin' : ''}`} />
+                              <span>{isQueryingThis ? 'Consultando...' : 'Consultar Lote BB'}</span>
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => onOpenReceipt(m)}
+                            title="Visualizar comprovante oficial"
+                            className="px-2.5 py-1 bg-[#1e2329] hover:bg-[#2b3139] text-[#f0b90b] border border-[#f0b90b]/30 rounded text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer"
+                          >
+                            <FileText className="w-3 h-3" />
+                            <span>Comprovante</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => downloadMovementReceiptFile(m)}
+                            title="Baixar arquivo de comprovante (.txt)"
+                            className="px-2 py-1 bg-[#1e2329] hover:bg-[#2b3139] text-[#eaecef] border border-[#2f343b] rounded text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer"
+                          >
+                            <Download className="w-3 h-3" />
+                          </button>
+
+                          {isActionablePending && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => onConfirmWithdrawal(m)}
+                                title="Enviar transferência via GX PAGAMENTOS (App 300132 · Pagamentos em Lote v1)"
+                                className="px-2.5 py-1 bg-[#02c076] hover:bg-[#02a062] text-black rounded text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
+                              >
+                                <Send className="w-3 h-3" />
+                                <span>Lote V1</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => onManualConfirmWithdrawal(m)}
+                                title="Dar baixa manual sem chamada à API"
+                                className="px-2.5 py-1 bg-[#2b3139] hover:bg-[#353c46] text-[#eaecef] border border-[#474d57] rounded text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer"
+                              >
+                                <ArrowUpRight className="w-3 h-3" />
+                                <span>Baixa Manual</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => onRefundWithdrawal(m)}
+                                title="Estornar saque e devolver saldo ao cliente"
+                                className="px-2.5 py-1 bg-[#2b3139] hover:bg-[#cf304a]/25 text-[#cf304a] border border-[#cf304a]/30 rounded text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Estornar</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Modal de Inspeção do JSON Retornado pelo Banco do Brasil */}
+      {inspectingBbMovement && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <div className="bg-[#1e2329] border border-[#474d57] rounded-xl max-w-2xl w-full p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#2f343b] pb-3">
+              <div className="flex items-center gap-2">
+                <Building2 className="w-4 h-4 text-[#f0b90b]" />
+                <h4 className="text-sm font-bold text-[#eaecef]">
+                  Retorno da API Banco do Brasil · Pagamentos em Lote (v1)
+                </h4>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectingBbMovement(null)}
+                className="text-[#848e9c] hover:text-white p-1"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] font-mono">
+              <div className="bg-[#0b0e11] p-2.5 rounded border border-[#2f343b]">
+                <span className="text-[#848e9c] block text-[10px]">TXID da Ordem:</span>
+                <strong className="text-[#f0b90b] break-all">{inspectingBbMovement.txid}</strong>
+              </div>
+              <div className="bg-[#0b0e11] p-2.5 rounded border border-[#2f343b]">
+                <span className="text-[#848e9c] block text-[10px]">Protocolo / Requisição BB:</span>
+                <strong className="text-[#38bdf8]">
+                  {inspectingBbMovement.bbPagamentosProtocol || '—'}
+                </strong>
+              </div>
+              <div className="bg-[#0b0e11] p-2.5 rounded border border-[#2f343b]">
+                <span className="text-[#848e9c] block text-[10px]">Status HTTP BB:</span>
+                <strong
+                  className={
+                    inspectingBbMovement.bbPagamentosHttpStatus &&
+                    inspectingBbMovement.bbPagamentosHttpStatus < 300
+                      ? 'text-[#02c076]'
+                      : 'text-[#cf304a]'
+                  }
+                >
+                  HTTP {inspectingBbMovement.bbPagamentosHttpStatus ?? '—'}
+                </strong>
+              </div>
+            </div>
+
+            <pre className="p-3 bg-[#0b0e11] border border-[#2f343b] rounded-lg text-[11px] font-mono text-[#eaecef] overflow-x-auto max-h-80 whitespace-pre-wrap break-all">
+              {typeof inspectingBbMovement.bbPagamentosResponse === 'string'
+                ? inspectingBbMovement.bbPagamentosResponse
+                : JSON.stringify(inspectingBbMovement.bbPagamentosResponse, null, 2)}
+            </pre>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-[#2f343b]">
+              <button
+                type="button"
+                onClick={() => downloadMovementReceiptFile(inspectingBbMovement)}
+                className="px-3.5 py-2 bg-[#2b3139] hover:bg-[#353c46] text-[#eaecef] rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5 text-[#f0b90b]" />
+                Baixar Comprovante
+              </button>
+              <button
+                type="button"
+                onClick={() => setInspectingBbMovement(null)}
+                className="px-4 py-2 bg-[#f0b90b] hover:bg-[#e0ab07] text-black rounded-lg text-xs font-bold cursor-pointer"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

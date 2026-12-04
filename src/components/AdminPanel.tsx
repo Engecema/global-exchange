@@ -43,10 +43,12 @@ import {
   fetchPagamentosStatusAPI,
   testPagamentosOAuthAPI,
   executePagamentosPixTransferAPI,
+  queryPagamentosBatchStatusAPI,
   normalizePagamentosContrato,
   PagamentosStatusResult,
   PagamentosTransferResult,
 } from '../services/pixBB';
+import { WithdrawalsTransfersTab } from './WithdrawalsTransfersTab';
 import {
   ResponsiveContainer,
   AreaChart,
@@ -85,6 +87,7 @@ import {
   EyeOff,
   Key,
   LogOut,
+  History,
 } from 'lucide-react';
 
 interface AdminPanelProps {
@@ -218,10 +221,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [isPurgingOldKey, setIsPurgingOldKey] = useState<boolean>(false);
   const [isClearingCredentials, setIsClearingCredentials] = useState<boolean>(false);
 
-  // Módulo Separado: GX PAGAMENTOS (App 300132 · Pagamento em Lote (v1) · Saques Pix)
+  // Módulo Separado: GX PAGAMENTOS (App 300132 · Pagamentos em Lote (v1) · Saques Pix)
   const [pagamentosStatus, setPagamentosStatus] = useState<PagamentosStatusResult | null>(null);
   const [pagamentosResult, setPagamentosResult] = useState<PagamentosTransferResult | null>(null);
   const [isTestingPagamentosOAuth, setIsTestingPagamentosOAuth] = useState<boolean>(false);
+  const [withdrawalsSubTab, setWithdrawalsSubTab] = useState<'fila' | 'historico'>('fila');
+  const [queryingBatchTxid, setQueryingBatchTxid] = useState<string | null>(null);
 
   // Diálogo de Confirmação e Segurança Institucional (Sem window.confirm / prompt para isolamento em iframe/popup)
   interface SecurityDialogState {
@@ -873,13 +878,36 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
+  const handleQueryPagamentosBatch = async (m: Movement) => {
+    const txid = m.txid || m.id;
+    setQueryingBatchTxid(txid);
+    try {
+      const res = await queryPagamentosBatchStatusAPI({
+        txid,
+        numeroRequisicao: m.bbPagamentosProtocol,
+        operatorEmail: currentUser.email,
+      });
+      setPagamentosResult(res);
+      loadData();
+      if (res.success) {
+        showFeedback('success', res.message || `Consulta do lote concluída com HTTP ${res.httpStatus}.`);
+      } else {
+        showFeedback('info', res.message || `Consulta retornou HTTP ${res.httpStatus}.`);
+      }
+    } catch (err: any) {
+      showFeedback('error', err?.message || 'Erro ao consultar status do lote no Banco do Brasil.');
+    } finally {
+      setQueryingBatchTxid(null);
+    }
+  };
+
   const handleConfirmWithdrawal = (m: Movement) => {
     const safeContrato = normalizePagamentosContrato(pagamentosStatus?.contrato);
     const safeCnpj = pagamentosStatus?.companyCnpj || '05368602000110';
     setSecurityDialog({
       type: 'confirm_withdrawal',
-      title: 'Aprovar e Liquidar Saque via BB (Pagamento em Lote (v1))',
-      description: `Envia POST oficial para a API Pagamento em Lote (v1) (GX PAGAMENTOS · App 300132 · Contrato ${safeContrato} · CNPJ ${safeCnpj}) no valor de R$ ${m.value.toFixed(2)} para ${m.clientName}.`,
+      title: 'Aprovar e Liquidar Saque via BB (Pagamentos em Lote (v1))',
+      description: `Envia POST oficial para a API Pagamentos em Lote (v1) (GX PAGAMENTOS · App 300132 · Contrato ${safeContrato} · CNPJ ${safeCnpj}) no valor de R$ ${m.value.toFixed(2)} para ${m.clientName}.`,
       targetMovement: m,
       inputValue1: m.pixKey || '',
       inputLabel1: 'Chave Pix do Favorecido (CPF, CNPJ, E-mail, Telefone ou EVP):',
@@ -2058,7 +2086,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 Mesa de Saques & Ordens de Transferência Bancária
               </h3>
               <p className="text-xs text-[#848e9c]">
-                Módulo exclusivo de saída: GX PAGAMENTOS (App 300132 · API Vinculada: {pagamentosStatus?.apiName || 'Pagamento em Lote (v1)'}) com mTLS
+                Módulo exclusivo de saída: GX PAGAMENTOS (App 300132 · API Vinculada: {pagamentosStatus?.apiName || 'Pagamentos em Lote (v1)'}) com mTLS
               </p>
             </div>
 
@@ -2073,49 +2101,56 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </button>
           </div>
 
-          {/* Painel de Configuração Exclusiva GX PAGAMENTOS (App 300132) */}
-          <div className="p-4 bg-[#0b0e11] border border-[#2f343b] rounded-xl space-y-3 text-xs">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="font-bold text-[#eaecef] flex items-center gap-2">
-                <Building2 className="w-4 h-4 text-[#f0b90b]" />
-                <span>GX PAGAMENTOS · App {pagamentosStatus?.applicationId || '300132'} · Contrato {normalizePagamentosContrato(pagamentosStatus?.contrato)} · API Vinculada: {pagamentosStatus?.apiName || 'Pagamento em Lote (v1)'}</span>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
-                <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasClientId ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
-                  BB_PAG_CLIENT_ID: {pagamentosStatus?.hasClientId ? 'OK' : 'AUSENTE'}
+          {/* Seletor de Abas Interno do Módulo Saque e Liquidação */}
+          <div
+            role="tablist"
+            aria-label="Sub-abas de Saque e Liquidação"
+            className="flex border-b border-[#2f343b] overflow-x-auto space-x-2 pb-px"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={withdrawalsSubTab === 'fila'}
+              onClick={() => setWithdrawalsSubTab('fila')}
+              className={`flex items-center gap-2 px-4 py-2 text-xs font-semibold border-b-2 transition whitespace-nowrap cursor-pointer ${
+                withdrawalsSubTab === 'fila'
+                  ? 'border-[#f0b90b] text-[#f0b90b] bg-[#f0b90b]/5 rounded-t-lg'
+                  : 'border-transparent text-[#848e9c] hover:text-[#eaecef] hover:bg-[#0b0e11]/50'
+              }`}
+            >
+              <Clock className="w-3.5 h-3.5" />
+              <span>Fila de Liquidação / Lote BB V1</span>
+              {pendingWithdrawals.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-[#cf304a] text-white text-[10px] font-bold">
+                  {pendingWithdrawals.length}
                 </span>
-                <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasClientSecret ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
-                  BB_PAG_CLIENT_SECRET: {pagamentosStatus?.hasClientSecret ? 'OK' : 'AUSENTE'}
-                </span>
-                <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasGwAppKey ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
-                  BB_PAG_GW_APP_KEY: {pagamentosStatus?.hasGwAppKey ? 'OK' : 'AUSENTE'}
-                </span>
-                <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasMtlsCert && pagamentosStatus?.hasMtlsKey ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
-                  mTLS: {pagamentosStatus?.hasMtlsCert && pagamentosStatus?.hasMtlsKey ? 'ATIVO' : 'AUSENTE'}
-                </span>
-              </div>
-            </div>
+              )}
+            </button>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] font-mono text-[#848e9c]">
-              <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
-                <span className="block text-[10px] text-[#848e9c]">Identificação Engecema ({pagamentosStatus?.apiName || 'Pagamento em Lote (v1)'}):</span>
-                <strong className="text-[#eaecef]">
-                  CNPJ {pagamentosStatus?.companyCnpj || '05368602000110'} · Contrato {normalizePagamentosContrato(pagamentosStatus?.contrato)}
-                </strong>
-              </div>
-              <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
-                <span className="block text-[10px] text-[#848e9c]">Escopo OAuth 2.0:</span>
-                <strong className="text-[#38bdf8] break-all">
-                  {pagamentosStatus?.scope || 'pagamentos-lote.requisicao'}
-                </strong>
-              </div>
-              <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
-                <span className="block text-[10px] text-[#848e9c]">Endpoint {pagamentosStatus?.apiName || 'Pagamento em Lote (v1)'}:</span>
-                <strong className="text-[#02c076] break-all">
-                  {pagamentosStatus?.transferEndpoint || 'https://api-ip.bb.com.br/pagamentos-lote/v1/lotes-transferencias-pix'}
-                </strong>
-              </div>
-            </div>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={withdrawalsSubTab === 'historico'}
+              onClick={() => setWithdrawalsSubTab('historico')}
+              className={`flex items-center gap-2 px-4 py-2 text-xs font-semibold border-b-2 transition whitespace-nowrap cursor-pointer ${
+                withdrawalsSubTab === 'historico'
+                  ? 'border-[#f0b90b] text-[#f0b90b] bg-[#f0b90b]/5 rounded-t-lg'
+                  : 'border-transparent text-[#848e9c] hover:text-[#eaecef] hover:bg-[#0b0e11]/50'
+              }`}
+            >
+              <History className="w-3.5 h-3.5" />
+              <span>Saques e Transferências Bancárias</span>
+              <span className="px-1.5 py-0.5 rounded-full bg-[#2b3139] text-[#eaecef] text-[10px] font-mono font-bold">
+                {
+                  movements.filter(
+                    (m) =>
+                      m.type === 'SAQUE BANCÁRIO' ||
+                      m.type === 'TRANSFERÊNCIA PIX BB' ||
+                      m.type === 'ESTORNO DE SAQUE'
+                  ).length
+                }
+              </span>
+            </button>
           </div>
 
           {/* Retorno exato HTTP + JSON do Banco do Brasil */}
@@ -2175,112 +2210,182 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </div>
           )}
 
-          {/* Ordens Pendentes */}
-          <div className="space-y-3">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-[#cf304a] flex items-center gap-2">
-              <Clock className="w-3.5 h-3.5" />
-              Saques Aguardando Liberação / Liquidação BB ({pendingWithdrawals.length})
-            </h4>
+          {withdrawalsSubTab === 'fila' ? (
+            <>
+              {/* Painel de Configuração Exclusiva GX PAGAMENTOS (App 300132) */}
+              <div className="p-4 bg-[#0b0e11] border border-[#2f343b] rounded-xl space-y-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold text-[#eaecef] flex items-center gap-2">
+                    <Building2 className="w-4 h-4 text-[#f0b90b]" />
+                    <span>GX PAGAMENTOS · App {pagamentosStatus?.applicationId || '300132'} · Contrato {normalizePagamentosContrato(pagamentosStatus?.contrato)} · API Vinculada: {pagamentosStatus?.apiName || 'Pagamentos em Lote (v1)'}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+                    <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasClientId ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
+                      BB_PAG_CLIENT_ID: {pagamentosStatus?.hasClientId ? 'OK' : 'AUSENTE'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasClientSecret ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
+                      BB_PAG_CLIENT_SECRET: {pagamentosStatus?.hasClientSecret ? 'OK' : 'AUSENTE'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasGwAppKey ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
+                      BB_PAG_GW_APP_KEY: {pagamentosStatus?.hasGwAppKey ? 'OK' : 'AUSENTE'}
+                    </span>
+                    <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasMtlsCert && pagamentosStatus?.hasMtlsKey ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
+                      mTLS: {pagamentosStatus?.hasMtlsCert && pagamentosStatus?.hasMtlsKey ? 'ATIVO' : 'AUSENTE'}
+                    </span>
+                  </div>
+                </div>
 
-            {pendingWithdrawals.length === 0 ? (
-              <div className="p-6 bg-[#0b0e11] border border-[#2f343b] rounded-lg text-center text-xs text-[#848e9c]">
-                Nenhum saque pendente de liberação no momento. Todos os saques estão 100% liquidados!
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] font-mono text-[#848e9c]">
+                  <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
+                    <span className="block text-[10px] text-[#848e9c]">Identificação Engecema ({pagamentosStatus?.apiName || 'Pagamentos em Lote (v1)'}):</span>
+                    <strong className="text-[#eaecef]">
+                      CNPJ {pagamentosStatus?.companyCnpj || '05368602000110'} · Contrato {normalizePagamentosContrato(pagamentosStatus?.contrato)}
+                    </strong>
+                  </div>
+                  <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
+                    <span className="block text-[10px] text-[#848e9c]">API Vinculada / Escopo OAuth 2.0:</span>
+                    <strong className="text-[#38bdf8] break-all">
+                      {pagamentosStatus?.scope
+                        ? `${pagamentosStatus?.apiName || 'Pagamentos em Lote (v1)'} (${pagamentosStatus.scope})`
+                        : `${pagamentosStatus?.apiName || 'Pagamentos em Lote (v1)'} · Vinculado ao Client ID`}
+                    </strong>
+                  </div>
+                  <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
+                    <span className="block text-[10px] text-[#848e9c]">Endpoint {pagamentosStatus?.apiName || 'Pagamentos em Lote (v1)'}:</span>
+                    <strong className="text-[#02c076] break-all">
+                      {pagamentosStatus?.transferEndpoint || 'https://api-ip.bb.com.br/pagamentos-lote/v1/lotes-transferencias-pix'}
+                    </strong>
+                  </div>
+                </div>
               </div>
-            ) : (
-              <div className="space-y-2.5">
-                {pendingWithdrawals.map((m) => (
-                  <div
-                    key={m.id || m.txid}
-                    className="p-4 bg-[#0b0e11] border border-[#cf304a]/30 rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-4"
-                  >
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-bold text-[#eaecef]">{m.clientName}</span>
-                        <span className="text-xs font-mono text-[#848e9c]">({m.clientEmail})</span>
-                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#cf304a]/20 text-[#cf304a]">
-                          {m.status}
-                        </span>
-                      </div>
-                      <div className="text-xs text-[#848e9c] mt-1">
-                        {m.description}
-                      </div>
-                      <div className="text-[10px] font-mono text-[#848e9c] mt-1">
-                        TXID: {m.txid} {m.pixKey ? `• Chave Pix: ${m.pixKey}` : ''} • Data: {new Date(m.createdAt).toLocaleString('pt-BR')}
-                      </div>
-                    </div>
 
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <div className="text-right mr-2 font-mono">
-                        <div className="text-base font-bold text-[#cf304a]">
-                          - R$ {Number(m.value).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+              {/* Ordens Pendentes */}
+              <div className="space-y-3">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-[#cf304a] flex items-center gap-2">
+                  <Clock className="w-3.5 h-3.5" />
+                  Saques Aguardando Liberação / Liquidação BB ({pendingWithdrawals.length})
+                </h4>
+
+                {pendingWithdrawals.length === 0 ? (
+                  <div className="p-6 bg-[#0b0e11] border border-[#2f343b] rounded-lg text-center text-xs text-[#848e9c]">
+                    Nenhum saque pendente de liberação no momento. Todos os saques estão 100% liquidados!
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {pendingWithdrawals.map((m) => (
+                      <div
+                        key={m.id || m.txid}
+                        className="p-4 bg-[#0b0e11] border border-[#cf304a]/30 rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-4"
+                      >
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-bold text-[#eaecef]">{m.clientName}</span>
+                            <span className="text-xs font-mono text-[#848e9c]">({m.clientEmail})</span>
+                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#cf304a]/20 text-[#cf304a]">
+                              {m.status}
+                            </span>
+                          </div>
+                          <div className="text-xs text-[#848e9c] mt-1">
+                            {m.description}
+                          </div>
+                          <div className="text-[10px] font-mono text-[#848e9c] mt-1">
+                            TXID: {m.txid} {m.pixKey ? `• Chave Pix: ${m.pixKey}` : ''} • Data: {new Date(m.createdAt).toLocaleString('pt-BR')}
+                          </div>
                         </div>
-                        <div className="text-[10px] text-[#848e9c]">Saída · Lote V1 (300132)</div>
+
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <div className="text-right mr-2 font-mono">
+                            <div className="text-base font-bold text-[#cf304a]">
+                              - R$ {Number(m.value).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                            </div>
+                            <div className="text-[10px] text-[#848e9c]">Saída · Lote V1 (300132)</div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleConfirmWithdrawal(m)}
+                            className="px-3 py-1.5 bg-[#02c076] hover:bg-[#02a062] text-black font-bold text-xs rounded-lg transition cursor-pointer"
+                          >
+                            Liquidar BB (Lote V1)
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleManualConfirmWithdrawal(m)}
+                            className="px-3 py-1.5 bg-[#2b3139] hover:bg-[#353c46] text-[#eaecef] font-semibold text-xs rounded-lg border border-[#474d57] transition cursor-pointer"
+                          >
+                            Baixa Manual
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleRefundWithdrawal(m)}
+                            className="px-3 py-1.5 bg-[#2b3139] hover:bg-[#cf304a]/30 text-[#cf304a] font-bold text-xs rounded-lg border border-[#cf304a]/30 transition cursor-pointer"
+                          >
+                            Estornar
+                          </button>
+                        </div>
                       </div>
-
-                      <button
-                        type="button"
-                        onClick={() => handleConfirmWithdrawal(m)}
-                        className="px-3 py-1.5 bg-[#02c076] hover:bg-[#02a062] text-black font-bold text-xs rounded-lg transition cursor-pointer"
-                      >
-                        Liquidar BB (Lote V1)
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleManualConfirmWithdrawal(m)}
-                        className="px-3 py-1.5 bg-[#2b3139] hover:bg-[#353c46] text-[#eaecef] font-semibold text-xs rounded-lg border border-[#474d57] transition cursor-pointer"
-                      >
-                        Baixa Manual
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => handleRefundWithdrawal(m)}
-                        className="px-3 py-1.5 bg-[#2b3139] hover:bg-[#cf304a]/30 text-[#cf304a] font-bold text-xs rounded-lg border border-[#cf304a]/30 transition cursor-pointer"
-                      >
-                        Estornar
-                      </button>
-                    </div>
+                    ))}
                   </div>
-                ))}
+                )}
               </div>
-            )}
-          </div>
 
-          {/* Histórico Recente de Saques Liquidados */}
-          <div className="pt-4 border-t border-[#2f343b]">
-            <h4 className="text-xs font-bold uppercase tracking-wider text-[#848e9c] mb-3">
-              Últimas Movimentações Bancárias Concluídas
-            </h4>
-            <div className="space-y-2">
-              {movements
-                .filter((m) => m.type === 'SAQUE BANCÁRIO' || m.type === 'ESTORNO DE SAQUE' || m.type === 'DEPÓSITO PIX')
-                .slice(0, 5)
-                .map((m) => (
-                  <div
-                    key={m.id || m.txid}
-                    className="p-3 bg-[#0b0e11] border border-[#2f343b] rounded-lg flex items-center justify-between text-xs"
+              {/* Histórico Recente de Saques Liquidados */}
+              <div className="pt-4 border-t border-[#2f343b]">
+                <div className="flex items-center justify-between mb-3">
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-[#848e9c]">
+                    Últimas Movimentações Bancárias Concluídas
+                  </h4>
+                  <button
+                    type="button"
+                    onClick={() => setWithdrawalsSubTab('historico')}
+                    className="text-[11px] font-semibold text-[#f0b90b] hover:underline cursor-pointer"
                   >
-                    <div>
-                      <span className="font-semibold text-[#eaecef]">{m.clientName}:</span>{' '}
-                      <span className="text-[#848e9c]">{m.description}</span>
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <span className={`font-mono font-bold ${m.type === 'DEPÓSITO PIX' ? 'text-[#02c076]' : m.type === 'ESTORNO DE SAQUE' ? 'text-[#38bdf8]' : 'text-[#eaecef]'}`}>
-                        R$ {Number(m.value).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => onOpenReceipt(m)}
-                        className="text-[11px] text-[#f0b90b] hover:underline font-semibold"
+                    Ver todas em Saques e Transferências Bancárias →
+                  </button>
+                </div>
+                <div className="space-y-2">
+                  {movements
+                    .filter((m) => m.type === 'SAQUE BANCÁRIO' || m.type === 'ESTORNO DE SAQUE' || m.type === 'DEPÓSITO PIX')
+                    .slice(0, 5)
+                    .map((m) => (
+                      <div
+                        key={m.id || m.txid}
+                        className="p-3 bg-[#0b0e11] border border-[#2f343b] rounded-lg flex items-center justify-between text-xs"
                       >
-                        Recibo
-                      </button>
-                    </div>
-                  </div>
-                ))}
-            </div>
-          </div>
+                        <div>
+                          <span className="font-semibold text-[#eaecef]">{m.clientName}:</span>{' '}
+                          <span className="text-[#848e9c]">{m.description}</span>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <span className={`font-mono font-bold ${m.type === 'DEPÓSITO PIX' ? 'text-[#02c076]' : m.type === 'ESTORNO DE SAQUE' ? 'text-[#38bdf8]' : 'text-[#eaecef]'}`}>
+                            R$ {Number(m.value).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => onOpenReceipt(m)}
+                            className="text-[11px] text-[#f0b90b] hover:underline font-semibold"
+                          >
+                            Recibo
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            </>
+          ) : (
+            <WithdrawalsTransfersTab
+              movements={movements}
+              queryingTxid={queryingBatchTxid}
+              onQueryBatchStatus={handleQueryPagamentosBatch}
+              onConfirmWithdrawal={handleConfirmWithdrawal}
+              onManualConfirmWithdrawal={handleManualConfirmWithdrawal}
+              onRefundWithdrawal={handleRefundWithdrawal}
+              onOpenReceipt={onOpenReceipt}
+            />
+          )}
         </div>
       )}
 

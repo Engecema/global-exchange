@@ -3376,7 +3376,7 @@ app.post('/api/pix/confirm-withdrawal', async (req, res) => {
   }
 });
 
-// 3.4. MÓDULO EXCLUSIVO GX PAGAMENTOS (APP 300132 · PAGAMENTOS EM LOTE V1 · SAQUES PIX)
+// 3.4. MÓDULO EXCLUSIVO GX PAGAMENTOS (APP 300132 · PAGAMENTOS EM LOTE (V1) · SAQUES PIX)
 app.get('/api/pagamentos/status', (req, res) => {
   return res.json(pagamentosService.getPublicPagamentosStatus());
 });
@@ -3392,11 +3392,13 @@ app.post('/api/pagamentos/oauth-test', async (req, res) => {
       statusCode: oauthRes.statusCode,
       applicationId: pagamentosService.BB_PAG_APPLICATION_ID,
       applicationName: pagamentosService.BB_PAG_APPLICATION_NAME,
-      apiName: pagCfg?.apiName || 'Pagamento em Lote (v1)',
+      apiName: pagCfg?.apiName || 'Pagamentos em Lote (v1)',
+      linkedApiLabel: pagCfg?.linkedApiLabel || 'API Vinculada / Escopo OAuth 2.0: Pagamentos em Lote (v1)',
       contrato: pagCfg?.contrato || '29076',
       companyCnpj: pagCfg?.companyCnpj || '05368602000110',
       oauthUrl: oauthRes.oauthUrl,
-      scope: oauthRes.scope,
+      scope: oauthRes.scope || '',
+      scopeOmitted: Boolean(oauthRes.scopeOmitted),
       hasAccessToken: Boolean(oauthRes.access_token),
       token_type: oauthRes.token_type,
       expires_in: oauthRes.expires_in,
@@ -3427,6 +3429,24 @@ app.post('/api/pagamentos/pix-transfer', async (req, res) => {
       httpStatus: 500,
       bbResponse: { error: 'server_error', message: err.message || 'Erro inesperado no módulo GX PAGAMENTOS V1.' },
       message: err.message || 'Erro inesperado no módulo GX PAGAMENTOS V1.',
+    });
+  }
+});
+
+app.post('/api/pagamentos/query-batch', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const result = await pagamentosService.queryPagamentosBatchStatus({
+      txid: body.txid,
+      numeroRequisicao: body.numeroRequisicao || body.protocolo,
+    });
+    return res.status(result.httpStatus || (result.success ? 200 : 400)).json(result);
+  } catch (err) {
+    return res.status(500).json({
+      success: false,
+      httpStatus: 500,
+      bbResponse: { error: 'server_error', message: err.message || 'Erro ao consultar status do lote no Banco do Brasil.' },
+      message: err.message || 'Erro ao consultar status do lote no Banco do Brasil.',
     });
   }
 });

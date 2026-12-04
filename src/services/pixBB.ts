@@ -1414,7 +1414,7 @@ export async function clearBBCredentialsAPI(applicationId?: string): Promise<{
 }
 
 // =========================================================================
-// MÓDULO SEPARADO: GX PAGAMENTOS (APP 300132 · PAGAMENTO EM LOTE (V1))
+// MÓDULO SEPARADO: GX PAGAMENTOS (APP 300132 · PAGAMENTOS EM LOTE (V1))
 // Exclusivo para transferências Pix de saída (Saques Pix)
 // =========================================================================
 
@@ -1431,7 +1431,9 @@ export interface PagamentosStatusResult {
   applicationId: string;
   applicationName: string;
   apiName: string;
+  linkedApiLabel?: string;
   scope: string;
+  scopeOmitted?: boolean;
   contrato: string;
   numeroContratoPagamento?: number;
   companyCnpj: string;
@@ -1453,16 +1455,20 @@ export interface PagamentosTransferResult {
   stage?: string;
   applicationId?: string;
   applicationName?: string;
+  apiName?: string;
   contrato?: string;
   numeroContratoPagamento?: number;
   companyCnpj?: string;
   oauthUrl?: string;
   endpoint?: string;
   scope?: string;
+  scopeOmitted?: boolean;
   requestPayload?: any;
   txid?: string;
   protocolo?: string;
   endToEndId?: string;
+  estadoRequisicao?: any;
+  isSettledInBB?: boolean;
   bbResponse: any;
   raw?: string;
   message: string;
@@ -1484,6 +1490,7 @@ export async function fetchPagamentosStatusAPI(): Promise<PagamentosStatusResult
     const normalizedContrato = normalizePagamentosContrato(data.contrato || data.numeroContratoPagamento);
     return {
       ...data,
+      apiName: data.apiName || 'Pagamentos em Lote (v1)',
       contrato: normalizedContrato,
       numeroContratoPagamento: parseInt(normalizedContrato, 10) || 29076,
       companyCnpj: String(data.companyCnpj || '05368602000110').replace(/\D/g, '') || '05368602000110',
@@ -1510,10 +1517,12 @@ export async function testPagamentosOAuthAPI(): Promise<PagamentosTransferResult
       statusCode: httpStatus,
       applicationId: data?.applicationId || '300132',
       applicationName: data?.applicationName || 'GX PAGAMENTOS',
+      apiName: data?.apiName || 'Pagamentos em Lote (v1)',
       contrato: normalizePagamentosContrato(data?.contrato),
       companyCnpj: String(data?.companyCnpj || '05368602000110').replace(/\D/g, '') || '05368602000110',
       oauthUrl: data?.oauthUrl,
-      scope: data?.scope || 'pagamentos-lote.requisicao',
+      scope: data?.scope || '',
+      scopeOmitted: Boolean(data?.scopeOmitted),
       hasAccessToken: Boolean(data?.hasAccessToken),
       expires_in: data?.expires_in ?? null,
       bbResponse: data?.bbResponse ?? data ?? { httpStatus },
@@ -1575,6 +1584,7 @@ export async function executePagamentosPixTransferAPI(params: {
       stage: data?.stage,
       applicationId: data?.applicationId || '300132',
       applicationName: data?.applicationName || 'GX PAGAMENTOS',
+      apiName: data?.apiName || 'Pagamentos em Lote (v1)',
       contrato: resolvedContrato,
       numeroContratoPagamento: parseInt(resolvedContrato, 10) || 29076,
       companyCnpj: resolvedCnpj,
@@ -1593,8 +1603,80 @@ export async function executePagamentosPixTransferAPI(params: {
       success: false,
       httpStatus: 502,
       statusCode: 502,
-      bbResponse: { error: 'network_error', message: err?.message || 'Falha de comunicação com o servidor Pagamento em Lote (v1).' },
-      message: err?.message || 'Falha de comunicação com o servidor Pagamento em Lote (v1).',
+      bbResponse: { error: 'network_error', message: err?.message || 'Falha de comunicação com o servidor Pagamentos em Lote (v1).' },
+      message: err?.message || 'Falha de comunicação com o servidor Pagamentos em Lote (v1).',
+    };
+  }
+}
+
+export async function queryPagamentosBatchStatusAPI(params: {
+  txid?: string;
+  numeroRequisicao?: string;
+  operatorEmail?: string;
+}): Promise<PagamentosTransferResult> {
+  try {
+    await ensureAdminSessionToken().catch(() => undefined);
+    const res = await fetch('/api/pagamentos/query-batch', {
+      method: 'POST',
+      credentials: 'include',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json', Accept: 'application/json' }),
+      body: JSON.stringify({
+        txid: params.txid,
+        numeroRequisicao: params.numeroRequisicao,
+      }),
+    });
+    const data = await parseSafeJson<any>(res);
+    const httpStatus = Number(data?.httpStatus || res.status || 500);
+    const exactBbResponse = data?.bbResponse !== undefined ? data.bbResponse : (data || { httpStatus });
+    const ok = Boolean(res.ok && data?.success);
+    const resolvedContrato = normalizePagamentosContrato(data?.contrato || data?.numeroContratoPagamento);
+    const resolvedCnpj = String(data?.companyCnpj || '05368602000110').replace(/\D/g, '') || '05368602000110';
+
+    if (ok && data?.isSettledInBB && params.txid) {
+      StorageService.confirmWithdrawalSettlement({
+        txid: params.txid,
+        officialEndToEndId: data?.endToEndId || undefined,
+        bbPagamentosHttpStatus: httpStatus,
+        bbPagamentosResponse: exactBbResponse,
+        bbPagamentosContrato: resolvedContrato,
+        bbPagamentosProtocol: data?.protocolo || params.numeroRequisicao || undefined,
+        operatorEmail: params.operatorEmail,
+        notes: `Confirmado via consulta de lote BB (App 300132 · Req ${data?.protocolo || params.numeroRequisicao || '—'} · HTTP ${httpStatus})`,
+      });
+    }
+
+    return {
+      success: ok,
+      httpStatus,
+      statusCode: httpStatus,
+      stage: data?.stage || 'query_batch',
+      applicationId: data?.applicationId || '300132',
+      applicationName: data?.applicationName || 'GX PAGAMENTOS',
+      apiName: data?.apiName || 'Pagamentos em Lote (v1)',
+      contrato: resolvedContrato,
+      numeroContratoPagamento: parseInt(resolvedContrato, 10) || 29076,
+      companyCnpj: resolvedCnpj,
+      oauthUrl: data?.oauthUrl,
+      endpoint: data?.endpoint,
+      txid: params.txid,
+      protocolo: data?.protocolo || params.numeroRequisicao,
+      endToEndId: data?.endToEndId,
+      estadoRequisicao: data?.estadoRequisicao,
+      isSettledInBB: Boolean(data?.isSettledInBB),
+      bbResponse: exactBbResponse,
+      raw: data?.raw,
+      message: data?.message || data?.error || `HTTP ${httpStatus}`,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      httpStatus: 502,
+      statusCode: 502,
+      stage: 'query_batch',
+      txid: params.txid,
+      protocolo: params.numeroRequisicao,
+      bbResponse: { error: 'network_error', message: err?.message || 'Falha ao consultar lote na API Pagamentos em Lote (v1).' },
+      message: err?.message || 'Falha ao consultar lote na API Pagamentos em Lote (v1).',
     };
   }
 }
