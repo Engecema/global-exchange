@@ -589,6 +589,9 @@ function buildPixBatchTransferPayload(params = {}, config = getPagamentosConfig(
   const directWithdrawalDescription = `Saque Direto Conta Global Exchange (${originMeta.accountType} - ${originMeta.holderLabel}) -> Destino escolhido pelo cliente (${destinoEscolhido})`;
   const descInstantaneo = sanitizeTextForBB(directWithdrawalDescription, 140);
 
+  // Especificação BB Pagamentos em Lote (v1) para transferência por Chave Pix (formaIdentificacao 1, 2, 3 ou 4):
+  // Enviar estritamente os campos exigidos para chave Pix, sem campos bancários zerados
+  // (agencia, conta, digitoVerificadorConta, tipoConta, numeroCOMPE, numeroISPB, contaPagamento).
   const transferItem = {
     data: formatBBDataInt(new Date()),
     valor: numAmount,
@@ -597,8 +600,19 @@ function buildPixBatchTransferPayload(params = {}, config = getPagamentosConfig(
     ...keyInfo.fields,
   };
 
-  if (txidRef) {
-    transferItem.codigoIdentificadorPagamento = txidRef.slice(0, 35);
+  const disallowedBankFields = [
+    'agencia',
+    'conta',
+    'digitoVerificadorConta',
+    'tipoConta',
+    'numeroCOMPE',
+    'numeroISPB',
+    'contaPagamento',
+  ];
+  for (const bankField of disallowedBankFields) {
+    if (Object.prototype.hasOwnProperty.call(transferItem, bankField)) {
+      delete transferItem[bankField];
+    }
   }
 
   const payload = {
@@ -999,7 +1013,16 @@ function extractBBTransferErrors(data) {
         messages.push(item.trim());
         continue;
       }
-      const code = item.codigo || item.codigoErro || item.codigoOcorrencia || item.codigoMotivo || item.codigoCritica || '';
+      const code =
+        item.codigo ||
+        item.codigoErro ||
+        item.codigoOcorrencia ||
+        item.codigoDevolucao ||
+        item.codigoMotivo ||
+        item.codigoMotivoDevolucao ||
+        item.codigoRejeicao ||
+        item.codigoCritica ||
+        '';
       const msg =
         item.mensagem ||
         item.mensagemErro ||
@@ -1007,7 +1030,11 @@ function extractBBTransferErrors(data) {
         item.textoErro ||
         item.descricao ||
         item.descricaoOcorrencia ||
+        item.descricaoDevolucao ||
+        item.descricaoRejeicao ||
+        item.detalheOcorrencia ||
         item.motivo ||
+        item.motivoDevolucao ||
         item.ocorrencia ||
         item.critica ||
         item.detalhe ||
@@ -1022,25 +1049,38 @@ function extractBBTransferErrors(data) {
   collectFromList(data.errors);
   collectFromList(data.ocorrencias);
   collectFromList(data.listaOcorrencias);
+  collectFromList(data.listaOcorrencia);
   collectFromList(data.devolucoes);
   collectFromList(data.listaDevolucao);
+  collectFromList(data.listaDevolucoes);
   collectFromList(data.criticas);
   collectFromList(data.listaCriticas);
   collectFromList(data.errosValidacao);
 
+  const directCode =
+    data.codigoDevolucao ||
+    data.codigoMotivoDevolucao ||
+    data.codigoOcorrencia ||
+    data.codigoRejeicao ||
+    data.codigoErro ||
+    '';
   const directMsg =
     data.mensagemErro ||
     data.textoErro ||
     data.motivoRejeicao ||
     data.motivoDevolucao ||
     data.motivoInconsistencia ||
+    data.descricaoOcorrencia ||
+    data.descricaoDevolucao ||
+    data.descricaoRejeicao ||
+    data.detalheOcorrencia ||
     data.descricaoErro ||
     '';
   if (String(directMsg || '').trim()) {
-    const code = data.codigoErro ? `[${data.codigoErro}] ` : '';
+    const code = directCode ? `[${directCode}] ` : '';
     messages.push(`${code}${String(directMsg).trim()}`);
-  } else if (data.codigoErro) {
-    messages.push(`Código de erro BB: ${data.codigoErro}`);
+  } else if (directCode) {
+    messages.push(`Código ocorrência/devolução BB: ${directCode}`);
   }
 
   return Array.from(new Set(messages.filter(Boolean))).join(' | ');
@@ -1077,24 +1117,29 @@ function evaluatePagamentosStatus({ batchData, transferData, httpOk, httpStatus,
 
   const codigoEstadoRaw =
     transferData?.codigoEstado ??
+    transferData?.codigoEstadoPagamento ??
     firstTransfer?.codigoEstado ??
+    firstTransfer?.codigoEstadoPagamento ??
     batchData?.codigoEstado ??
     null;
 
   const estadoPagamentoRaw = String(
     transferData?.estadoPagamento ||
+      transferData?.nomeEstadoPagamento ||
       transferData?.textoEstado ||
       transferData?.descricaoEstado ||
       transferData?.situacao ||
       transferData?.estado ||
       (typeof transferData?.codigoEstado === 'string' ? transferData.codigoEstado : '') ||
       firstTransfer?.estadoPagamento ||
+      firstTransfer?.nomeEstadoPagamento ||
       firstTransfer?.textoEstado ||
       firstTransfer?.descricaoEstado ||
       firstTransfer?.situacao ||
       firstTransfer?.estado ||
       (typeof firstTransfer?.codigoEstado === 'string' ? firstTransfer.codigoEstado : '') ||
       batchData?.estadoPagamento ||
+      batchData?.nomeEstadoPagamento ||
       batchData?.textoEstado ||
       batchData?.descricaoEstado ||
       batchData?.situacao ||
@@ -1144,7 +1189,7 @@ function evaluatePagamentosStatus({ batchData, transferData, httpOk, httpStatus,
 
     const isRejectedOnPost =
       (estadoRequisicaoNum !== null && [3, 7, 9].includes(estadoRequisicaoNum)) ||
-      /\b(REJEITAD[OA]?|DEVOLVID[OA]?|CANCELAD[OA]?|INCONSISTENTE|RECUSAD[OA]?|ESTORNAD[OA]?|NAO\s+PAG[OA]?|IMPEDID[OA]?|FALH[OA]?|ERRO|BLOQUEAD[OA]?)\b/i.test(estadoPagamentoNorm) ||
+      /\b(REJEITAD[OA]?|DEVOLVID[OA]?|CANCELAD[OA]?|INCONSISTENTE|RECUSAD[OA]?|ESTORNAD[OA]?|NAO[\s_]+(?:PAG[OA]?|EFETIVAD[OA]?|EFETUAD[OA]?)|IMPEDID[OA]?|FALH[OA]?|ERRO|BLOQUEAD[OA]?)\b/i.test(estadoPagamentoNorm) ||
       Boolean(bbErrorText);
 
     if (isRejectedOnPost) {
@@ -1164,7 +1209,7 @@ function evaluatePagamentosStatus({ batchData, transferData, httpOk, httpStatus,
 
     const detail =
       estadoRequisicaoNum === 4
-        ? 'Lote recepcionado, aguardando assinatura/liberação no convênio 29076 (BB PJ)'
+        ? `Requisição processada pelo lote com pagamento não efetivado/rejeitado ou aguardando efetivação (estadoRequisicao: 4)${estadoPagamentoRaw ? ` · estadoPagamento: ${estadoPagamentoRaw}` : ''}`
         : `Processando Lote / Aguardando Liquidação Destino (estadoRequisicao: ${estadoRequisicaoRaw ?? '1'})`;
 
     return {
@@ -1182,24 +1227,31 @@ function evaluatePagamentosStatus({ batchData, transferData, httpOk, httpStatus,
 
   // Etapa 3 (Consulta GET): só conclui quando confirmar liquidação real na conta destino
   const isRejectedKeyword =
-    /\b(REJEITAD[OA]?|DEVOLVID[OA]?|CANCELAD[OA]?|INCONSISTENTE|RECUSAD[OA]?|ESTORNAD[OA]?|NAO\s+PAG[OA]?|NAO\s+EFETIVAD[OA]?|IMPEDID[OA]?|FALH[OA]?|ERRO|BLOQUEAD[OA]?|INVALID[OA]?)\b/i.test(estadoPagamentoNorm);
+    /\b(REJEITAD[OA]?|DEVOLVID[OA]?|CANCELAD[OA]?|INCONSISTENTE|RECUSAD[OA]?|ESTORNAD[OA]?|NAO[\s_]+(?:PAG[OA]?|EFETIVAD[OA]?|EFETUAD[OA]?)|IMPEDID[OA]?|FALH[OA]?|ERRO|BLOQUEAD[OA]?|INVALID[OA]?)\b/i.test(estadoPagamentoNorm);
   const isRejectedReqCode = estadoRequisicaoNum !== null && [3, 7, 9].includes(estadoRequisicaoNum);
 
   const isWaitingKeyword =
-    /AGUARDAND|DEBITO|SALDO|PENDENT|PROCESSAND|AGENDAD|CONSISTENT|PREPARANDO|ASSINATURA|ALCADA|LIBERACAO|EM\s+PROCESSAMENTO|NAO\s+LIBERAD|INICIAD/i.test(estadoPagamentoNorm) &&
+    /AGUARDAND|DEBITO|SALDO|PENDENT|PROCESSAND|AGENDAD|CONSISTENT|PREPARANDO|LIBERACAO|EM[\s_]+PROCESSAMENTO|NAO[\s_]+LIBERAD|INICIAD/i.test(estadoPagamentoNorm) &&
     !/\bDEBITAD[OA]\b/i.test(estadoPagamentoNorm);
 
   const isPaidKeyword =
-    !/AGUARDAND|NAO\s+PAG|NAO\s+EFETIVAD|PENDENT/i.test(estadoPagamentoNorm) &&
-    /\b(PAGO|PAGAMENTO\s+EFETUADO|EFETIVAD[OA]?|CREDITAD[OA]?|LIQUIDAD[OA]?|CONCLUID[OA]?)\b/i.test(estadoPagamentoNorm);
+    !/AGUARDAND|NAO[\s_]+PAG|NAO[\s_]+EFETIVAD|NAO[\s_]+EFETUAD|PENDENT/i.test(estadoPagamentoNorm) &&
+    /\b(PAGO|PAGAMENTO[\s_]+EFETUAD[OA]?|EFETIVAD[OA]?|CREDITAD[OA]?|LIQUIDAD[OA]?|CONCLUID[OA]?)\b/i.test(estadoPagamentoNorm);
 
   const isRejectedInBB = isRejectedKeyword || isRejectedReqCode || Boolean(bbErrorText);
 
+  const individualStateParts = [];
+  if (estadoPagamentoRaw) individualStateParts.push(`estadoPagamento: ${estadoPagamentoRaw}`);
+  if (codigoEstadoRaw !== null && codigoEstadoRaw !== undefined && String(codigoEstadoRaw).trim() !== '') {
+    individualStateParts.push(`codigoEstado: ${codigoEstadoRaw}`);
+  }
+  const individualStateSummary = individualStateParts.join(' · ');
+
   if (isRejectedInBB) {
-    const stateLabel = estadoPagamentoRaw || (estadoRequisicaoRaw !== null ? `estadoRequisicao ${estadoRequisicaoRaw}` : `HTTP ${httpStatus}`);
+    const stateLabel = individualStateSummary || (estadoRequisicaoRaw !== null ? `estadoRequisicao ${estadoRequisicaoRaw}` : `HTTP ${httpStatus}`);
     const rejectionReason = bbErrorText
       ? `${stateLabel}${stateLabel ? ' · ' : ''}${bbErrorText}`
-      : (estadoPagamentoRaw ||
+      : (individualStateSummary ||
           (estadoRequisicaoRaw !== null && estadoRequisicaoRaw !== undefined
             ? `Transferência rejeitada/devolvida pelo BB (estadoRequisicao: ${estadoRequisicaoRaw})`
             : `Erro na consulta BB (HTTP ${httpStatus})`));
@@ -1212,7 +1264,7 @@ function evaluatePagamentosStatus({ batchData, transferData, httpOk, httpStatus,
       isProcessingInBB: false,
       isRejectedInBB: true,
       rejectionReason,
-      bbStateDetail: `Rejeitado / Devolvido no BB: ${rejectionReason}`,
+      bbStateDetail: `Rejeitado / Não Efetivado no BB: ${rejectionReason}`,
     };
   }
 
@@ -1223,12 +1275,12 @@ function evaluatePagamentosStatus({ batchData, transferData, httpOk, httpStatus,
 
   let bbStateDetail = '';
   if (isSettledInBB) {
-    bbStateDetail = `Transferência Concluída · Creditado na Conta Destino${estadoPagamentoRaw ? ` (${estadoPagamentoRaw})` : ''}${officialE2E ? ` · E2E ${officialE2E}` : ''}`;
+    bbStateDetail = `Transferência Concluída · Creditado na Conta Destino${individualStateSummary ? ` (${individualStateSummary})` : ''}${officialE2E ? ` · E2E ${officialE2E}` : ''}`;
   } else if (httpOk) {
     if (estadoRequisicaoNum === 4) {
-      bbStateDetail = `Pendente de assinatura/liberação no convênio ${transferData?.numeroContratoPagamento || 29076} (Gerenciador Financeiro BB PJ · estadoRequisicao: 4)${estadoPagamentoRaw ? ` · ${estadoPagamentoRaw}` : ''}`;
-    } else if (isWaitingKeyword || estadoPagamentoRaw) {
-      bbStateDetail = `Estado real BB: ${estadoPagamentoRaw}${estadoRequisicaoRaw !== null ? ` (estadoRequisicao: ${estadoRequisicaoRaw})` : ''} — Aguardando liquidação final na conta destino`;
+      bbStateDetail = `Requisição processada pelo lote com pagamento não efetivado / rejeitado ou aguardando efetivação (estadoRequisicao: 4)${individualStateSummary ? ` · ${individualStateSummary}` : ''}`;
+    } else if (isWaitingKeyword || individualStateSummary) {
+      bbStateDetail = `Estado real BB: ${individualStateSummary || estadoPagamentoRaw}${estadoRequisicaoRaw !== null ? ` (estadoRequisicao: ${estadoRequisicaoRaw})` : ''} — Aguardando liquidação final na conta destino`;
     } else if (estadoRequisicaoRaw !== null) {
       bbStateDetail = `Processando Lote / Aguardando Liquidação Destino (estadoRequisicao: ${estadoRequisicaoRaw})`;
     } else {
@@ -1629,9 +1681,8 @@ async function executeResilientBBGetCandidates({ candidates, accessToken, gwAppK
  * 1) Lote / Solicitação:
  *    - Primária:  GET /pagamentos-lote/v1/lotes-transferencias-pix/{numeroRequisicao}/solicitacao
  *    - Fallback:  GET /pagamentos-lote/v1/solicitacoes-transferencias-pix/{numeroRequisicao}
- * 2) Pagamento individual até a conta destino:
- *    - Primária:  GET /pagamentos-lote/v1/pagamentos-pix/{identificadorPagamento}
- *    - Fallback:  GET /pagamentos-lote/v1/transferencias/{identificadorPagamento}
+ * 2) Pagamento individual até a conta destino (escopo pagamentos-lote.transferencias-pix-info):
+ *    - Oficial:   GET /pagamentos-lote/v1/pagamentos-pix/{identificadorPagamento}
  */
 async function queryPagamentosBatchStatus(params = {}) {
   const config = getPagamentosConfig();
@@ -1757,10 +1808,6 @@ async function queryPagamentosBatchStatus(params = {}) {
         {
           tipo: 'PAGAMENTO_PIX',
           url: `https://${baseTransferUrl.hostname}${v1RootPath}/pagamentos-pix/${encodedId}`,
-        },
-        {
-          tipo: 'TRANSFERENCIA_FALLBACK',
-          url: `https://${baseTransferUrl.hostname}${v1RootPath}/transferencias/${encodedId}`,
         },
       ];
 

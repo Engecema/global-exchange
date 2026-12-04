@@ -496,7 +496,7 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
             ) : null}
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px] font-mono">
             <div className="bg-[#0b0e11] border border-[#2f343b] rounded p-2">
               <span className="text-[10px] text-[#848e9c] block">Nº Requisição (Lote):</span>
               <strong className="text-[#f0b90b]">{activeQueryResult.protocolo || '—'}</strong>
@@ -506,13 +506,19 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
               <strong className="text-[#38bdf8] break-all">{activeQueryResult.identificadorPagamento || '—'}</strong>
             </div>
             <div className="bg-[#0b0e11] border border-[#2f343b] rounded p-2">
-              <span className="text-[10px] text-[#848e9c] block">Estado Lote / Pix:</span>
+              <span className="text-[10px] text-[#848e9c] block">estadoRequisicao (Lote):</span>
               <strong className="text-[#eaecef]">
                 {activeQueryResult.estadoRequisicao ?? '—'}
+                {Number(activeQueryResult.estadoRequisicao) === 4 ? ' (Proc. s/ efetivação)' : ''}
+              </strong>
+            </div>
+            <div className="bg-[#0b0e11] border border-[#2f343b] rounded p-2">
+              <span className="text-[10px] text-[#848e9c] block">estadoPagamento / codigoEstado:</span>
+              <strong className={activeQueryResult.isSettledInBB ? 'text-[#02c076]' : activeQueryResult.isRejectedInBB ? 'text-[#cf304a]' : 'text-[#f0b90b]'}>
+                {activeQueryResult.estadoPagamento || '—'}
                 {activeQueryResult.codigoEstado !== undefined && activeQueryResult.codigoEstado !== null
-                  ? ` · cod ${String(activeQueryResult.codigoEstado)}`
+                  ? ` (cod: ${String(activeQueryResult.codigoEstado)})`
                   : ''}
-                {activeQueryResult.estadoPagamento ? ` · ${activeQueryResult.estadoPagamento}` : ''}
               </strong>
             </div>
             <div className="bg-[#0b0e11] border border-[#2f343b] rounded p-2">
