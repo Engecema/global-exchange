@@ -1531,7 +1531,10 @@ async function requestBBOAuthTokenDetailed(customScope, customCredentials = {}) 
   // Credenciais de Cobrança são lidas estritamente de process.env (nunca aceitam override via body do navegador)
   const clientId = cleanEnvCredential(config.clientId);
   const clientSecret = cleanEnvCredential(config.clientSecret);
-  const gwAppKey = sanitizeGwAppKey(config.gwAppKey, true);
+  const gwAppKey = sanitizeGwAppKey(
+    customCredentials?.gwAppKey || config.gwAppKey || process.env.BB_PIX_GW_APP_KEY,
+    true
+  );
 
   const rawTargetScope = customScope !== undefined
     ? customScope
@@ -1561,7 +1564,7 @@ async function requestBBOAuthTokenDetailed(customScope, customCredentials = {}) 
   }
 
   if (!clientId || !clientSecret || !gwAppKey) {
-    const errMessage = 'Credenciais BB_CLIENT_ID, BB_CLIENT_SECRET ou BB_GW_APP_KEY não configuradas.';
+    const errMessage = 'Credenciais BB_CLIENT_ID, BB_CLIENT_SECRET ou BB_GW_APP_KEY / BB_PIX_GW_APP_KEY não configuradas.';
     return {
       success: false,
       statusCode: 400,
@@ -1937,9 +1940,47 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
   const isHomolog = environment === 'homologation';
   const oauthEndpoint = isHomolog ? BB_HM_OAUTH_URL : normalizeUrl(config.oauthUrl || BB_PROD_OAUTH_URL);
   const pixApiEndpoint = resolvePixBaseUrl(isHomolog);
-  const gwAppKey = sanitizeGwAppKey(process.env.BB_GW_APP_KEY || config.gwAppKey, true);
+  const rawPixGwKey = cleanEnvCredential(process.env.BB_PIX_GW_APP_KEY || '');
+  const gwAppKey = sanitizeGwAppKey(
+    options?.gwAppKey ||
+      (options?.preferPixGwAppKey
+        ? (rawPixGwKey || process.env.BB_GW_APP_KEY || config.gwAppKey)
+        : (process.env.BB_GW_APP_KEY || rawPixGwKey || config.gwAppKey)),
+    true
+  );
 
-  const tokenResult = await requestBBOAuthTokenDetailed(undefined, { environment });
+  const targetScope = options?.scope !== undefined ? options.scope : undefined;
+  const rawPixKey = String(
+    options?.pixKey ||
+      cleanEnvTrimmed(process.env.BB_PIX_KEY || process.env.CHAVE_PIX || '') ||
+      config.pixKey ||
+      '05368602000110'
+  ).trim();
+  const cleanTargetPixKey = rawPixKey.replace(/[^\w.@+-]/g, '') || '05368602000110';
+
+  const bankWebhookEndpoint = options?.exactPixKeyEndpoint
+    ? `${pixApiEndpoint}/webhook/${encodeURIComponent(cleanTargetPixKey)}`
+    : resolveBBWebhooksEndpoint(
+        isHomolog,
+        process.env.BB_WEBHOOKS_URL,
+        pixApiEndpoint,
+        config.pixKey
+      );
+
+  if (!gwAppKey) {
+    const missingKeyErr = new Error('Chave de aplicação (BB_PIX_GW_APP_KEY / BB_GW_APP_KEY) não configurada.');
+    missingKeyErr.statusCode = 400;
+    missingKeyErr.httpStatus = 400;
+    missingKeyErr.endpoint = bankWebhookEndpoint;
+    missingKeyErr.oauthUrl = oauthEndpoint;
+    missingKeyErr.pixApiUrl = pixApiEndpoint;
+    missingKeyErr.pixBaseUrl = pixApiEndpoint;
+    missingKeyErr.mtlsUsed = !isHomolog;
+    missingKeyErr.bbResponse = { error: 'missing_gw_app_key', message: missingKeyErr.message };
+    throw missingKeyErr;
+  }
+
+  const tokenResult = await requestBBOAuthTokenDetailed(targetScope, { environment, gwAppKey });
   if (!tokenResult.success || !tokenResult.access_token) {
     const err = new Error(tokenResult.message || `Falha OAuth BB (HTTP ${tokenResult.httpStatus || 401})`);
     err.statusCode = tokenResult.httpStatus || 401;
@@ -1949,6 +1990,8 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
     err.oauthUrl = oauthEndpoint;
     err.pixApiUrl = pixApiEndpoint;
     err.pixBaseUrl = pixApiEndpoint;
+    err.endpoint = bankWebhookEndpoint;
+    err.scope = targetScope || tokenResult.scope;
     err.mtlsUsed = !isHomolog;
     throw err;
   }
@@ -1961,9 +2004,10 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
   const rawCandidate = String(webhookUrl || config.webhookCallbackUrl || getCanonicalWebhookCallbackUrl()).trim();
   let cleanCandidate = sanitizeWebhookCallbackUrl(rawCandidate);
 
-  // Anexa automaticamente ?token=${BB_WEBHOOK_SECRET} na URL de callback registrada no BB (nunca retorna o segredo puro em logs/respostas)
+  // Anexa automaticamente ?token=${BB_WEBHOOK_SECRET} apenas quando não for solicitada URL exata
   const webhookSecret = getBBWebhookSecret();
-  if (webhookSecret) {
+  const shouldAttachToken = Boolean(webhookSecret && !options?.exactWebhookUrl);
+  if (shouldAttachToken) {
     try {
       const parsedCallback = new URL(cleanCandidate);
       parsedCallback.searchParams.delete('secret');
@@ -1982,14 +2026,6 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
     webhookUrl: EXCLUSIVE_BB_WEBHOOK_URL,
   };
   const postData = JSON.stringify(payload);
-
-  // Endpoint oficial Pix V2 de consumo da API do Banco do Brasil (ignora qualquer URL legada api.bb.com.br ou bb.com.br salva em banco/runtime)
-  const bankWebhookEndpoint = resolveBBWebhooksEndpoint(
-    isHomolog,
-    process.env.BB_WEBHOOKS_URL,
-    pixApiEndpoint,
-    config.pixKey
-  );
 
   const TIMEOUT_MS = 15000;
   try {
@@ -2064,8 +2100,11 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
                 pixBaseUrl: pixApiEndpoint,
                 mtlsUsed: !isHomolog,
                 endpoint: bankWebhookEndpoint,
-                callbackUrl: maskWebhookSecretInUrl(EXCLUSIVE_BB_WEBHOOK_URL),
-                tokenAttached: Boolean(webhookSecret),
+                pixKey: cleanTargetPixKey,
+                scope: targetScope || tokenResult.scope || 'cob.write cob.read pix.write pix.read',
+                webhookUrl: EXCLUSIVE_BB_WEBHOOK_URL,
+                callbackUrl: shouldAttachToken ? maskWebhookSecretInUrl(EXCLUSIVE_BB_WEBHOOK_URL) : EXCLUSIVE_BB_WEBHOOK_URL,
+                tokenAttached: shouldAttachToken,
                 bbResponse: exactBbResponse,
                 body,
                 numeroContrato: contractStr,
@@ -2087,6 +2126,8 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
               err.oauthUrl = oauthEndpoint;
               err.pixApiUrl = pixApiEndpoint;
               err.pixBaseUrl = pixApiEndpoint;
+              err.pixKey = cleanTargetPixKey;
+              err.scope = targetScope || tokenResult.scope;
               err.mtlsUsed = !isHomolog;
               doneReject(err);
             }

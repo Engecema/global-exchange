@@ -43,6 +43,7 @@ import {
   WebhookEventRecord,
   fetchPagamentosStatusAPI,
   testPagamentosOAuthAPI,
+  registerBBPixWebhookAutoAPI,
   executePagamentosPixTransferAPI,
   queryPagamentosBatchStatusAPI,
   PagamentosStatusResult,
@@ -209,6 +210,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [pagamentosStatus, setPagamentosStatus] = useState<PagamentosStatusResult | null>(null);
   const [pagamentosResult, setPagamentosResult] = useState<PagamentosTransferResult | null>(null);
   const [isTestingPagamentosOAuth, setIsTestingPagamentosOAuth] = useState<boolean>(false);
+  const [isRegisteringBBWebhook, setIsRegisteringBBWebhook] = useState<boolean>(false);
   const [withdrawalsSubTab, setWithdrawalsSubTab] = useState<'fila' | 'historico'>('fila');
   const [queryingBatchTxid, setQueryingBatchTxid] = useState<string | null>(null);
   const [autoTrackingTxid, setAutoTrackingTxid] = useState<string | null>(null);
@@ -842,6 +844,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       showFeedback('error', err?.message || 'Erro ao testar OAuth App I99069.');
     } finally {
       setIsTestingPagamentosOAuth(false);
+    }
+  };
+
+  const handleRegisterBBWebhook = async () => {
+    setIsRegisteringBBWebhook(true);
+    try {
+      const res = await registerBBPixWebhookAutoAPI('https://global-exchange-zecy.onrender.com/webhook/bb-pix');
+      setPagamentosResult(res);
+      if (res.success) {
+        showFeedback('success', res.message || `Webhook BB Pix cadastrado com sucesso (HTTP ${res.httpStatus})!`);
+      } else {
+        showFeedback('error', res.message || `Cadastro de Webhook BB Pix retornou HTTP ${res.httpStatus}.`);
+      }
+    } catch (err: any) {
+      showFeedback('error', err?.message || 'Erro ao cadastrar Webhook BB Pix.');
+    } finally {
+      setIsRegisteringBBWebhook(false);
     }
   };
 
@@ -2101,15 +2120,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={handleTestPagamentosOAuth}
-              disabled={isTestingPagamentosOAuth}
-              className="px-3.5 py-2 bg-[#2b3139] hover:bg-[#353c46] text-[#f0b90b] border border-[#f0b90b]/40 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isTestingPagamentosOAuth ? 'animate-spin' : ''}`} />
-              <span>{isTestingPagamentosOAuth ? 'Autenticando...' : 'Testar OAuth 2.0 + mTLS (App I99069)'}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleTestPagamentosOAuth}
+                disabled={isTestingPagamentosOAuth}
+                className="px-3.5 py-2 bg-[#2b3139] hover:bg-[#353c46] text-[#f0b90b] border border-[#f0b90b]/40 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${isTestingPagamentosOAuth ? 'animate-spin' : ''}`} />
+                <span>{isTestingPagamentosOAuth ? 'Autenticando...' : 'Testar OAuth 2.0 + mTLS (App I99069)'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleRegisterBBWebhook}
+                disabled={isRegisteringBBWebhook}
+                className="px-3.5 py-2 bg-[#02c076]/15 hover:bg-[#02c076]/25 text-[#02c076] border border-[#02c076]/40 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
+              >
+                <Send className={`w-3.5 h-3.5 ${isRegisteringBBWebhook ? 'animate-pulse' : ''}`} />
+                <span>{isRegisteringBBWebhook ? 'Registrando Webhook...' : 'Registrar Webhook BB Pix'}</span>
+              </button>
+            </div>
           </div>
 
           {/* Seletor de Abas Interno do Módulo Saque e Liquidação */}

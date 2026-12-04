@@ -3553,6 +3553,120 @@ export function pixApiDevPlugin(): Plugin {
           }
         }
 
+        // 6B. Registro Automático de Webhook BB Pix v2 (escopo webhook.write + mTLS + BB_PIX_GW_APP_KEY)
+        if (pathname === '/api/bb/registrar-webhook' && req.method === 'POST') {
+          try {
+            const body = await readJsonBody();
+            const config = pixService?.getBBConfig ? pixService.getBBConfig() : {};
+            const environment = pixService?.normalizeBBEnvironment
+              ? pixService.normalizeBBEnvironment(body?.environment || body?.env || body?.mode || 'production')
+              : 'production';
+            const isHomolog = environment === 'homologation';
+            const rawTargetUrl = String(
+              body?.webhookUrl ||
+              body?.webhookCallbackUrl ||
+              'https://global-exchange-zecy.onrender.com/webhook/bb-pix'
+            ).trim();
+            const webhookUrl = pixService?.sanitizeWebhookCallbackUrl
+              ? pixService.sanitizeWebhookCallbackUrl(rawTargetUrl)
+              : 'https://global-exchange-zecy.onrender.com/webhook/bb-pix';
+            const cleanContract = pixService?.normalizeBBContractNumber
+              ? pixService.normalizeBBContractNumber(body?.numeroContrato || body?.contrato || config?.numeroContrato || '99069', '99069')
+              : '99069';
+            const appId = pixService?.normalizeBBApplicationId
+              ? pixService.normalizeBBApplicationId(body?.applicationId || config?.applicationId || '306878', '306878')
+              : '306878';
+
+            if (pixService?.registerBBWebhookUrl) {
+              const resBB = await Promise.race([
+                pixService.registerBBWebhookUrl(webhookUrl, cleanContract, {
+                  environment,
+                  scope: 'webhook.write',
+                  preferPixGwAppKey: true,
+                  exactWebhookUrl: true,
+                  exactPixKeyEndpoint: true,
+                }),
+                new Promise((_, reject) =>
+                  setTimeout(() => {
+                    const tErr: any = new Error('Tempo limite de 15s excedido ao registrar webhook no Banco do Brasil.');
+                    tErr.statusCode = 504;
+                    tErr.httpStatus = 504;
+                    reject(tErr);
+                  }, 15200)
+                ),
+              ]);
+              const httpStatus = Number(resBB?.httpStatus || resBB?.statusCode) || 200;
+              const outerStatus = httpStatus === 204 ? 200 : httpStatus;
+              return sendJson(outerStatus, {
+                success: true,
+                httpStatus,
+                statusCode: httpStatus,
+                environment,
+                mtlsUsed: !isHomolog,
+                operatorName: 'Banco do Brasil',
+                apiName: 'Pix (V2) · Webhook',
+                oauthUrl: resBB?.oauthUrl,
+                pixApiUrl: resBB?.pixApiUrl,
+                pixBaseUrl: resBB?.pixBaseUrl,
+                endpoint: resBB?.endpoint,
+                respondingUrl: resBB?.endpoint,
+                scope: 'webhook.write',
+                pixKey: resBB?.pixKey || config?.pixKey,
+                webhookUrl,
+                webhookCallbackUrl: webhookUrl,
+                requestPayload: { webhookUrl },
+                numeroContrato: cleanContract,
+                applicationId: appId,
+                message: `Webhook BB Pix cadastrado com sucesso (HTTP ${httpStatus}) para ${webhookUrl} na chave ${resBB?.pixKey || config?.pixKey}.`,
+                bbResponse: resBB?.bbResponse ?? { httpStatus },
+              });
+            }
+
+            return sendJson(503, {
+              success: false,
+              httpStatus: 503,
+              statusCode: 503,
+              environment,
+              mtlsUsed: !isHomolog,
+              operatorName: 'Banco do Brasil',
+              apiName: 'Pix (V2) · Webhook',
+              scope: 'webhook.write',
+              webhookUrl,
+              requestPayload: { webhookUrl },
+              message: 'Serviço Pix BB indisponível neste momento.',
+              bbResponse: { error: 'service_unavailable' },
+            });
+          } catch (err: any) {
+            const errStatus = Number(err?.httpStatus || err?.statusCode) || 502;
+            const errMsg = err?.message || 'Credenciais ausentes ou erro de comunicação';
+            const errIsHomolog = err?.environment === 'homologation';
+            const fallbackPixBase = pixService?.resolvePixBaseUrl
+              ? pixService.resolvePixBaseUrl(errIsHomolog)
+              : (errIsHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2');
+            const pixKeyFallback = String(process.env.BB_PIX_KEY || process.env.CHAVE_PIX || '05368602000110').trim();
+            return sendJson(errStatus, {
+              success: false,
+              httpStatus: errStatus,
+              statusCode: errStatus,
+              environment: err?.environment || 'production',
+              mtlsUsed: err?.mtlsUsed !== undefined ? err.mtlsUsed : true,
+              operatorName: 'Banco do Brasil',
+              apiName: 'Pix (V2) · Webhook',
+              oauthUrl: err?.oauthUrl,
+              pixApiUrl: err?.pixApiUrl || fallbackPixBase,
+              pixBaseUrl: err?.pixBaseUrl || err?.pixApiUrl || fallbackPixBase,
+              endpoint: err?.endpoint || `${fallbackPixBase}/webhook/${encodeURIComponent(pixKeyFallback)}`,
+              respondingUrl: err?.endpoint || `${fallbackPixBase}/webhook/${encodeURIComponent(pixKeyFallback)}`,
+              scope: 'webhook.write',
+              pixKey: err?.pixKey || pixKeyFallback,
+              webhookUrl: 'https://global-exchange-zecy.onrender.com/webhook/bb-pix',
+              requestPayload: { webhookUrl: 'https://global-exchange-zecy.onrender.com/webhook/bb-pix' },
+              message: `Erro ao cadastrar Webhook BB Pix (HTTP ${errStatus}): ${errMsg}`,
+              bbResponse: err?.bbResponse ?? { httpStatus: errStatus, error: errMsg },
+            });
+          }
+        }
+
         // 7. Criar cobrança Pix
         if (pathname === '/api/pix/create-charge' && req.method === 'POST') {
           const body = await readJsonBody();
@@ -4104,12 +4218,16 @@ export function pixApiDevPlugin(): Plugin {
               payload[0].textoEstado !== undefined
             );
 
+            const hasPixItems = Array.isArray(payload?.pix) && payload.pix.length > 0;
+            const isEmptyPixArray = Array.isArray(payload?.pix) && payload.pix.length === 0;
+            const isEmptyArrayBody = Array.isArray(payload) && payload.length === 0;
+
             const hasFinancialPayload = Boolean(
               isBatchArray ||
+              hasPixItems ||
               (payload && typeof payload === 'object' && (
-                payload.pix !== undefined ||
-                payload.listaPagamentos !== undefined ||
-                payload.pagamentos !== undefined ||
+                (Array.isArray(payload.listaPagamentos) && payload.listaPagamentos.length > 0) ||
+                (Array.isArray(payload.pagamentos) && payload.pagamentos.length > 0) ||
                 payload.txid !== undefined ||
                 payload.endToEndId !== undefined ||
                 payload.e2eid !== undefined ||
@@ -4127,6 +4245,8 @@ export function pixApiDevPlugin(): Plugin {
 
             const isPingOrValidation = !hasFinancialPayload && (
               !payload ||
+              isEmptyArrayBody ||
+              isEmptyPixArray ||
               (typeof payload === 'object' && !Array.isArray(payload) && Object.keys(payload).length === 0) ||
               Boolean(payload.ping || payload.teste || payload.validacao || payload.validation || payload.handshake || payload.evento)
             );
@@ -4139,8 +4259,13 @@ export function pixApiDevPlugin(): Plugin {
               parsedQueryToken = (parsedReqUrl.searchParams.get('token') || parsedReqUrl.searchParams.get('secret') || '').trim();
             } catch {}
 
-            // FAIL-CLOSED: quando ?token= for informado ou houver payload financeiro, valida BB_WEBHOOK_SECRET / BB-WEBHOOK-SECRET em timing-safe
-            if (hasQueryTokenParam || !isPingOrValidation) {
+            const isBBPixPublicWebhook = pathname === '/webhook/bb-pix' || pathname === '/api/webhook/bb-pix';
+            const headerSecret = String(req.headers['x-webhook-secret'] || req.headers['x-bb-webhook-secret'] || req.headers['x-bitx-secret'] || '').trim();
+            const authBearer = String(req.headers['authorization'] || '').match(/^Bearer\s+(\S+)$/i)?.[1]?.trim() || '';
+            const hasExplicitAuthMaterial = hasQueryTokenParam || Boolean(headerSecret || authBearer);
+
+            // Em /webhook/bb-pix, aceita handshake vazio (HTTP 200 OK) e notificações pix[] oficiais do BB; valida secret timing-safe se token/header for enviado ou em outras rotas
+            if (!isPingOrValidation && (hasExplicitAuthMaterial || !isBBPixPublicWebhook)) {
               const configuredSecret = pixService?.getBBWebhookSecret
                 ? pixService.getBBWebhookSecret()
                 : (process.env.BB_WEBHOOK_SECRET || process.env['BB-WEBHOOK-SECRET'] || process.env.BB_WEBHOOK_TOKEN || '').trim();
@@ -4152,8 +4277,6 @@ export function pixApiDevPlugin(): Plugin {
                 });
               }
 
-              const headerSecret = String(req.headers['x-webhook-secret'] || req.headers['x-bb-webhook-secret'] || req.headers['x-bitx-secret'] || '').trim();
-              const authBearer = String(req.headers['authorization'] || '').match(/^Bearer\s+(\S+)$/i)?.[1]?.trim() || '';
               const candidate = parsedQueryToken || headerSecret || authBearer;
               const expectedBuf = Buffer.from(configuredSecret);
               const candidateBuf = Buffer.from(candidate);
@@ -4163,6 +4286,22 @@ export function pixApiDevPlugin(): Plugin {
                   error: 'Não autorizado: Token de segurança do Webhook (?token=) inválido ou ausente.',
                   seguranca: 'BLOQUEIO_ANTI_INVASAO',
                 });
+              }
+            } else if (hasExplicitAuthMaterial) {
+              const configuredSecret = pixService?.getBBWebhookSecret
+                ? pixService.getBBWebhookSecret()
+                : (process.env.BB_WEBHOOK_SECRET || process.env['BB-WEBHOOK-SECRET'] || process.env.BB_WEBHOOK_TOKEN || '').trim();
+              if (configuredSecret) {
+                const candidate = parsedQueryToken || headerSecret || authBearer;
+                const expectedBuf = Buffer.from(configuredSecret);
+                const candidateBuf = Buffer.from(candidate);
+                if (!candidate || expectedBuf.length !== candidateBuf.length || !timingSafeEqual(expectedBuf, candidateBuf)) {
+                  console.warn(`[ALERTA DE SEGURANÇA BB Dev] Token inválido em handshake no webhook BB do IP: ${rawClientIp}`);
+                  return sendJson(401, {
+                    error: 'Não autorizado: Token de segurança do Webhook (?token=) inválido ou ausente.',
+                    seguranca: 'BLOQUEIO_ANTI_INVASAO',
+                  });
+                }
               }
             }
 

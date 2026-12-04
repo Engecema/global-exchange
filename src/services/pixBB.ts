@@ -1613,6 +1613,69 @@ export async function testPagamentosOAuthAPI(): Promise<PagamentosTransferResult
   }
 }
 
+export async function registerBBPixWebhookAutoAPI(
+  webhookUrl: string = 'https://global-exchange-zecy.onrender.com/webhook/bb-pix'
+): Promise<PagamentosTransferResult> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 16500);
+  try {
+    await Promise.race([
+      ensureAdminSessionToken().catch(() => undefined),
+      new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+    ]);
+    const res = await fetch('/api/bb/registrar-webhook', {
+      method: 'POST',
+      credentials: 'include',
+      headers: getAuthHeaders({ 'Content-Type': 'application/json', Accept: 'application/json' }),
+      body: JSON.stringify({
+        webhookUrl,
+        environment: 'production',
+      }),
+      signal: controller.signal,
+    });
+    const data = await parseSafeJson<any>(res);
+    const httpStatus = Number(data?.httpStatus || data?.statusCode || res.status || 500);
+    const ok = Boolean(res.ok && data?.success);
+    return {
+      success: ok,
+      httpStatus,
+      statusCode: httpStatus,
+      status: ok ? 'WEBHOOK_REGISTRADO' : 'ERRO_REGISTRO_WEBHOOK',
+      operatorName: data?.operatorName || 'Banco do Brasil',
+      apiName: data?.apiName || 'Pix (V2) · Webhook',
+      oauthUrl: data?.oauthUrl,
+      endpoint: data?.endpoint,
+      respondingUrl: data?.respondingUrl || data?.endpoint,
+      scope: data?.scope || 'webhook.write',
+      requestPayload: data?.requestPayload || { webhookUrl },
+      bbResponse: data?.bbResponse ?? data ?? { httpStatus },
+      message: data?.message || data?.error || `HTTP ${httpStatus}`,
+    };
+  } catch (err: any) {
+    const isTimeout = err?.name === 'AbortError' || err?.name === 'TimeoutError';
+    const httpStatus = isTimeout ? 504 : 502;
+    return {
+      success: false,
+      httpStatus,
+      statusCode: httpStatus,
+      status: 'ERRO_REGISTRO_WEBHOOK',
+      operatorName: 'Banco do Brasil',
+      apiName: 'Pix (V2) · Webhook',
+      scope: 'webhook.write',
+      requestPayload: { webhookUrl },
+      bbResponse: {
+        error: isTimeout ? 'ETIMEDOUT' : 'network_error',
+        message: err?.message || 'Falha ao cadastrar Webhook BB Pix.',
+      },
+      message: isTimeout
+        ? 'Tempo limite excedido ao cadastrar Webhook BB Pix.'
+        : err?.message || 'Falha ao cadastrar Webhook BB Pix.',
+    };
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
 export async function executePagamentosPixTransferAPI(params: {
   txid: string;
   amount: number;
