@@ -649,23 +649,21 @@ function getMovementStatusRank(m: Movement): number {
     return 3;
   }
   if (
+    status === 'ERRO_BB' ||
+    bankStatus === 'ERRO_BANCO_DO_BRASIL' ||
     status === 'PROCESSADO_ALCADA_BB' ||
     bankStatus === 'PROCESSADO_ALCADA_BB' ||
-    Boolean(m.bbPagamentosProtocol)
-  ) {
-    return 2;
-  }
-  if (
+    Boolean(m.bbPagamentosProtocol) ||
     Boolean(m.errorDetail) ||
     (m.bbPagamentosHttpStatus !== undefined && m.bbPagamentosHttpStatus >= 400)
   ) {
-    return 1;
+    return 2;
   }
   return 0;
 }
 
 function getMovementRecencyMs(m: Movement): number {
-  const ts = m.settledAt || m.refundedAt || m.cancelledAt || m.createdAt;
+  const ts = m.settledAt || m.refundedAt || m.cancelledAt || m.updatedAt || m.createdAt;
   const parsed = ts ? new Date(ts).getTime() : 0;
   return Number.isFinite(parsed) ? parsed : 0;
 }
@@ -710,17 +708,24 @@ function mergeTwoMovements(current: Movement, candidate: Movement): Movement {
     txid: primary.txid || secondary.txid,
     endToEndId: primary.endToEndId || secondary.endToEndId,
     bbPagamentosProtocol: primary.bbPagamentosProtocol || secondary.bbPagamentosProtocol,
+    bbPagamentosIdentificador: primary.bbPagamentosIdentificador || secondary.bbPagamentosIdentificador,
     bbPagamentosContrato: primary.bbPagamentosContrato || secondary.bbPagamentosContrato,
     bbPagamentosConvenio: primary.bbPagamentosConvenio || secondary.bbPagamentosConvenio,
     bbPagamentosHttpStatus: primary.bbPagamentosHttpStatus ?? secondary.bbPagamentosHttpStatus,
     bbPagamentosResponse: primary.bbPagamentosResponse ?? secondary.bbPagamentosResponse,
-    settledAt: primary.settledAt || secondary.settledAt,
+    updatedAt: primary.updatedAt || secondary.updatedAt,
+    settledAt: winningRank >= 3 ? (primary.settledAt || secondary.settledAt) : primary.settledAt,
     refundedAt: primary.refundedAt || secondary.refundedAt,
     cancelledAt: primary.cancelledAt || secondary.cancelledAt,
     pixKey: primary.pixKey || secondary.pixKey,
     pixKeyType: primary.pixKeyType || secondary.pixKeyType,
     recipient: primary.recipient || secondary.recipient,
-    errorDetail: winningRank >= 3 ? undefined : (primary.errorDetail || secondary.errorDetail),
+    errorDetail:
+      winningRank >= 3
+        ? undefined
+        : String(primary.status || '').toUpperCase() === 'PROCESSADO_ALCADA_BB'
+          ? primary.errorDetail
+          : (primary.errorDetail || secondary.errorDetail),
   };
 }
 
@@ -2633,7 +2638,7 @@ export const StorageService = {
       accountDigit: params.accountDigit,
       errorDetail: params.errorDetail,
       note: isDirectLiquidated
-        ? `Liquidado diretamente via Global Exchange · GX PAGAMENTOS (App 300132 · Contrato 29067) sem trânsito por conta escrow`
+        ? `Liquidado diretamente via Global Exchange · GX PAGAMENTOS (App 300132 · Contrato 29076) sem trânsito por conta escrow`
         : `Origem: ${origemConta} -> Destino: ${destDesc} (Liquidação direta Global Exchange sem trânsito por conta escrow)`,
     });
 
@@ -2738,6 +2743,7 @@ export const StorageService = {
     bbPagamentosContrato?: string;
     bbPagamentosConvenio?: string;
     bbPagamentosProtocol?: string;
+    bbPagamentosIdentificador?: string;
   }): {
     success: boolean;
     error?: string;
@@ -2752,6 +2758,7 @@ export const StorageService = {
         return { success: false, error: 'Ordem de saque não encontrada.' };
       }
 
+      const nowIso = new Date().toISOString();
       const mov = movements[movIndex];
       mov.status = 'CONFIRMADO';
       mov.bankStatus = 'LIQUIDADO_BANCO_DO_BRASIL';
@@ -2773,9 +2780,13 @@ export const StorageService = {
       if (params.bbPagamentosProtocol) {
         mov.bbPagamentosProtocol = params.bbPagamentosProtocol;
       }
+      if (params.bbPagamentosIdentificador) {
+        mov.bbPagamentosIdentificador = params.bbPagamentosIdentificador;
+      }
       mov.errorDetail = undefined;
-      mov.settledAt = new Date().toISOString();
-      mov.note = params.notes || `Liquidado diretamente pelo operador ${params.operatorEmail || 'Global Exchange'} via GX PAGAMENTOS (App 300132 · Contrato 29067) sem trânsito por conta escrow`;
+      mov.settledAt = mov.settledAt || nowIso;
+      mov.updatedAt = nowIso;
+      mov.note = params.notes || `Liquidado diretamente pelo operador ${params.operatorEmail || 'Global Exchange'} via GX PAGAMENTOS (App 300132 · Contrato 29076) sem trânsito por conta escrow`;
 
       SupabaseBridge.touchFrontendMutation();
       movements[movIndex] = mov;
@@ -2784,6 +2795,129 @@ export const StorageService = {
       return { success: true, movement: mov };
     } catch (err: any) {
       return { success: false, error: err?.message || 'Falha ao confirmar liquidação.' };
+    }
+  },
+
+  // Marca o lote como recepcionado/em processamento assíncrono no Banco do Brasil (HTTP 201 com estadoRequisicao 1/2)
+  markWithdrawalProcessingInBB(params: {
+    txid: string;
+    officialEndToEndId?: string;
+    notes?: string;
+    bbPagamentosHttpStatus?: number;
+    bbPagamentosResponse?: any;
+    bbPagamentosContrato?: string;
+    bbPagamentosProtocol?: string;
+    bbPagamentosIdentificador?: string;
+  }): {
+    success: boolean;
+    error?: string;
+    movement?: Movement;
+  } {
+    try {
+      const cleanTxid = (params.txid || '').trim();
+      const movements = this.getMovements();
+      const movIndex = movements.findIndex((m) => m.txid === cleanTxid || m.id === cleanTxid);
+
+      if (movIndex < 0) {
+        return { success: false, error: 'Ordem de saque não encontrada.' };
+      }
+
+      const nowIso = new Date().toISOString();
+      const mov = movements[movIndex];
+      mov.status = 'PROCESSADO_ALCADA_BB';
+      mov.bankStatus = 'PROCESSADO_ALCADA_BB';
+      if (params.officialEndToEndId && params.officialEndToEndId.trim()) {
+        mov.endToEndId = params.officialEndToEndId.trim();
+      }
+      if (params.bbPagamentosHttpStatus !== undefined) {
+        mov.bbPagamentosHttpStatus = params.bbPagamentosHttpStatus;
+      }
+      if (params.bbPagamentosResponse !== undefined) {
+        mov.bbPagamentosResponse = params.bbPagamentosResponse;
+      }
+      if (params.bbPagamentosContrato) {
+        mov.bbPagamentosContrato = params.bbPagamentosContrato;
+      }
+      if (params.bbPagamentosProtocol) {
+        mov.bbPagamentosProtocol = params.bbPagamentosProtocol;
+      }
+      if (params.bbPagamentosIdentificador) {
+        mov.bbPagamentosIdentificador = params.bbPagamentosIdentificador;
+      }
+      mov.settledAt = undefined;
+      mov.errorDetail = undefined;
+      mov.updatedAt = nowIso;
+      if (params.notes) {
+        mov.note = params.notes;
+      }
+
+      SupabaseBridge.touchFrontendMutation();
+      movements[movIndex] = mov;
+      localStorage.setItem(STORAGE_KEYS.MOVEMENTS, JSON.stringify(movements));
+
+      return { success: true, movement: mov };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Falha ao atualizar status de processamento.' };
+    }
+  },
+
+  // Marca a ordem com rejeição/erro real retornado pelo Banco do Brasil
+  markWithdrawalErrorInBB(params: {
+    txid: string;
+    errorDetail: string;
+    notes?: string;
+    bbPagamentosHttpStatus?: number;
+    bbPagamentosResponse?: any;
+    bbPagamentosContrato?: string;
+    bbPagamentosProtocol?: string;
+    bbPagamentosIdentificador?: string;
+  }): {
+    success: boolean;
+    error?: string;
+    movement?: Movement;
+  } {
+    try {
+      const cleanTxid = (params.txid || '').trim();
+      const movements = this.getMovements();
+      const movIndex = movements.findIndex((m) => m.txid === cleanTxid || m.id === cleanTxid);
+
+      if (movIndex < 0) {
+        return { success: false, error: 'Ordem de saque não encontrada.' };
+      }
+
+      const nowIso = new Date().toISOString();
+      const mov = movements[movIndex];
+      mov.status = 'ERRO_BB';
+      mov.bankStatus = 'ERRO_BANCO_DO_BRASIL';
+      if (params.bbPagamentosHttpStatus !== undefined) {
+        mov.bbPagamentosHttpStatus = params.bbPagamentosHttpStatus;
+      }
+      if (params.bbPagamentosResponse !== undefined) {
+        mov.bbPagamentosResponse = params.bbPagamentosResponse;
+      }
+      if (params.bbPagamentosContrato) {
+        mov.bbPagamentosContrato = params.bbPagamentosContrato;
+      }
+      if (params.bbPagamentosProtocol) {
+        mov.bbPagamentosProtocol = params.bbPagamentosProtocol;
+      }
+      if (params.bbPagamentosIdentificador) {
+        mov.bbPagamentosIdentificador = params.bbPagamentosIdentificador;
+      }
+      mov.settledAt = undefined;
+      mov.errorDetail = params.errorDetail;
+      mov.updatedAt = nowIso;
+      if (params.notes) {
+        mov.note = params.notes;
+      }
+
+      SupabaseBridge.touchFrontendMutation();
+      movements[movIndex] = mov;
+      localStorage.setItem(STORAGE_KEYS.MOVEMENTS, JSON.stringify(movements));
+
+      return { success: true, movement: mov };
+    } catch (err: any) {
+      return { success: false, error: err?.message || 'Falha ao registrar erro do BB.' };
     }
   },
 

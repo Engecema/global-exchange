@@ -66,6 +66,7 @@ export interface Movement {
     | 'PENDENTE_LIBERACAO_BB'
     | 'PROCESSADO_ALCADA_BB'
     | 'LIQUIDADO_BANCO_DO_BRASIL'
+    | 'ERRO_BB'
     | 'CANCELADO'
     | 'ESTORNADO'
     | string;
@@ -91,6 +92,8 @@ export interface Movement {
   bbPagamentosContrato?: string;
   bbPagamentosConvenio?: string;
   bbPagamentosProtocol?: string;
+  bbPagamentosIdentificador?: string;
+  updatedAt?: string;
   clientDocument?: string;
   accountType?: 'PF' | 'PJ' | string;
   origemConta?: string;

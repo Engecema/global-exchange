@@ -809,27 +809,71 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  const handleQueryPagamentosBatch = async (m: Movement) => {
+  const handleQueryPagamentosBatch = async (m: Movement): Promise<PagamentosTransferResult | null> => {
     const txid = m.txid || m.id;
+    const rawNumeroReq =
+      m.bbPagamentosProtocol ||
+      (m.bbPagamentosResponse?.numeroRequisicao ? String(m.bbPagamentosResponse.numeroRequisicao) : undefined) ||
+      (m.bbPagamentosResponse?.lote?.numeroRequisicao ? String(m.bbPagamentosResponse.lote.numeroRequisicao) : undefined);
+    const rawIdentificador =
+      m.bbPagamentosIdentificador ||
+      m.bbPagamentosResponse?.listaTransferencias?.[0]?.identificadorPagamento ||
+      m.bbPagamentosResponse?.identificadorPagamento ||
+      m.bbPagamentosResponse?.transferenciaPix?.identificadorPagamento ||
+      undefined;
+
     setQueryingBatchTxid(txid);
     const endMutation = beginWithdrawalMutation();
     try {
       const res = await queryPagamentosBatchStatusAPI({
         txid,
-        numeroRequisicao: m.bbPagamentosProtocol,
+        numeroRequisicao: rawNumeroReq,
+        identificadorPagamento: rawIdentificador ? String(rawIdentificador) : undefined,
         operatorEmail: currentUser.email,
       });
       setPagamentosResult(res);
       loadData({ fromMutation: true });
-      if (res.success) {
-        showFeedback('success', res.message || `Consulta do lote concluída com HTTP ${res.httpStatus}.`);
+      if (res.isSettledInBB) {
+        showFeedback('success', res.message || `Liquidação confirmada no BB (HTTP ${res.httpStatus}).`);
+      } else if (res.isRejectedInBB || !res.success) {
+        showFeedback('error', res.message || `Consulta retornou HTTP ${res.httpStatus}.`);
       } else {
-        showFeedback('info', res.message || `Consulta retornou HTTP ${res.httpStatus}.`);
+        showFeedback('info', res.message || `Lote em processamento no BB (HTTP ${res.httpStatus}).`);
       }
+      return res;
     } catch (err: any) {
       showFeedback('error', err?.message || 'Erro ao consultar status do lote no Banco do Brasil.');
+      return null;
     } finally {
       endMutation();
+      setQueryingBatchTxid(null);
+    }
+  };
+
+  const handleDirectQueryPagamentosBatch = async (params: {
+    numeroRequisicao?: string;
+    identificadorPagamento?: string;
+  }): Promise<PagamentosTransferResult | null> => {
+    setQueryingBatchTxid('MANUAL_QUERY');
+    try {
+      const res = await queryPagamentosBatchStatusAPI({
+        numeroRequisicao: params.numeroRequisicao?.trim() || undefined,
+        identificadorPagamento: params.identificadorPagamento?.trim() || undefined,
+        operatorEmail: currentUser.email,
+      });
+      setPagamentosResult(res);
+      if (res.isSettledInBB) {
+        showFeedback('success', res.message);
+      } else if (res.isRejectedInBB || !res.success) {
+        showFeedback('error', res.message);
+      } else {
+        showFeedback('info', res.message);
+      }
+      return res;
+    } catch (err: any) {
+      showFeedback('error', err?.message || 'Erro ao consultar lote no Banco do Brasil.');
+      return null;
+    } finally {
       setQueryingBatchTxid(null);
     }
   };
@@ -933,10 +977,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setPagamentosResult(pagRes);
         loadData({ fromMutation: true });
 
-        if (pagRes.success) {
+        if (pagRes.success && pagRes.isSettledInBB) {
           showFeedback(
             'success',
-            `Transferência Pix enviada via GX PAGAMENTOS (App 300132) com HTTP ${pagRes.httpStatus}! Comprovante atualizado.`
+            `Transferência Pix liquidada via GX PAGAMENTOS (App 300132 · Contrato 29076) com HTTP ${pagRes.httpStatus}!`
+          );
+        } else if (pagRes.success) {
+          showFeedback(
+            'info',
+            `Lote Pix recepcionado pelo BB (HTTP ${pagRes.httpStatus} · estadoRequisicao: ${pagRes.estadoRequisicao ?? '1'} · Req ${pagRes.protocolo || '—'}). Status: Processando Lote BB.`
           );
         } else {
           showFeedback(
@@ -2058,12 +2107,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
               <div className="text-[11px] text-[#eaecef]">{pagamentosResult.message}</div>
 
-              {(pagamentosResult.endpoint || pagamentosResult.protocolo || pagamentosResult.contrato || pagamentosResult.origemConta) && (
+              {(pagamentosResult.endpoint || pagamentosResult.protocolo || pagamentosResult.identificadorPagamento || pagamentosResult.contrato || pagamentosResult.origemConta) && (
                 <div className="flex flex-wrap gap-3 text-[11px] font-mono text-[#848e9c]">
-                  {pagamentosResult.endpoint && <span>Endpoint: <strong className="text-[#eaecef]">{pagamentosResult.endpoint}</strong></span>}
+                  {pagamentosResult.endpoint && <span>Endpoint: <strong className="text-[#eaecef] break-all">{pagamentosResult.endpoint}</strong></span>}
                   <span>Operador: <strong className="text-[#eaecef]">{pagamentosResult.operatorName || 'Global Exchange'}</strong></span>
                   <span>Contrato: <strong className="text-[#f0b90b]">{normalizePagamentosContrato(pagamentosResult.contrato)}</strong></span>
                   {pagamentosResult.protocolo && <span>Protocolo/Req: <strong className="text-[#02c076]">{pagamentosResult.protocolo}</strong></span>}
+                  {pagamentosResult.identificadorPagamento && <span>ID Pagamento: <strong className="text-[#38bdf8]">{pagamentosResult.identificadorPagamento}</strong></span>}
+                  {pagamentosResult.estadoRequisicao !== undefined && pagamentosResult.estadoRequisicao !== null && (
+                    <span>Estado Lote: <strong className="text-[#f0b90b]">{String(pagamentosResult.estadoRequisicao)}</strong></span>
+                  )}
+                  {pagamentosResult.estadoPagamento && (
+                    <span>Estado Pix: <strong className="text-[#38bdf8]">{pagamentosResult.estadoPagamento}</strong></span>
+                  )}
                   {pagamentosResult.origemConta && <span>Origem: <strong className="text-[#38bdf8]">{pagamentosResult.origemConta}</strong></span>}
                   {pagamentosResult.destinoEscolhido && <span>Destino: <strong className="text-[#02c076]">{pagamentosResult.destinoEscolhido}</strong></span>}
                 </div>
@@ -2118,7 +2174,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <div className="p-2 bg-[#14171c] rounded border border-[#2f343b]">
                       <span className="block text-[#848e9c]">Certificado mTLS / Conta Liquidação GX:</span>
                       <strong className={pagamentosResult.forensic.mtlsStatus === 'LOADED' ? 'text-[#02c076]' : 'text-[#cf304a]'}>
-                        mTLS: {pagamentosResult.forensic.mtlsStatus || '—'} · Conta Débito: {pagamentosResult.forensic.hasDebitAccountConfig ? 'OK (29067)' : 'PENDENTE'}
+                        mTLS: {pagamentosResult.forensic.mtlsStatus || '—'} · Conta Débito: {pagamentosResult.forensic.hasDebitAccountConfig ? 'OK (29076)' : 'PENDENTE'}
                       </strong>
                       {pagamentosResult.forensic.mtlsTlsError && (
                         <span className="block text-[10px] text-[#cf304a] mt-1 break-all">
@@ -2181,7 +2237,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
           {withdrawalsSubTab === 'fila' ? (
             <>
-              {/* Painel de Configuração Exclusiva Global Exchange · GX PAGAMENTOS (App 300132 · Contrato 29067) */}
+              {/* Painel de Configuração Exclusiva Global Exchange · GX PAGAMENTOS (App 300132 · Contrato 29076) */}
               <div className="p-4 bg-[#0b0e11] border border-[#2f343b] rounded-xl space-y-3 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-bold text-[#eaecef] flex items-center gap-2">
@@ -2260,7 +2316,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
                 {pagamentosStatus && !pagamentosStatus.hasDebitAccountConfig && (
                   <div className="p-2.5 bg-[#f0b90b]/10 border border-[#f0b90b]/40 rounded text-[11px] font-mono text-[#f0b90b]">
-                    Atenção: Configure no Render as variáveis da conta de liquidação Global Exchange (BB_PAG_CONTRATO=29067, BB_PAG_AGENCIA, BB_PAG_CONTA, BB_PAG_CONTA_DV) para habilitar o envio ao endpoint /lotes-transferencias-pix.
+                    Atenção: Configure no Render as variáveis da conta de liquidação Global Exchange (BB_PAG_CONTRATO=29076, BB_PAG_AGENCIA, BB_PAG_CONTA, BB_PAG_CONTA_DV) para habilitar o envio ao endpoint /lotes-transferencias-pix.
                   </div>
                 )}
 
@@ -2302,6 +2358,23 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         (m.pixKey ? `Chave Pix (${m.pixKeyType || 'PIX'}): ${m.pixKey}` : 'Destino escolhido pelo cliente');
                       const safeContrato = normalizePagamentosContrato(m.bbPagamentosContrato || pagamentosStatus?.contrato);
 
+                      const statusUpper = String(m.status || '').toUpperCase();
+                      const bankStatusUpper = String(m.bankStatus || '').toUpperCase();
+                      const isBbError = statusUpper === 'ERRO_BB' || bankStatusUpper === 'ERRO_BANCO_DO_BRASIL' || Boolean(m.errorDetail);
+                      const isProcessingBatch = !isBbError && (statusUpper === 'PROCESSADO_ALCADA_BB' || bankStatusUpper === 'PROCESSADO_ALCADA_BB' || Boolean(m.bbPagamentosProtocol));
+                      const badgeText = isBbError
+                        ? 'Estornado / Erro BB'
+                        : isProcessingBatch
+                          ? 'Processando Lote BB'
+                          : 'Pendente Liberação BB';
+                      const badgeCls = isBbError
+                        ? 'bg-[#cf304a]/20 text-[#cf304a]'
+                        : isProcessingBatch
+                          ? 'bg-[#38bdf8]/20 text-[#38bdf8]'
+                          : 'bg-[#f0b90b]/20 text-[#f0b90b]';
+                      const cardTxid = m.txid || m.id;
+                      const isQueryingThisCard = queryingBatchTxid === cardTxid;
+
                       return (
                       <div
                         key={String(m.txid || m.id).toLowerCase()}
@@ -2314,8 +2387,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-[#38bdf8]/15 text-[#38bdf8] border border-[#38bdf8]/30">
                               Conta {accType}
                             </span>
-                            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-[#cf304a]/20 text-[#cf304a]">
-                              {m.status}
+                            <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${badgeCls}`}>
+                              {badgeText}
                             </span>
                           </div>
                           <div className="text-[11px] text-[#eaecef] bg-[#14171c] border border-[#2f343b] rounded px-2.5 py-1.5">
@@ -2326,8 +2399,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           <div className="text-xs text-[#848e9c]">
                             {m.description}
                           </div>
+                          {m.errorDetail && (
+                            <div className="text-[11px] font-mono text-[#cf304a]">
+                              Motivo BB: {m.errorDetail}
+                            </div>
+                          )}
                           <div className="text-[10px] font-mono text-[#848e9c]">
-                            TXID: {m.txid} {m.pixKey ? `• Chave Pix: ${m.pixKey}` : ''} • Data: {new Date(m.createdAt).toLocaleString('pt-BR')}
+                            TXID: {m.txid} {m.pixKey ? `• Chave Pix: ${m.pixKey}` : ''} {m.bbPagamentosProtocol ? `• Req BB: #${m.bbPagamentosProtocol}` : ''} {m.bbPagamentosIdentificador ? `• ID Pag: ${m.bbPagamentosIdentificador}` : ''} • Data: {new Date(m.createdAt).toLocaleString('pt-BR')}
                           </div>
                         </div>
 
@@ -2339,13 +2417,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             <div className="text-[10px] text-[#848e9c]">Saída Direta · Contrato {safeContrato} (App 300132)</div>
                           </div>
 
-                          <button
-                            type="button"
-                            onClick={() => handleConfirmWithdrawal(m)}
-                            className="px-3 py-1.5 bg-[#02c076] hover:bg-[#02a062] text-black font-bold text-xs rounded-lg transition cursor-pointer"
-                          >
-                            Liquidar BB (Lote V1)
-                          </button>
+                          {(m.bbPagamentosProtocol || m.bbPagamentosIdentificador) && (
+                            <button
+                              type="button"
+                              onClick={() => handleQueryPagamentosBatch(m)}
+                              disabled={isQueryingThisCard}
+                              className="px-3 py-1.5 bg-[#1e2329] hover:bg-[#2b3139] text-[#38bdf8] font-bold text-xs rounded-lg border border-[#38bdf8]/40 transition cursor-pointer disabled:opacity-50"
+                            >
+                              {isQueryingThisCard ? 'Consultando...' : 'Consultar Lote BB'}
+                            </button>
+                          )}
+
+                          {!isProcessingBatch && (
+                            <button
+                              type="button"
+                              onClick={() => handleConfirmWithdrawal(m)}
+                              className="px-3 py-1.5 bg-[#02c076] hover:bg-[#02a062] text-black font-bold text-xs rounded-lg transition cursor-pointer"
+                            >
+                              Liquidar BB (Lote V1)
+                            </button>
+                          )}
 
                           <button
                             type="button"
@@ -2418,7 +2509,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <WithdrawalsTransfersTab
               movements={movements}
               queryingTxid={queryingBatchTxid}
+              lastQueryResult={pagamentosResult}
+              onClearQueryResult={() => setPagamentosResult(null)}
               onQueryBatchStatus={handleQueryPagamentosBatch}
+              onDirectQueryBatch={handleDirectQueryPagamentosBatch}
               onConfirmWithdrawal={handleConfirmWithdrawal}
               onManualConfirmWithdrawal={handleManualConfirmWithdrawal}
               onRefundWithdrawal={handleRefundWithdrawal}

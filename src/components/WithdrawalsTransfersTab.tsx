@@ -1,7 +1,7 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { Movement } from '../types/exchange';
 import { deduplicateAndSortMovements } from '../services/storage';
-import { normalizePagamentosContrato } from '../services/pixBB';
+import { normalizePagamentosContrato, PagamentosTransferResult } from '../services/pixBB';
 import {
   Search,
   RefreshCw,
@@ -30,7 +30,10 @@ export type WithdrawalFilterStatus =
 interface WithdrawalsTransfersTabProps {
   movements: Movement[];
   queryingTxid: string | null;
-  onQueryBatchStatus: (movement: Movement) => void;
+  lastQueryResult?: PagamentosTransferResult | null;
+  onClearQueryResult?: () => void;
+  onQueryBatchStatus: (movement: Movement) => Promise<PagamentosTransferResult | null | void> | void;
+  onDirectQueryBatch?: (params: { numeroRequisicao?: string; identificadorPagamento?: string }) => Promise<PagamentosTransferResult | null | void> | void;
   onConfirmWithdrawal: (movement: Movement) => void;
   onManualConfirmWithdrawal: (movement: Movement) => void;
   onRefundWithdrawal: (movement: Movement) => void;
@@ -73,12 +76,17 @@ function classifyWithdrawalOrder(m: Movement): {
   }
 
   if (
+    status === 'ERRO_BB' ||
+    bankStatus === 'ERRO_BANCO_DO_BRASIL' ||
     Boolean(m.errorDetail) ||
     (m.bbPagamentosHttpStatus !== undefined && m.bbPagamentosHttpStatus >= 400)
   ) {
     return {
       category: 'ESTORNADO_ERRO',
-      label: `Erro BB (HTTP ${m.bbPagamentosHttpStatus || 'API'})`,
+      label:
+        status === 'ERRO_BB' || bankStatus === 'ERRO_BANCO_DO_BRASIL'
+          ? 'Estornado/Erro BB'
+          : `Estornado/Erro (HTTP ${m.bbPagamentosHttpStatus || 'API'})`,
       badgeClass: 'bg-[#cf304a]/15 text-[#cf304a] border border-[#cf304a]/30',
     };
   }
@@ -172,7 +180,10 @@ function downloadMovementReceiptFile(m: Movement): void {
 export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = ({
   movements,
   queryingTxid,
+  lastQueryResult,
+  onClearQueryResult,
   onQueryBatchStatus,
+  onDirectQueryBatch,
   onConfirmWithdrawal,
   onManualConfirmWithdrawal,
   onRefundWithdrawal,
@@ -181,7 +192,28 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
   const [statusFilter, setStatusFilter] = useState<WithdrawalFilterStatus>('TODOS');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [copiedTxid, setCopiedTxid] = useState<string | null>(null);
+  const [copiedQueryJson, setCopiedQueryJson] = useState<boolean>(false);
   const [inspectingBbMovement, setInspectingBbMovement] = useState<Movement | null>(null);
+  const [localQueryResult, setLocalQueryResult] = useState<PagamentosTransferResult | null>(null);
+  const [manualNumeroReq, setManualNumeroReq] = useState<string>('');
+  const [manualIdentificador, setManualIdentificador] = useState<string>('');
+  const queryCardRef = useRef<HTMLDivElement | null>(null);
+
+  const activeQueryResult = localQueryResult ?? lastQueryResult ?? null;
+
+  useEffect(() => {
+    if (lastQueryResult) {
+      setLocalQueryResult(lastQueryResult);
+    }
+  }, [lastQueryResult]);
+
+  useEffect(() => {
+    if (activeQueryResult && queryCardRef.current) {
+      try {
+        queryCardRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      } catch {}
+    }
+  }, [activeQueryResult]);
 
   const allTransferOrders = useMemo(() => {
     return deduplicateAndSortMovements(movements)
@@ -268,16 +300,223 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
     { id: 'ESTORNADO_ERRO', label: 'Estornado/Erro', count: counts.ESTORNADO_ERRO },
   ];
 
+  const handleRowQueryBatch = async (m: Movement) => {
+    const res = await onQueryBatchStatus(m);
+    if (res && typeof res === 'object') {
+      setLocalQueryResult(res);
+    }
+  };
+
+  const handleManualDirectLookup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onDirectQueryBatch) return;
+    if (!manualNumeroReq.trim() && !manualIdentificador.trim()) return;
+    const res = await onDirectQueryBatch({
+      numeroRequisicao: manualNumeroReq.trim() || undefined,
+      identificadorPagamento: manualIdentificador.trim() || undefined,
+    });
+    if (res && typeof res === 'object') {
+      setLocalQueryResult(res);
+    }
+  };
+
+  const handleCopyQueryJson = () => {
+    if (!activeQueryResult) return;
+    try {
+      const text =
+        typeof activeQueryResult.bbResponse === 'string'
+          ? activeQueryResult.bbResponse
+          : JSON.stringify(activeQueryResult.bbResponse, null, 2);
+      navigator.clipboard.writeText(text);
+      setCopiedQueryJson(true);
+      setTimeout(() => setCopiedQueryJson(false), 1800);
+    } catch {}
+  };
+
   return (
     <div className="space-y-4">
       <div className="bg-[#0b0e11] border border-[#38bdf8]/30 rounded-xl px-4 py-2.5 text-[11px] text-[#eaecef] flex flex-wrap items-center justify-between gap-2">
         <span>
-          <strong className="text-[#f0b90b]">Global Exchange · GX PAGAMENTOS (App 300132 · Contrato 29067)</strong>
+          <strong className="text-[#f0b90b]">Global Exchange · GX PAGAMENTOS (App 300132 · Contrato 29076)</strong>
           {' · '}
           Origem: <strong>Conta Individual Cliente Global Exchange (PF/PJ)</strong> ➔ Destino: <strong>Chave Pix / Conta escolhida pelo cliente</strong>
         </span>
         <span className="text-[#38bdf8] font-semibold">Liquidação direta sem trânsito por conta escrow</span>
       </div>
+
+      {/* Card Visível no Topo da Aba com Resultado Real da Consulta ao Banco do Brasil */}
+      {activeQueryResult && (
+        <div
+          ref={queryCardRef}
+          className={`rounded-xl border p-4 space-y-3 shadow-lg ${
+            activeQueryResult.isSettledInBB
+              ? 'bg-[#02c076]/10 border-[#02c076]/40'
+              : activeQueryResult.isRejectedInBB || !activeQueryResult.success
+                ? 'bg-[#cf304a]/10 border-[#cf304a]/40'
+                : 'bg-[#38bdf8]/10 border-[#38bdf8]/40'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#2f343b] pb-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`px-2 py-0.5 rounded font-mono font-bold text-xs ${
+                  activeQueryResult.httpStatus >= 200 && activeQueryResult.httpStatus < 300
+                    ? 'bg-[#02c076] text-black'
+                    : 'bg-[#cf304a] text-white'
+                }`}
+              >
+                HTTP {activeQueryResult.httpStatus}
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded font-bold text-[11px] ${
+                  activeQueryResult.isSettledInBB
+                    ? 'bg-[#02c076]/20 text-[#02c076] border border-[#02c076]/40'
+                    : activeQueryResult.isRejectedInBB || !activeQueryResult.success
+                      ? 'bg-[#cf304a]/20 text-[#cf304a] border border-[#cf304a]/40'
+                      : 'bg-[#38bdf8]/20 text-[#38bdf8] border border-[#38bdf8]/40'
+                }`}
+              >
+                {activeQueryResult.isSettledInBB
+                  ? 'Concluído / Pago BB'
+                  : activeQueryResult.isRejectedInBB || !activeQueryResult.success
+                    ? 'Estornado / Erro BB'
+                    : 'Processando Lote BB'}
+              </span>
+              <span className="font-bold text-xs text-[#eaecef]">
+                Retorno Banco do Brasil · Consulta Lote V1 (Contrato {normalizePagamentosContrato(activeQueryResult.contrato)})
+              </span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCopyQueryJson}
+                className="px-2.5 py-1 bg-[#1e2329] hover:bg-[#2b3139] border border-[#2f343b] rounded text-[11px] font-semibold text-[#eaecef] flex items-center gap-1 cursor-pointer"
+              >
+                {copiedQueryJson ? <Check className="w-3 h-3 text-[#02c076]" /> : <Copy className="w-3 h-3 text-[#f0b90b]" />}
+                <span>{copiedQueryJson ? 'JSON Copiado' : 'Copiar JSON'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLocalQueryResult(null);
+                  onClearQueryResult?.();
+                }}
+                className="text-[#848e9c] hover:text-white p-1 cursor-pointer"
+                title="Fechar resultado"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="text-xs text-[#eaecef] font-medium">{activeQueryResult.message}</div>
+
+          {activeQueryResult.rejectionReason && (
+            <div className="p-2.5 bg-[#cf304a]/15 border border-[#cf304a]/40 rounded-lg text-xs font-mono text-[#cf304a]">
+              <strong>Motivo exato BB:</strong> {activeQueryResult.rejectionReason}
+            </div>
+          )}
+
+          {/* URLs consultadas no BB */}
+          <div className="space-y-1.5 text-[11px] font-mono">
+            {Array.isArray(activeQueryResult.queriedEndpoints) && activeQueryResult.queriedEndpoints.length > 0 ? (
+              activeQueryResult.queriedEndpoints.map((ep, idx) => (
+                <div
+                  key={`${ep.url}-${idx}`}
+                  className="bg-[#0b0e11] border border-[#2f343b] rounded-lg px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                >
+                  <div className="break-all text-[#eaecef]">
+                    <span className="text-[#38bdf8] font-bold mr-2">GET</span>
+                    <span>{ep.url}</span>
+                  </div>
+                  <span
+                    className={`px-1.5 py-0.5 rounded font-bold text-[10px] ${
+                      ep.httpStatus >= 200 && ep.httpStatus < 300
+                        ? 'bg-[#02c076]/20 text-[#02c076]'
+                        : 'bg-[#cf304a]/20 text-[#cf304a]'
+                    }`}
+                  >
+                    HTTP {ep.httpStatus}
+                  </span>
+                </div>
+              ))
+            ) : activeQueryResult.endpoint ? (
+              <div className="bg-[#0b0e11] border border-[#2f343b] rounded-lg px-3 py-2 break-all text-[#eaecef]">
+                <span className="text-[#38bdf8] font-bold mr-2">URL Consultada:</span>
+                <span>{activeQueryResult.endpoint}</span>
+              </div>
+            ) : null}
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono">
+            <div className="bg-[#0b0e11] border border-[#2f343b] rounded p-2">
+              <span className="text-[10px] text-[#848e9c] block">Nº Requisição (Lote):</span>
+              <strong className="text-[#f0b90b]">{activeQueryResult.protocolo || '—'}</strong>
+            </div>
+            <div className="bg-[#0b0e11] border border-[#2f343b] rounded p-2">
+              <span className="text-[10px] text-[#848e9c] block">Identificador Pagamento:</span>
+              <strong className="text-[#38bdf8] break-all">{activeQueryResult.identificadorPagamento || '—'}</strong>
+            </div>
+            <div className="bg-[#0b0e11] border border-[#2f343b] rounded p-2">
+              <span className="text-[10px] text-[#848e9c] block">estadoRequisicao / Pix:</span>
+              <strong className="text-[#eaecef]">
+                {activeQueryResult.estadoRequisicao ?? '—'}
+                {activeQueryResult.estadoPagamento ? ` · ${activeQueryResult.estadoPagamento}` : ''}
+              </strong>
+            </div>
+            <div className="bg-[#0b0e11] border border-[#2f343b] rounded p-2">
+              <span className="text-[10px] text-[#848e9c] block">EndToEnd ID (E2E):</span>
+              <strong className="text-[#02c076] break-all">{activeQueryResult.endToEndId || '—'}</strong>
+            </div>
+          </div>
+
+          <div>
+            <span className="block text-[10px] font-bold uppercase text-[#848e9c] mb-1">
+              JSON Completo Retornado pelo Banco do Brasil:
+            </span>
+            <pre className="p-3 bg-[#0b0e11] border border-[#2f343b] rounded-lg text-[11px] font-mono text-[#eaecef] overflow-x-auto max-h-72 whitespace-pre-wrap break-all">
+              {typeof activeQueryResult.bbResponse === 'string'
+                ? activeQueryResult.bbResponse
+                : JSON.stringify(activeQueryResult.bbResponse, null, 2)}
+            </pre>
+          </div>
+        </div>
+      )}
+
+      {/* Barra de Consulta Direta por Nº Requisição ou Identificador de Pagamento */}
+      {onDirectQueryBatch && (
+        <form
+          onSubmit={handleManualDirectLookup}
+          className="bg-[#0b0e11] border border-[#2f343b] rounded-xl p-3 flex flex-col md:flex-row md:items-center gap-2.5 text-xs"
+        >
+          <span className="text-[11px] font-bold text-[#848e9c] whitespace-nowrap">
+            Consulta Direta BB V1:
+          </span>
+          <input
+            type="text"
+            value={manualNumeroReq}
+            onChange={(e) => setManualNumeroReq(e.target.value)}
+            placeholder="Nº Requisição (ex: 7997837)"
+            className="flex-1 px-3 py-1.5 bg-[#1e2329] border border-[#2f343b] focus:border-[#38bdf8] rounded-lg text-xs font-mono text-[#eaecef] placeholder-[#848e9c] outline-none"
+          />
+          <input
+            type="text"
+            value={manualIdentificador}
+            onChange={(e) => setManualIdentificador(e.target.value)}
+            placeholder="Identificador Pagamento (ex: 97997837029076000)"
+            className="flex-1 px-3 py-1.5 bg-[#1e2329] border border-[#2f343b] focus:border-[#38bdf8] rounded-lg text-xs font-mono text-[#eaecef] placeholder-[#848e9c] outline-none"
+          />
+          <button
+            type="submit"
+            disabled={queryingTxid === 'MANUAL_QUERY' || (!manualNumeroReq.trim() && !manualIdentificador.trim())}
+            className="px-3.5 py-1.5 bg-[#38bdf8] hover:bg-[#0ea5e9] text-black font-bold text-xs rounded-lg flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${queryingTxid === 'MANUAL_QUERY' ? 'animate-spin' : ''}`} />
+            <span>Consultar Lote BB</span>
+          </button>
+        </form>
+      )}
 
       {/* Resumo Financeiro da Aba */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -424,6 +663,11 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
                             Lote Req: #{m.bbPagamentosProtocol}
                           </div>
                         )}
+                        {m.bbPagamentosIdentificador && (
+                          <div className="text-[10px] text-[#f0b90b] mt-0.5 truncate max-w-[165px]" title={m.bbPagamentosIdentificador}>
+                            ID Pag: {m.bbPagamentosIdentificador}
+                          </div>
+                        )}
                         {m.endToEndId && (
                           <div className="text-[10px] text-[#02c076] mt-0.5 truncate max-w-[165px]" title={m.endToEndId}>
                             E2E: {m.endToEndId}
@@ -567,7 +811,7 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
                           {isWithdrawalOrder && (
                             <button
                               type="button"
-                              onClick={() => onQueryBatchStatus(m)}
+                              onClick={() => handleRowQueryBatch(m)}
                               disabled={isQueryingThis}
                               title="Consultar status do lote na API Pagamentos em Lote (v1) do Banco do Brasil"
                               className="px-2.5 py-1 bg-[#1e2329] hover:bg-[#2b3139] text-[#38bdf8] border border-[#38bdf8]/30 rounded text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
@@ -598,15 +842,17 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
 
                           {isActionablePending && (
                             <>
-                              <button
-                                type="button"
-                                onClick={() => onConfirmWithdrawal(m)}
-                                title="Enviar transferência via GX PAGAMENTOS (App 300132 · Pagamentos em Lote v1)"
-                                className="px-2.5 py-1 bg-[#02c076] hover:bg-[#02a062] text-black rounded text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
-                              >
-                                <Send className="w-3 h-3" />
-                                <span>Lote V1</span>
-                              </button>
+                              {classified.category !== 'PROCESSANDO' && (
+                                <button
+                                  type="button"
+                                  onClick={() => onConfirmWithdrawal(m)}
+                                  title="Enviar transferência via GX PAGAMENTOS (App 300132 · Pagamentos em Lote v1)"
+                                  className="px-2.5 py-1 bg-[#02c076] hover:bg-[#02a062] text-black rounded text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
+                                >
+                                  <Send className="w-3 h-3" />
+                                  <span>Lote V1</span>
+                                </button>
+                              )}
 
                               <button
                                 type="button"

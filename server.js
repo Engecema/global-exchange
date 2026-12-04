@@ -3355,7 +3355,7 @@ app.post('/api/pagamentos/oauth-test', async (_req, res) => {
       operatorName: pagamentosService.BB_PAG_OPERATOR_NAME || 'Global Exchange',
       apiName: pagCfg?.apiName || 'Pagamentos em Lote (v1)',
       linkedApiLabel: pagCfg?.linkedApiLabel || 'API Vinculada / Escopo OAuth 2.0: Pagamentos em Lote (v1)',
-      contrato: pagCfg?.contrato || '29067',
+      contrato: pagCfg?.contrato || '29076',
       oauthUrl: oauthRes.oauthUrl,
       scope: oauthRes.scope || '',
       scopeOmitted: Boolean(oauthRes.scopeOmitted),
@@ -3405,6 +3405,7 @@ app.post('/api/pagamentos/query-batch', async (req, res) => {
     const result = await pagamentosService.queryPagamentosBatchStatus({
       txid: body.txid,
       numeroRequisicao: body.numeroRequisicao || body.protocolo,
+      identificadorPagamento: body.identificadorPagamento,
     });
     return res.status(result.httpStatus || (result.success ? 200 : 400)).json(result);
   } catch (err) {

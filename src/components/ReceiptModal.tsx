@@ -65,12 +65,22 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             movement.bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL' || movement.status === 'CONFIRMADO' ? (
               <div className="inline-flex items-center gap-1 text-[11px] font-bold text-[#02c076] mt-2 bg-[#02c076]/10 px-2.5 py-0.5 rounded border border-[#02c076]/20">
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                Status: LIQUIDADO NO BANCO DO BRASIL
+                Status: CONCLUÍDO / PAGO NO BANCO DO BRASIL
+              </div>
+            ) : movement.status === 'ERRO_BB' || movement.bankStatus === 'ERRO_BANCO_DO_BRASIL' || Boolean(movement.errorDetail) ? (
+              <div className="inline-flex items-center gap-1 text-[11px] font-bold text-[#cf304a] mt-2 bg-[#cf304a]/10 px-2.5 py-0.5 rounded border border-[#cf304a]/30">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#cf304a]" />
+                Status: ESTORNADO / ERRO BANCO DO BRASIL
+              </div>
+            ) : movement.status === 'PROCESSADO_ALCADA_BB' || movement.bankStatus === 'PROCESSADO_ALCADA_BB' || Boolean(movement.bbPagamentosProtocol) ? (
+              <div className="inline-flex items-center gap-1 text-[11px] font-bold text-[#38bdf8] mt-2 bg-[#38bdf8]/10 px-2.5 py-0.5 rounded border border-[#38bdf8]/30">
+                <ShieldCheck className="w-3.5 h-3.5 text-[#38bdf8]" />
+                Status: PROCESSANDO LOTE BB (AGUARDANDO LIQUIDAÇÃO FINAL)
               </div>
             ) : (
               <div className="inline-flex items-center gap-1 text-[11px] font-bold text-[#f0b90b] mt-2 bg-[#f0b90b]/10 px-2.5 py-0.5 rounded border border-[#f0b90b]/30">
                 <ShieldCheck className="w-3.5 h-3.5 text-[#f0b90b]" />
-                Status: DÉBITO EM CUSTÓDIA • AGUARDANDO LIBERAÇÃO NO GERENCIADOR BB PJ
+                Status: PENDENTE LIBERAÇÃO BB
               </div>
             )
           ) : (
@@ -176,6 +186,16 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
                   Protocolo / Nº Requisição BB: <strong className="text-[#f0b90b]">{movement.bbPagamentosProtocol}</strong>
                 </div>
               )}
+              {movement.bbPagamentosIdentificador && (
+                <div className="text-[11px] font-mono text-[#eaecef]">
+                  Identificador Pagamento BB: <strong className="text-[#38bdf8]">{movement.bbPagamentosIdentificador}</strong>
+                </div>
+              )}
+              {movement.errorDetail && (
+                <div className="text-[11px] font-mono text-[#cf304a]">
+                  Motivo / Ocorrência BB: <strong>{movement.errorDetail}</strong>
+                </div>
+              )}
               {movement.bbPagamentosResponse && (
                 <pre className="text-[10px] font-mono text-[#848e9c] bg-[#14171c] p-2 rounded border border-[#2f343b] overflow-x-auto max-h-36 whitespace-pre-wrap break-all">
                   {typeof movement.bbPagamentosResponse === 'string'
@@ -193,7 +213,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             </div>
           ) : (movement.type === 'SAQUE BANCÁRIO' || movement.type === 'TRANSFERÊNCIA PIX BB') && movement.bankStatus !== 'LIQUIDADO_BANCO_DO_BRASIL' && movement.status !== 'CONFIRMADO' ? (
             <div className="p-2.5 bg-[#f0b90b]/10 border border-[#f0b90b]/30 rounded text-[11px] text-[#eaecef] leading-relaxed">
-              <strong className="text-[#f0b90b] block mb-0.5">Nota Operacional Global Exchange (Liquidação Direta · Contrato 29067):</strong>
+              <strong className="text-[#f0b90b] block mb-0.5">Nota Operacional Global Exchange (Liquidação Direta · Contrato 29076):</strong>
               O montante foi debitado diretamente da conta individual do cliente na Global Exchange (PF/PJ), sem trânsito por conta escrow, e aguarda a liquidação final para a chave Pix ou conta escolhida pelo cliente via GX PAGAMENTOS (App 300132). Caso deseje, você pode solicitar o estorno imediato no painel.
             </div>
           ) : null}

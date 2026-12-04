@@ -94,9 +94,9 @@ services:
         sync: false
 
       # =========================================================================
-      # 2C. BANCO DO BRASIL — SAQUES / GLOBAL EXCHANGE · GX PAGAMENTOS V1 (APP 300132 · CONTRATO 29067)
+      # 2C. BANCO DO BRASIL — SAQUES / GLOBAL EXCHANGE · GX PAGAMENTOS V1 (APP 300132 · CONTRATO 29076)
       # =========================================================================
-      # Credenciais e parâmetros de liquidação EXCLUSIVOS da Global Exchange (App 300132 · Contrato 29067).
+      # Credenciais e parâmetros de liquidação EXCLUSIVOS da Global Exchange (App 300132 · Contrato 29076).
       # Os saques debitam diretamente a conta individual do cliente na Global Exchange -> destino escolhido pelo cliente,
       # sem trânsito pela conta escrow da Engecema.
       - key: BB_PAG_CLIENT_ID
@@ -106,7 +106,7 @@ services:
       - key: BB_PAG_GW_APP_KEY
         sync: false
       - key: BB_PAG_CONTRATO
-        value: "29067"
+        value: "29076"
       - key: BB_PAG_AGENCIA
         sync: false
       - key: BB_PAG_CONTA
