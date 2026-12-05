@@ -129,9 +129,15 @@ function normalizeUrl(url, defaultPrefix = 'https://') {
   u = u.replace(/^(https?:\/\/)+/i, '');
   u = u.replace(/^:?\/\/+/i, '');
 
-  // Corrige apenas domínios legados/inexistentes específicos no DNS do Banco do Brasil (sem alterar api-ip.bb.com.br)
+  // Corrige domínios legados/inexistentes específicos no DNS do Banco do Brasil (preservando api-ip.bb.com.br e api-pix.bb.com.br)
   if (/^(api\.oauth|oauth\.ip)\.bb\.com\.br/i.test(u)) {
     u = u.replace(/^(api\.oauth|oauth\.ip)\.bb\.com\.br/i, 'oauth.bb.com.br');
+  }
+  if (/^(api\.ip|ip)\.bb\.com\.br/i.test(u)) {
+    u = u.replace(/^(api\.ip|ip)\.bb\.com\.br/i, 'api-ip.bb.com.br');
+  }
+  if (/^api\.pix\.bb\.com\.br/i.test(u)) {
+    u = u.replace(/^api\.pix\.bb\.com\.br/i, 'api-pix.bb.com.br');
   }
 
   // Converte apenas o domínio raiz nu (bb.com.br ou www.bb.com.br) sem corromper subdomínios válidos (ex: api-pix.bb.com.br, api-ip.bb.com.br, hm.bb.com.br)
@@ -583,9 +589,12 @@ function getBBConfig() {
   const apiUrl = normalizeUrl(
     isHomolog ? BB_HM_API_URL : (cleanEnvTrimmed(process.env.BB_API_URL) || BB_PROD_API_URL)
   );
-  const ipUrl = normalizeUrl(
-    isHomolog ? BB_HM_API_URL : (cleanEnvTrimmed(process.env.BB_IP_API_URL) || apiUrl || BB_PROD_API_URL)
-  );
+  const rawIpUrl = normalizeUrl(
+    isHomolog ? BB_HM_API_URL : (cleanEnvTrimmed(process.env.BB_IP_API_URL) || 'https://api-ip.bb.com.br')
+  ).replace(/\/pagamentos-lote\/v1$/i, '');
+  const ipUrl = isHomolog
+    ? BB_HM_API_URL
+    : (rawIpUrl.startsWith('https://api-ip.bb.com.br') ? rawIpUrl : 'https://api-ip.bb.com.br');
   const pagamentosApiUrl = resolvePixBaseUrl(isHomolog);
   const oauthUrl = normalizeUrl(
     isHomolog ? BB_HM_OAUTH_URL : (cleanEnvTrimmed(process.env.BB_OAUTH_URL) || BB_PROD_OAUTH_URL)

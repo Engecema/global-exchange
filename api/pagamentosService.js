@@ -77,24 +77,32 @@ function maskGwAppKeyInUrl(rawUrl) {
   }
 }
 
-// Sanitização estrita Anti-SSRF para URLs BB (*.bb.com.br sobre HTTPS) preservando api-ip.bb.com.br
+// Sanitização estrita Anti-SSRF para URLs BB (*.bb.com.br sobre HTTPS) preservando api-ip.bb.com.br e corrigindo typos de DNS
 function resolveStrictBBHttpsUrl(rawCandidate, fallbackUrl) {
   const raw = cleanEnvString(rawCandidate);
   if (!raw) return fallbackUrl;
   try {
-    const cleaned = raw
+    let cleaned = raw
       .replace(/^(https?:\/\/)+/i, 'https://')
       .replace(/^:?\/\/+/i, 'https://');
     const parsed = new URL(/^https?:\/\//i.test(cleaned) ? cleaned : `https://${cleaned}`);
     if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
       return fallbackUrl;
     }
-    const host = parsed.hostname.toLowerCase();
+    let host = parsed.hostname.toLowerCase();
+    if (host === 'api.ip.bb.com.br' || host === 'ip.bb.com.br') {
+      host = 'api-ip.bb.com.br';
+    } else if (host === 'api.pix.bb.com.br') {
+      host = 'api-pix.bb.com.br';
+    } else if (host === 'api.oauth.bb.com.br' || host === 'oauth.ip.bb.com.br') {
+      host = 'oauth.bb.com.br';
+    }
     if (host !== 'bb.com.br' && !host.endsWith('.bb.com.br')) {
       return fallbackUrl;
     }
+    const portSuffix = parsed.port ? `:${parsed.port}` : '';
     const cleanPath = parsed.pathname.replace(/\/+$/, '');
-    return `https://${parsed.host}${cleanPath}`.replace(/\/+$/, '');
+    return `https://${host}${portSuffix}${cleanPath}`.replace(/\/+$/, '');
   } catch {
     return fallbackUrl;
   }
@@ -107,15 +115,22 @@ function resolveIpApiBaseUrl(isHomolog) {
       const resolved = resolveStrictBBHttpsUrl(hmCand, BB_HM_IP_API_URL);
       try {
         const h = new URL(resolved).hostname.toLowerCase();
-        if (h.endsWith('.hm.bb.com.br')) return resolved;
+        if (h === 'api.hm.bb.com.br') return resolved.replace(/\/pagamentos-lote\/v1$/i, '');
       } catch {}
     }
     return BB_HM_IP_API_URL;
   }
 
   const rawOverride = cleanEnvString(process.env.BB_IP_API_URL || process.env.BB_PAGAMENTOS_API_URL || '');
-  const resolved = resolveStrictBBHttpsUrl(rawOverride, BB_PROD_IP_API_URL);
-  return resolved.replace(/\/pagamentos-lote\/v1$/i, '');
+  const resolved = resolveStrictBBHttpsUrl(rawOverride, BB_PROD_IP_API_URL).replace(/\/pagamentos-lote\/v1$/i, '');
+  try {
+    const h = new URL(resolved).hostname.toLowerCase();
+    // Em Produção com mTLS, o endpoint oficial Pagamentos em Lote v1 é exclusivamente api-ip.bb.com.br (nunca api.ip.bb.com.br)
+    if (h === 'api-ip.bb.com.br') {
+      return resolved;
+    }
+  } catch {}
+  return BB_PROD_IP_API_URL;
 }
 
 function resolvePagamentosOAuthUrl(isHomolog) {
