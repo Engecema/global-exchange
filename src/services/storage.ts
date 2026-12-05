@@ -2656,10 +2656,10 @@ export const StorageService = {
       accountDigit: params.accountDigit,
       errorDetail: params.errorDetail,
       note: isDirectLiquidated
-        ? `CONCLUIDO · Liquidado via Pagamentos em Lote (App 300132) e confirmado no Banco do Brasil`
+        ? `CONCLUIDO · Liquidado diretamente da Global Exchange para a Chave Pix do cliente (E2E confirmado no BB)`
         : endToEndId
-          ? `AGUARDANDO_COMPENSACAO_SPI · Repasse em lote em trânsito no BACEN / SPI (E2E ${endToEndId})`
-          : `AGUARDANDO_COMPENSACAO_SPI · Aguardando entrada Pix V2 (App 306867 · Contrato 99069) para repasse automático via Pagamentos em Lote (App 300132)`,
+          ? `AGUARDANDO_COMPENSACAO_SPI · Repasse direto Global Exchange em trânsito no BACEN / SPI (E2E ${endToEndId})`
+          : `AGUARDANDO_COMPENSACAO_SPI · Ordem direta Global Exchange aguardando envio/confirmação E2E ponta a ponta no Banco do Brasil`,
     });
 
     return {

@@ -2075,14 +2075,14 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
             </span>
           </div>
 
-          {/* Alerta de Saque em Compensação SPI / Repasse Pagamentos em Lote */}
+          {/* Alerta de Saque Direto Global Exchange / Compensação SPI */}
           {clientPendingWithdrawals.length > 0 && (() => {
             const pending = clientPendingWithdrawals[0];
             const isSpiTransit =
               pending.status === 'AGUARDANDO_COMPENSACAO_SPI' ||
               pending.bankStatus === 'AGUARDANDO_COMPENSACAO_SPI';
             const reqNum = pending.numeroRequisicao || pending.bbPagamentosProtocol;
-            const hasBeenDispatched = Boolean(reqNum || pending.endToEndId);
+            const hasConfirmedE2E = Boolean(pending.endToEndId);
             return (
               <div
                 className={`p-3.5 rounded-xl space-y-2.5 border ${
@@ -2095,10 +2095,10 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
                   <div className={`flex items-center gap-2 font-bold ${isSpiTransit ? 'text-[#38bdf8]' : 'text-[#f0b90b]'}`}>
                     <Clock className={`w-4 h-4 ${isSpiTransit ? 'text-[#38bdf8]' : 'text-[#f0b90b]'}`} />
                     <span>
-                      {reqNum
-                        ? `Repasse Pagamentos em Lote (Req #${reqNum}) em Liquidação BB`
+                      {hasConfirmedE2E
+                        ? 'Saque Direto Global Exchange em Compensação SPI'
                         : isSpiTransit
-                          ? 'Saque Pix Aguardando Compensação SPI / Entrada Pix V2'
+                          ? 'Saque Direto Global Exchange Aguardando Confirmação SPI'
                           : 'Ordem de Saque Registrada na Global Exchange'}
                     </span>
                   </div>
@@ -2120,13 +2120,7 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
 
                 {reqNum && (
                   <div className="text-[11px] font-mono text-[#f0b90b] break-all">
-                    Nº Requisição Lote BB (App 300132): <strong>{reqNum}</strong>
-                  </div>
-                )}
-
-                {pending.inboundEndToEndId && (
-                  <div className="text-[11px] font-mono text-[#38bdf8] break-all">
-                    E2E Entrada Pix V2 (App 306867): <strong>{pending.inboundEndToEndId}</strong>
+                    Protocolo Legado (Desvinculado): <strong>{reqNum}</strong>
                   </div>
                 )}
 
@@ -2138,9 +2132,7 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
 
                 <p className="text-[11px] text-[#848e9c] leading-relaxed">
                   ℹ️ <strong>Status Operacional:</strong>{' '}
-                  {reqNum
-                    ? 'A entrada via Pix V2 foi confirmada e o repasse foi disparado via Pagamentos em Lote (App 300132) para a sua chave Pix. Assim que o Banco do Brasil liquidar (PAGO/EFETIVADO), o status mudará automaticamente para CONCLUIDO.'
-                    : 'Seu saldo está reservado em AGUARDANDO_COMPENSACAO_SPI. Assim que o webhook Pix V2 (App 306867) confirmar a entrada dos recursos, o repasse via Pagamentos em Lote (App 300132) será disparado automaticamente para a sua conta.'}
+                  Fluxo direto da sua conta individual na Global Exchange para a sua chave Pix no Banco do Brasil (100% desvinculado de conta PJ Engecema). Assim que o crédito E2E for confirmado no SPI, o status mudará automaticamente para CONCLUIDO.
                 </p>
 
                 <div className="pt-1 flex items-center justify-between gap-2 flex-wrap text-xs">
@@ -2157,7 +2149,7 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
                         Ver Recibo Oficial
                       </button>
                     )}
-                    {!hasBeenDispatched && (
+                    {!hasConfirmedE2E && (
                       <button
                         type="button"
                         onClick={() => handleRefundClientWithdrawal(pending.txid)}

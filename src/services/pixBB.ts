@@ -1167,32 +1167,29 @@ export async function executeInstantPixWithdrawalAPI(params: {
   }
 
   // Se a operação já foi registrada no storage local pelo chamador (params.txid fornecido),
-  // sincronizamos apenas os metadados/identificadores reais da Etapa 1 (AGUARDANDO_COMPENSACAO_SPI)
+  // sincronizamos os metadados/identificadores reais da saída direta Global Exchange
   if (params.txid) {
     if (backendResult?.isSettledInBB === true) {
       StorageService.confirmWithdrawalSettlement({
         txid: params.txid,
         officialEndToEndId: backendResult.endToEndId || undefined,
         inboundEndToEndId: backendResult.inboundEndToEndId || undefined,
-        numeroRequisicao: backendResult.numeroRequisicao ? String(backendResult.numeroRequisicao) : undefined,
-        identificadorPagamento: backendResult.identificadorPagamento || undefined,
         bbPagamentosHttpStatus: backendResult?.httpStatus,
         bbPagamentosResponse: backendResult?.bbResponse,
         bbPagamentosRespondingUrl: backendResult?.endpoint,
+        bbStateDetail: backendResult?.bbStateDetail,
       });
-    } else if (backendResult?.status === 'AGUARDANDO_COMPENSACAO_SPI' || backendResult?.endToEndId) {
+    } else if (backendResult?.status === 'AGUARDANDO_COMPENSACAO_SPI' || backendResult?.endToEndId || backendResult?.gxTransferId) {
       StorageService.markWithdrawalAwaitingSpi({
         txid: params.txid,
         officialEndToEndId: backendResult.endToEndId || undefined,
         inboundEndToEndId: backendResult.inboundEndToEndId || undefined,
-        numeroRequisicao: backendResult.numeroRequisicao ? String(backendResult.numeroRequisicao) : undefined,
-        identificadorPagamento: backendResult.identificadorPagamento || undefined,
         bbPagamentosHttpStatus: backendResult?.httpStatus,
         bbPagamentosResponse: backendResult?.bbResponse,
         bbPagamentosRespondingUrl: backendResult?.endpoint,
         bbStateDetail:
           backendResult?.bbStateDetail ||
-          'AGUARDANDO_COMPENSACAO_SPI · Aguardando entrada Pix V2 (App 306867 · Contrato 99069) para repasse automático via Pagamentos em Lote (App 300132)',
+          'AGUARDANDO_COMPENSACAO_SPI · Saque enviado diretamente da Global Exchange para a chave Pix do cliente (sem conta PJ Engecema)',
         notes: backendResult?.message,
       });
     } else if (backendResult?.apiStatus === 'ERRO_GLOBAL_EXCHANGE' && backendResult?.apiErrorDetail) {
@@ -1208,14 +1205,12 @@ export async function executeInstantPixWithdrawalAPI(params: {
       txid: params.txid,
       endToEndId: backendResult?.endToEndId || '',
       inboundEndToEndId: backendResult?.inboundEndToEndId,
-      numeroRequisicao: backendResult?.numeroRequisicao ? String(backendResult.numeroRequisicao) : undefined,
-      identificadorPagamento: backendResult?.identificadorPagamento,
       status: backendResult?.status || 'AGUARDANDO_COMPENSACAO_SPI',
       amount: params.amount,
       isDirectBbApi: backendResult?.isDirectBbApi || false,
       message:
         backendResult?.message ||
-        'Saque registrado em AGUARDANDO_COMPENSACAO_SPI. Aguardando entrada Pix V2 (App 306867) para repasse automático via Pagamentos em Lote (App 300132).',
+        'Saque enviado diretamente da Global Exchange para a chave Pix do cliente (AGUARDANDO_COMPENSACAO_SPI).',
     };
   }
 
@@ -1226,16 +1221,12 @@ export async function executeInstantPixWithdrawalAPI(params: {
     txid: backendResult?.txid,
     endToEndId: backendResult?.endToEndId || undefined,
     inboundEndToEndId: backendResult?.inboundEndToEndId || undefined,
-    numeroRequisicao: backendResult?.numeroRequisicao ? String(backendResult.numeroRequisicao) : undefined,
-    identificadorPagamento: backendResult?.identificadorPagamento || undefined,
     isDirectBbApi: backendResult?.isSettledInBB === true,
     bankStatus:
       backendResult?.apiStatus ||
       (backendResult?.isSettledInBB === true
         ? 'CONCLUIDO'
-        : backendResult?.endToEndId
-          ? 'AGUARDANDO_COMPENSACAO_SPI'
-          : 'AGUARDANDO_ENTRADA_PIX_V2'),
+        : 'AGUARDANDO_COMPENSACAO_SPI'),
     errorDetail: backendResult?.apiErrorDetail,
   });
 
@@ -1248,8 +1239,6 @@ export async function executeInstantPixWithdrawalAPI(params: {
     txid: backendResult?.txid || localRes.txid || '',
     endToEndId: backendResult?.endToEndId || localRes.endToEndId || '',
     inboundEndToEndId: backendResult?.inboundEndToEndId,
-    numeroRequisicao: backendResult?.numeroRequisicao ? String(backendResult.numeroRequisicao) : undefined,
-    identificadorPagamento: backendResult?.identificadorPagamento,
     status: backendResult?.status || 'AGUARDANDO_COMPENSACAO_SPI',
     amount: params.amount,
     newBalance: localRes.newBalance,
@@ -1257,7 +1246,7 @@ export async function executeInstantPixWithdrawalAPI(params: {
     isDirectBbApi: backendResult?.isDirectBbApi || false,
     message:
       backendResult?.message ||
-      'Saque registrado em AGUARDANDO_COMPENSACAO_SPI. Aguardando entrada Pix V2 para repasse automático via Pagamentos em Lote (App 300132).',
+      'Saque enviado diretamente da Global Exchange para a chave Pix do cliente (AGUARDANDO_COMPENSACAO_SPI).',
   };
 }
 
@@ -1488,15 +1477,17 @@ export async function clearBBCredentialsAPI(applicationId?: string): Promise<{
 }
 
 // =========================================================================
-// MÓDULO SAQUES EM DUAS ETAPAS (PIX V2 ENTRADA -> PAGAMENTOS EM LOTE V1 SAÍDA):
-//   Etapa 1 (Entrada): Pix (V2) · App 306867 (GX PIX28 I99069 · Contrato 99069) + Webhook /api/webhook/pix
-//   Etapa 2 (Repasse): Pagamentos em Lote (v1) · App 300132 (GX PAGAMENTOS)
-//   Etapa 3 (Liquidação/Estorno): GET /pagamentos-lote/v1/lotes-transferencias-pix/{numeroRequisicao}/solicitacao
+// MÓDULO SAQUE DIRETO DE PONTA A PONTA (CONTA PJ ENGECEMA 100% DESVINCULADA):
+//   Saída Direta: Conta Individual Cliente Global Exchange (GX_API_URL / GX_PIX_WITHDRAW_URL) -> Chave Pix Destino
+//   Confirmação E2E: GET /pix/v2/pix/{e2eid} (App 306867 · Contrato 99069 somente leitura) + Webhook /api/webhook/pix
 // =========================================================================
 
 export interface PagamentosStatusResult {
   success: boolean;
   architecture?: string;
+  isolationMode?: string;
+  bbPagUnlinked?: boolean;
+  engecemaAccountIsolated?: boolean;
   applicationId: string;
   applicationName: string;
   pixApplicationId?: string;
@@ -1570,6 +1561,7 @@ export interface PagamentosTransferResult {
   scopeOmitted?: boolean;
   requestPayload?: any;
   txid?: string;
+  gxTransferId?: string;
   endToEndId?: string;
   inboundEndToEndId?: string;
   numeroRequisicao?: string;
@@ -1578,6 +1570,8 @@ export interface PagamentosTransferResult {
   destinoEscolhido?: string;
   directWithdrawalDescription?: string;
   liquidationMode?: string;
+  bbPagUnlinked?: boolean;
+  engecemaAccountIsolated?: boolean;
   estadoPagamento?: string;
   bbStateDetail?: string;
   isSettledInBB?: boolean;
@@ -1622,7 +1616,7 @@ export async function fetchPagamentosStatusAPI(): Promise<PagamentosStatusResult
     return {
       ...data,
       operatorName: data.operatorName || 'Global Exchange',
-      apiName: data.apiName || 'Pagamentos em Lote (v1) · App 300132',
+      apiName: data.apiName || 'Saída Direta Global Exchange ➔ Chave Pix Cliente (Sem Conta PJ Engecema)',
     };
   } catch {
     return null;
@@ -1644,15 +1638,17 @@ export async function testPagamentosOAuthAPI(): Promise<PagamentosTransferResult
       success: Boolean(res.ok && data?.success),
       httpStatus,
       statusCode: httpStatus,
-      applicationId: data?.applicationId || '300132',
-      applicationName: data?.applicationName || 'GX PAGAMENTOS',
+      applicationId: data?.applicationId || 'GLOBAL_EXCHANGE_DIRECT',
+      applicationName: data?.applicationName || 'Global Exchange · Saída Direta Pix',
       operatorName: data?.operatorName || 'Global Exchange',
-      apiName: data?.apiName || 'Pagamentos em Lote (v1) · App 300132',
+      apiName: data?.apiName || 'Saída Direta Global Exchange ➔ Chave Pix Cliente (Sem Conta PJ Engecema)',
       oauthUrl: data?.oauthUrl,
       scope: data?.scope || '',
       scopeOmitted: Boolean(data?.scopeOmitted),
       hasAccessToken: Boolean(data?.hasAccessToken),
       expires_in: data?.expires_in ?? null,
+      bbPagUnlinked: Boolean(data?.bbPagUnlinked ?? true),
+      engecemaAccountIsolated: Boolean(data?.engecemaAccountIsolated ?? true),
       bbResponse: data?.bbResponse ?? data ?? { httpStatus },
       message: data?.message || data?.error || `HTTP ${httpStatus}`,
     };
@@ -1661,11 +1657,13 @@ export async function testPagamentosOAuthAPI(): Promise<PagamentosTransferResult
       success: false,
       httpStatus: 502,
       statusCode: 502,
-      applicationId: '300132',
-      applicationName: 'GX PAGAMENTOS',
-      apiName: 'Pagamentos em Lote (v1) · App 300132',
-      bbResponse: { error: 'network_error', message: err?.message || 'Falha ao consultar OAuth BB Pagamentos em Lote (App 300132).' },
-      message: err?.message || 'Falha ao consultar OAuth BB Pagamentos em Lote (App 300132).',
+      applicationId: 'GLOBAL_EXCHANGE_DIRECT',
+      applicationName: 'Global Exchange · Saída Direta Pix',
+      apiName: 'Saída Direta Global Exchange ➔ Chave Pix Cliente (Sem Conta PJ Engecema)',
+      bbPagUnlinked: true,
+      engecemaAccountIsolated: true,
+      bbResponse: { error: 'network_error', message: err?.message || 'Falha ao testar conectividade Direta Global Exchange / BB Pix V2 (App 306867).' },
+      message: err?.message || 'Falha ao testar conectividade Direta Global Exchange / BB Pix V2 (App 306867).',
     };
   }
 }
@@ -1802,61 +1800,53 @@ export async function executePagamentosPixTransferAPI(params: {
       if (isRefunded) {
         StorageService.markWithdrawalErrorInBB({
           txid: params.txid,
-          errorDetail: data?.rejectionReason || data?.message || `Lote rejeitado pelo BB (HTTP ${httpStatus})`,
+          errorDetail: data?.rejectionReason || data?.message || `Envio direto rejeitado pela Global Exchange (HTTP ${httpStatus})`,
           bbPagamentosHttpStatus: httpStatus,
           bbPagamentosResponse: exactBbResponse,
-          bbPagamentosProtocol: reqNum,
-          bbPagamentosIdentificador: identPgto,
           bbPagamentosRespondingUrl: data?.endpoint,
           bbStateDetail: data?.bbStateDetail || data?.rejectionReason || data?.message,
         });
         StorageService.cancelOrRefundWithdrawal({
           txid: params.txid,
-          reason: data?.rejectionReason || data?.message || 'Lote rejeitado pelo Banco do Brasil · Estorno automático',
-          cancelledBy: params.operatorEmail || 'bb-pagamentos-lote',
+          reason: data?.rejectionReason || data?.message || 'Envio direto rejeitado · Estorno automático',
+          cancelledBy: params.operatorEmail || 'global-exchange-direct',
         });
       } else if (ok && data?.isSettledInBB === true) {
         StorageService.confirmWithdrawalSettlement({
           txid: params.txid,
           officialEndToEndId: capturedE2E,
           inboundEndToEndId: inboundE2E,
-          numeroRequisicao: reqNum,
-          identificadorPagamento: identPgto,
           bbPagamentosHttpStatus: httpStatus,
           bbPagamentosResponse: exactBbResponse,
           bbPagamentosRespondingUrl: data?.endpoint,
           bbStateDetail: data?.bbStateDetail,
           operatorEmail: params.operatorEmail,
-          notes: data?.message || `CONCLUIDO · Saque compensado e confirmado no BB (E2E ${capturedE2E || 'N/I'})`,
+          notes: data?.message || `CONCLUIDO · Saque direto Global Exchange confirmado no BB (E2E ${capturedE2E || 'N/I'})`,
         });
-      } else if (ok && (reqNum || capturedE2E)) {
+      } else if (ok && (data?.gxTransferId || reqNum || capturedE2E)) {
         StorageService.markWithdrawalAwaitingSpi({
           txid: params.txid,
           officialEndToEndId: capturedE2E,
           inboundEndToEndId: inboundE2E,
-          numeroRequisicao: reqNum,
-          identificadorPagamento: identPgto,
           bbPagamentosHttpStatus: httpStatus,
           bbPagamentosResponse: exactBbResponse,
           bbPagamentosRespondingUrl: data?.endpoint,
           bbStateDetail:
             data?.bbStateDetail ||
-            `AGUARDANDO_COMPENSACAO_SPI · Lote enviado ao BB (Req #${reqNum || '—'}${capturedE2E ? ` · E2E ${capturedE2E}` : ''})`,
+            `AGUARDANDO_COMPENSACAO_SPI · Enviado diretamente pela Global Exchange (${data?.gxTransferId || params.txid}${capturedE2E ? ` · E2E ${capturedE2E}` : ''})`,
           notes:
             data?.message ||
-            `Lote Pagamentos v1 enviado ao BB (HTTP ${httpStatus} · Req #${reqNum || '—'})`,
+            `Saque direto enviado pela Global Exchange (HTTP ${httpStatus}${capturedE2E ? ` · E2E ${capturedE2E}` : ''})`,
         });
       } else if (data?.isRejectedInBB || httpStatus >= 400) {
         StorageService.markWithdrawalErrorInBB({
           txid: params.txid,
-          errorDetail: data?.rejectionReason || data?.message || `API Pagamentos em Lote HTTP ${httpStatus}`,
+          errorDetail: data?.rejectionReason || data?.message || `API Global Exchange HTTP ${httpStatus}`,
           bbPagamentosHttpStatus: httpStatus,
           bbPagamentosResponse: exactBbResponse,
-          bbPagamentosProtocol: reqNum,
-          bbPagamentosIdentificador: identPgto,
           bbPagamentosRespondingUrl: data?.endpoint,
           bbStateDetail: data?.bbStateDetail || data?.rejectionReason || data?.message,
-          notes: `Falha no disparo Pagamentos em Lote (HTTP ${httpStatus}): ${data?.rejectionReason || data?.message || 'Erro no envio'}`,
+          notes: `Falha no envio direto Global Exchange (HTTP ${httpStatus}): ${data?.rejectionReason || data?.message || 'Erro no envio'}`,
         });
       }
     }
@@ -1865,15 +1855,16 @@ export async function executePagamentosPixTransferAPI(params: {
       success: ok,
       httpStatus,
       statusCode: httpStatus,
-      status: data?.status || (isRefunded ? 'ESTORNADO' : ok ? 'AGUARDANDO_COMPENSACAO_SPI' : 'ERRO_BB'),
-      stage: data?.stage || 'pagamentos_lote_dispatch',
-      applicationId: data?.applicationId || '300132',
-      applicationName: data?.applicationName || 'GX PAGAMENTOS',
+      status: data?.status || (isRefunded ? 'ESTORNADO' : ok ? 'AGUARDANDO_COMPENSACAO_SPI' : 'ERRO_GLOBAL_EXCHANGE'),
+      stage: data?.stage || 'gx_dispatch',
+      applicationId: data?.applicationId || 'GLOBAL_EXCHANGE_DIRECT',
+      applicationName: data?.applicationName || 'Global Exchange · Saída Direta Pix',
       operatorName: data?.operatorName || 'Global Exchange',
-      apiName: data?.apiName || 'Pagamentos em Lote (v1) · App 300132',
+      apiName: data?.apiName || 'Saída Direta Global Exchange ➔ Chave Pix Cliente (Sem Conta PJ Engecema)',
       endpoint: data?.endpoint,
       respondingUrl: data?.respondingUrl || data?.endpoint,
       txid: params.txid,
+      gxTransferId: data?.gxTransferId,
       endToEndId: capturedE2E,
       inboundEndToEndId: inboundE2E,
       numeroRequisicao: reqNum,
@@ -1890,7 +1881,9 @@ export async function executePagamentosPixTransferAPI(params: {
       origemConta: data?.origemConta,
       destinoEscolhido: data?.destinoEscolhido,
       directWithdrawalDescription: data?.directWithdrawalDescription,
-      liquidationMode: data?.liquidationMode || 'TWO_STAGE_PIX_V2_INBOUND_TO_PAGAMENTOS_LOTE_V1',
+      liquidationMode: data?.liquidationMode || 'DIRECT_GLOBAL_EXCHANGE_TO_CLIENT_PIX',
+      bbPagUnlinked: Boolean(data?.bbPagUnlinked ?? true),
+      engecemaAccountIsolated: Boolean(data?.engecemaAccountIsolated ?? true),
       bbResponse: exactBbResponse,
       raw: data?.raw,
       message: data?.message || data?.error || `HTTP ${httpStatus}`,
@@ -1900,11 +1893,13 @@ export async function executePagamentosPixTransferAPI(params: {
       success: false,
       httpStatus: 502,
       statusCode: 502,
-      applicationId: '300132',
-      applicationName: 'GX PAGAMENTOS',
-      apiName: 'Pagamentos em Lote (v1) · App 300132',
-      bbResponse: { error: 'network_error', message: err?.message || 'Falha de comunicação ao disparar Pagamentos em Lote v1 (App 300132).' },
-      message: err?.message || 'Falha de comunicação ao disparar Pagamentos em Lote v1 (App 300132).',
+      applicationId: 'GLOBAL_EXCHANGE_DIRECT',
+      applicationName: 'Global Exchange · Saída Direta Pix',
+      apiName: 'Saída Direta Global Exchange ➔ Chave Pix Cliente (Sem Conta PJ Engecema)',
+      bbPagUnlinked: true,
+      engecemaAccountIsolated: true,
+      bbResponse: { error: 'network_error', message: err?.message || 'Falha de comunicação ao disparar saída direta na Global Exchange.' },
+      message: err?.message || 'Falha de comunicação ao disparar saída direta na Global Exchange.',
     };
   }
 }
@@ -1924,7 +1919,7 @@ export async function queryPagamentosBatchStatusAPI(params: {
   const effectiveIdent = (params.identificadorPagamento || '').trim() || undefined;
   try {
     await ensureAdminSessionToken().catch(() => undefined);
-    const res = await fetch('/api/pagamentos/query-batch', {
+    const res = await fetch('/api/pix/query-e2e', {
       method: 'POST',
       credentials: 'include',
       headers: getAuthHeaders({ 'Content-Type': 'application/json', Accept: 'application/json' }),
@@ -1949,26 +1944,22 @@ export async function queryPagamentosBatchStatusAPI(params: {
       if (isRefunded) {
         StorageService.markWithdrawalErrorInBB({
           txid: params.txid,
-          errorDetail: data?.rejectionReason || data?.message || `Lote devolvido/rejeitado no BB (HTTP ${httpStatus})`,
+          errorDetail: data?.rejectionReason || data?.message || `Transferência devolvida/rejeitada (HTTP ${httpStatus})`,
           bbPagamentosHttpStatus: httpStatus,
           bbPagamentosResponse: exactBbJsonSafe(exactBbResponse),
-          bbPagamentosProtocol: resolvedReq,
-          bbPagamentosIdentificador: resolvedIdent,
           bbPagamentosRespondingUrl: data?.endpoint,
           bbStateDetail: data?.bbStateDetail,
         });
         StorageService.cancelOrRefundWithdrawal({
           txid: params.txid,
-          reason: data?.rejectionReason || data?.message || 'Transferência rejeitada ou devolvida pelo Banco do Brasil · Estorno automático',
-          cancelledBy: params.operatorEmail || 'bb-pagamentos-lote',
+          reason: data?.rejectionReason || data?.message || 'Transferência rejeitada ou devolvida · Estorno automático',
+          cancelledBy: params.operatorEmail || 'global-exchange-direct',
         });
       } else if (ok && data?.isSettledInBB) {
         StorageService.confirmWithdrawalSettlement({
           txid: params.txid,
           officialEndToEndId: resolvedE2E,
           inboundEndToEndId: resolvedInboundE2E,
-          numeroRequisicao: resolvedReq,
-          identificadorPagamento: resolvedIdent,
           bbPagamentosHttpStatus: httpStatus,
           bbPagamentosResponse: exactBbJsonSafe(exactBbResponse),
           bbPagamentosRespondingUrl: data?.endpoint,
@@ -1981,13 +1972,11 @@ export async function queryPagamentosBatchStatusAPI(params: {
           txid: params.txid,
           officialEndToEndId: resolvedE2E,
           inboundEndToEndId: resolvedInboundE2E,
-          numeroRequisicao: resolvedReq,
-          identificadorPagamento: resolvedIdent,
           bbPagamentosHttpStatus: httpStatus,
           bbPagamentosResponse: exactBbJsonSafe(exactBbResponse),
           bbPagamentosRespondingUrl: data?.endpoint,
-          bbStateDetail: data?.bbStateDetail || `AGUARDANDO_COMPENSACAO_SPI · Em processamento no Banco do Brasil / SPI`,
-          notes: data?.message || `AGUARDANDO_COMPENSACAO_SPI · Em processamento no Banco do Brasil / SPI`,
+          bbStateDetail: data?.bbStateDetail || `AGUARDANDO_COMPENSACAO_SPI · Em trânsito no BACEN / SPI`,
+          notes: data?.message || `AGUARDANDO_COMPENSACAO_SPI · Em trânsito no BACEN / SPI`,
         });
       } else if (data?.isRejectedInBB || !ok) {
         StorageService.markWithdrawalErrorInBB({
@@ -1995,8 +1984,6 @@ export async function queryPagamentosBatchStatusAPI(params: {
           errorDetail: data?.rejectionReason || data?.message || `Erro consulta BB (HTTP ${httpStatus})`,
           bbPagamentosHttpStatus: httpStatus,
           bbPagamentosResponse: exactBbJsonSafe(exactBbResponse),
-          bbPagamentosProtocol: resolvedReq,
-          bbPagamentosIdentificador: resolvedIdent,
           bbPagamentosRespondingUrl: data?.endpoint,
           bbStateDetail: data?.bbStateDetail,
           notes: `Erro ao consultar BB (HTTP ${httpStatus}): ${data?.rejectionReason || data?.message}`,
@@ -2009,11 +1996,11 @@ export async function queryPagamentosBatchStatusAPI(params: {
       httpStatus,
       statusCode: httpStatus,
       status: data?.status || (isRefunded ? 'ESTORNADO' : httpStatus === 404 ? 'AGUARDANDO_COMPENSACAO_SPI' : data?.isSettledInBB ? 'CONCLUIDO' : ok ? 'AGUARDANDO_COMPENSACAO_SPI' : 'ERRO_CONSULTA_BB'),
-      stage: data?.stage || 'query_solicitacao',
-      applicationId: data?.applicationId || '300132',
-      applicationName: data?.applicationName || 'GX PAGAMENTOS',
+      stage: data?.stage || 'query_e2e',
+      applicationId: data?.applicationId || '306867',
+      applicationName: data?.applicationName || 'GX PIX28 I99069',
       operatorName: data?.operatorName || 'Global Exchange',
-      apiName: data?.apiName || 'Pagamentos em Lote (v1) · App 300132',
+      apiName: data?.apiName || 'Pix (V2) · Consulta Ponta a Ponta (E2E) App 306867',
       oauthUrl: data?.oauthUrl,
       endpoint: data?.endpoint,
       respondingUrl: data?.respondingUrl,
@@ -2032,6 +2019,8 @@ export async function queryPagamentosBatchStatusAPI(params: {
       isRefunded,
       refundResult: data?.refundResult,
       rejectionReason: data?.rejectionReason,
+      bbPagUnlinked: Boolean(data?.bbPagUnlinked ?? true),
+      engecemaAccountIsolated: Boolean(data?.engecemaAccountIsolated ?? true),
       bbResponse: exactBbResponse,
       raw: data?.raw,
       message: data?.message || data?.error || `HTTP ${httpStatus}`,
@@ -2041,13 +2030,13 @@ export async function queryPagamentosBatchStatusAPI(params: {
       success: false,
       httpStatus: 502,
       statusCode: 502,
-      stage: 'query_solicitacao',
+      stage: 'query_e2e',
       txid: params.txid,
       numeroRequisicao: effectiveReq,
       identificadorPagamento: effectiveIdent,
       endToEndId: effectiveE2E,
-      bbResponse: { error: 'network_error', message: err?.message || 'Falha ao consultar liquidação no Banco do Brasil.' },
-      message: err?.message || 'Falha ao consultar liquidação no Banco do Brasil.',
+      bbResponse: { error: 'network_error', message: err?.message || 'Falha ao consultar chegada E2E no Banco do Brasil.' },
+      message: err?.message || 'Falha ao consultar chegada E2E no Banco do Brasil.',
     };
   }
 }

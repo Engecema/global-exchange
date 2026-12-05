@@ -71,6 +71,7 @@ export interface Movement {
     | 'CONCLUIDO_PAGO_BB'
     | 'LIQUIDADO_BANCO_DO_BRASIL'
     | 'ERRO_BB'
+    | 'ERRO_GLOBAL_EXCHANGE'
     | 'CANCELADO'
     | 'ESTORNADO'
     | string;
@@ -79,6 +80,7 @@ export interface Movement {
   note?: string;
   endToEndId?: string;
   externalTxid?: string;
+  gxTransferId?: string;
   bitxAddress?: string;
   createdAt: string;
   destinationType?: 'pix' | 'bb_account';

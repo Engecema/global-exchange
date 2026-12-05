@@ -3206,7 +3206,7 @@ app.post('/api/pix/withdraw', async (req, res) => {
   }
 });
 
-// 3.1.1. CONSULTAR LIQUIDAÇÃO (PAGAMENTOS EM LOTE / PIX V2) OU RETENTAR DISPARO
+// 3.1.1. CONSULTAR CHEGADA E2E (BB PIX V2) OU DISPARAR SAQUE DIRETO GLOBAL EXCHANGE
 app.post('/api/pix/retry-withdrawal', async (req, res) => {
   try {
     const { txid, forceDispatch, amount, pixKey, pixKeyType, recipientName, recipientDoc, clientId, clientEmail, clientName, clientDocument, accountType, description } = req.body || {};
@@ -3217,8 +3217,9 @@ app.post('/api/pix/retry-withdrawal', async (req, res) => {
       const result = await retryBBPixTransfer(txid, { forceDispatch: Boolean(forceDispatch) });
       return res.status(result?.success ? 200 : (result?.httpStatus || 400)).json(result);
     }
-    if (pagamentosService?.dispatchPagamentosLotePixTransfer) {
-      const result = await pagamentosService.dispatchPagamentosLotePixTransfer({
+    const directFn = pagamentosService?.executeGlobalExchangeDirectWithdraw || pagamentosService?.executeGlobalExchangePixWithdraw;
+    if (directFn) {
+      const result = await directFn({
         txid,
         amount,
         pixKey,
@@ -3231,10 +3232,11 @@ app.post('/api/pix/retry-withdrawal', async (req, res) => {
         clientDocument,
         accountType,
         description,
+        forceDispatch: Boolean(forceDispatch),
       });
       return res.status(result?.success ? 200 : (result?.httpStatus || 400)).json(result);
     }
-    return res.status(500).json({ error: 'Serviço de saques Global Exchange indisponível.' });
+    return res.status(500).json({ error: 'Serviço de saques diretos Global Exchange indisponível.' });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
@@ -3344,15 +3346,16 @@ app.post('/api/pix/cancel-withdrawal', async (req, res) => {
   }
 });
 
-// 3.3. CONFIRMAÇÃO DE LIQUIDAÇÃO NO BANCO DO BRASIL OU DISPARO VIA PAGAMENTOS EM LOTE V1
+// 3.3. CONFIRMAÇÃO DE LIQUIDAÇÃO NO BANCO DO BRASIL OU DISPARO DIRETO GLOBAL EXCHANGE
 app.post('/api/pix/confirm-withdrawal', async (req, res) => {
   const { txid, officialEndToEndId, notes, executeBankTransfer, amount, pixKey, pixKeyType, recipientName, recipientDoc, clientId, clientEmail, clientName, clientDocument, accountType, description } = req.body || {};
   if (!txid) {
     return res.status(400).json({ success: false, error: 'TXID da ordem é obrigatório.' });
   }
-  if (executeBankTransfer && pagamentosService?.dispatchPagamentosLotePixTransfer) {
+  const directFn = pagamentosService?.executeGlobalExchangeDirectWithdraw || pagamentosService?.executeGlobalExchangePixWithdraw;
+  if (executeBankTransfer && directFn) {
     try {
-      const pagRes = await pagamentosService.dispatchPagamentosLotePixTransfer({
+      const pagRes = await directFn({
         txid,
         amount,
         pixKey,
@@ -3365,10 +3368,11 @@ app.post('/api/pix/confirm-withdrawal', async (req, res) => {
         clientDocument,
         accountType,
         description: description || notes,
+        forceDispatch: true,
       });
       return res.status(pagRes?.success ? 200 : (pagRes?.httpStatus || 400)).json(pagRes);
     } catch (err) {
-      return res.status(500).json({ success: false, error: err.message || 'Erro ao disparar transferência via API Pagamentos em Lote v1.' });
+      return res.status(500).json({ success: false, error: err.message || 'Erro ao disparar saque direto via API Global Exchange.' });
     }
   }
   try {
@@ -3399,7 +3403,7 @@ app.post('/api/pix/confirm-withdrawal', async (req, res) => {
       }
       mov.status = 'CONCLUIDO';
       mov.bankStatus = 'CONCLUIDO';
-      mov.bbStateDetail = 'CONCLUIDO · Baixa Manual Confirmada';
+      mov.bbStateDetail = 'CONCLUIDO · Baixa Manual Confirmada (Mesa GX)';
       if (officialEndToEndId) mov.endToEndId = officialEndToEndId;
       mov.settledAt = new Date().toISOString();
       mov.note = notes || 'CONCLUIDO · Compensado e confirmado no Banco do Brasil';
@@ -3411,8 +3415,8 @@ app.post('/api/pix/confirm-withdrawal', async (req, res) => {
   }
 });
 
-// 3.4. MÓDULO PAGAMENTOS EM LOTE V1 (APP 300132 · GX PAGAMENTOS) + BB PIX V2 (APP 306867 · GX PIX28 I99069)
-app.get('/api/pagamentos/status', (req, res) => {
+// 3.4. MÓDULO SAÍDA DIRETA GLOBAL EXCHANGE (CONTA PJ ENGECEMA DESVINCULADA) + CONSULTA E2E BB PIX V2 (APP 306867)
+app.get('/api/pagamentos/status', (_req, res) => {
   return res.json(pagamentosService.getPublicPagamentosStatus());
 });
 
@@ -3425,28 +3429,31 @@ app.post('/api/pagamentos/oauth-test', async (_req, res) => {
       success: Boolean(oauthRes.success),
       httpStatus: oauthRes.httpStatus,
       statusCode: oauthRes.statusCode,
-      applicationId: pagamentosService.BB_PAG_APPLICATION_ID || '300132',
-      applicationName: pagamentosService.BB_PAG_APPLICATION_NAME || 'GX PAGAMENTOS',
+      applicationId: oauthRes.applicationId || pagamentosService.BB_PAG_APPLICATION_ID || 'GLOBAL_EXCHANGE_DIRECT',
+      applicationName: oauthRes.applicationName || pagamentosService.BB_PAG_APPLICATION_NAME || 'Global Exchange · Saída Direta Pix',
       operatorName: pagamentosService.GX_OPERATOR_NAME || 'Global Exchange',
-      apiName: pagCfg?.apiName || 'Pagamentos em Lote (v1) · App 300132',
+      apiName: pagCfg?.apiName || 'Saída Direta Global Exchange ➔ Chave Pix Cliente (Sem Conta PJ Engecema)',
       oauthUrl: oauthRes.oauthUrl,
       scope: oauthRes.scope || '',
       scopeOmitted: Boolean(oauthRes.scopeOmitted),
       hasAccessToken: Boolean(oauthRes.access_token),
       token_type: oauthRes.token_type,
       expires_in: oauthRes.expires_in,
+      bbPagUnlinked: true,
+      engecemaAccountIsolated: true,
+      gxReady: Boolean(pagCfg?.gxReady),
       bbResponse: safeBody,
       message: oauthRes.message,
     });
   } catch (err) {
-    return res.status(500).json({ success: false, httpStatus: 500, error: err.message || 'Erro ao testar OAuth BB Pagamentos em Lote (App 300132).' });
+    return res.status(500).json({ success: false, httpStatus: 500, error: err.message || 'Erro ao testar conectividade Direta Global Exchange / BB Pix V2 (App 306867).' });
   }
 });
 
 app.post('/api/pagamentos/pix-transfer', async (req, res) => {
   try {
     const body = req.body || {};
-    const dispatchFn = pagamentosService.dispatchPagamentosLotePixTransfer || pagamentosService.executeGlobalExchangePixWithdraw;
+    const dispatchFn = pagamentosService.executeGlobalExchangeDirectWithdraw || pagamentosService.executeGlobalExchangePixWithdraw;
     const result = await dispatchFn({
       txid: body.txid,
       amount: body.amount,
@@ -3464,14 +3471,15 @@ app.post('/api/pagamentos/pix-transfer', async (req, res) => {
       clientDocument: body.clientDocument,
       accountType: body.accountType,
       description: body.description || body.notes,
+      forceDispatch: body.forceDispatch !== undefined ? Boolean(body.forceDispatch) : true,
     });
     return res.status(result.success ? 200 : (result.httpStatus || 400)).json(result);
   } catch (err) {
     return res.status(500).json({
       success: false,
       httpStatus: 500,
-      bbResponse: { error: 'server_error', message: err.message || 'Erro inesperado ao disparar lote na API Pagamentos em Lote v1.' },
-      message: err.message || 'Erro inesperado ao disparar lote na API Pagamentos em Lote v1.',
+      bbResponse: { error: 'server_error', message: err.message || 'Erro inesperado ao disparar saque direto na API Global Exchange.' },
+      message: err.message || 'Erro inesperado ao disparar saque direto na API Global Exchange.',
     });
   }
 });
@@ -3491,8 +3499,8 @@ app.post(['/api/pagamentos/query-batch', '/api/pix/query-e2e'], async (req, res)
     return res.status(500).json({
       success: false,
       httpStatus: 500,
-      bbResponse: { error: 'server_error', message: err.message || 'Erro ao consultar liquidação no Banco do Brasil.' },
-      message: err.message || 'Erro ao consultar liquidação no Banco do Brasil.',
+      bbResponse: { error: 'server_error', message: err.message || 'Erro ao consultar chegada E2E no Banco do Brasil.' },
+      message: err.message || 'Erro ao consultar chegada E2E no Banco do Brasil.',
     });
   }
 });
