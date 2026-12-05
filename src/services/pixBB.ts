@@ -1121,6 +1121,7 @@ export async function executeInstantPixWithdrawalAPI(params: {
   success: boolean;
   txid: string;
   endToEndId: string;
+  status?: string;
   amount: number;
   newBalance?: number;
   movement?: any;
@@ -1141,12 +1142,13 @@ export async function executeInstantPixWithdrawalAPI(params: {
       backendResult = await parseSafeJson<any>(res);
     } else {
       const errData = await parseSafeJson<any>(res);
-      if (params.txid && errData?.apiStatus === 'ERRO_GLOBAL_EXCHANGE' && errData?.apiErrorDetail) {
+      if (params.txid && (errData?.apiStatus === 'ERRO_GLOBAL_EXCHANGE' || errData?.apiErrorDetail)) {
         StorageService.markWithdrawalErrorInBB({
           txid: params.txid,
-          errorDetail: errData.apiErrorDetail,
-          bbPagamentosHttpStatus: errData?.httpStatus || res.status,
+          errorDetail: errData.apiErrorDetail || errData.message || errData.error || `HTTP ${res.status}`,
+          bbPagamentosHttpStatus: Number(errData?.httpStatus || res.status),
           bbPagamentosResponse: errData?.bbResponse,
+          bbPagamentosRespondingUrl: errData?.endpoint,
         });
       }
       throw new Error(errData?.error || errData?.message || `Operação de saque retornou HTTP ${res.status}.`);
@@ -1159,27 +1161,24 @@ export async function executeInstantPixWithdrawalAPI(params: {
   }
 
   // Se a operação já foi registrada no storage local pelo chamador (params.txid fornecido),
-  // atualizamos com o endToEndId real e o status AGUARDANDO_COMPENSACAO_SPI ou CONCLUIDO
+  // sincronizamos apenas o endToEndId real quando retornado pelo banco/Global Exchange
   if (params.txid) {
-    if (backendResult?.isSettledInBB === true || backendResult?.status === 'CONCLUIDO') {
+    if (backendResult?.isSettledInBB === true) {
       StorageService.confirmWithdrawalSettlement({
         txid: params.txid,
         officialEndToEndId: backendResult.endToEndId || undefined,
         bbPagamentosHttpStatus: backendResult?.httpStatus,
         bbPagamentosResponse: backendResult?.bbResponse,
-        bbStateDetail: backendResult?.bbStateDetail,
+        bbPagamentosRespondingUrl: backendResult?.endpoint,
       });
-    } else if (
-      backendResult?.endToEndId ||
-      backendResult?.status === 'AGUARDANDO_COMPENSACAO_SPI' ||
-      backendResult?.isProcessingInBB === true
-    ) {
+    } else if (backendResult?.endToEndId && backendResult?.status === 'AGUARDANDO_COMPENSACAO_SPI') {
       StorageService.markWithdrawalAwaitingSpi({
         txid: params.txid,
-        officialEndToEndId: backendResult?.endToEndId || undefined,
+        officialEndToEndId: backendResult.endToEndId,
         bbPagamentosHttpStatus: backendResult?.httpStatus,
         bbPagamentosResponse: backendResult?.bbResponse,
-        bbStateDetail: backendResult?.bbStateDetail || 'AGUARDANDO_COMPENSACAO_SPI · Em trânsito no BACEN / SPI',
+        bbPagamentosRespondingUrl: backendResult?.endpoint,
+        bbStateDetail: backendResult?.bbStateDetail,
         notes: backendResult?.message,
       });
     } else if (backendResult?.apiStatus === 'ERRO_GLOBAL_EXCHANGE' && backendResult?.apiErrorDetail) {
@@ -1194,9 +1193,10 @@ export async function executeInstantPixWithdrawalAPI(params: {
       success: true,
       txid: params.txid,
       endToEndId: backendResult?.endToEndId || '',
+      status: backendResult?.status,
       amount: params.amount,
       isDirectBbApi: backendResult?.isDirectBbApi || false,
-      message: backendResult?.message || 'Ordem de saque direto registrada na conta individual Global Exchange.',
+      message: backendResult?.message || 'Ordem de saque registrada na Global Exchange.',
     };
   }
 
@@ -1208,7 +1208,6 @@ export async function executeInstantPixWithdrawalAPI(params: {
     endToEndId: backendResult?.endToEndId || undefined,
     isDirectBbApi: backendResult?.isSettledInBB === true,
     bankStatus:
-      backendResult?.status ||
       backendResult?.apiStatus ||
       (backendResult?.isSettledInBB === true
         ? 'CONCLUIDO'
@@ -1226,6 +1225,7 @@ export async function executeInstantPixWithdrawalAPI(params: {
     success: true,
     txid: backendResult?.txid || localRes.txid || '',
     endToEndId: backendResult?.endToEndId || localRes.endToEndId || '',
+    status: backendResult?.status,
     amount: params.amount,
     newBalance: localRes.newBalance,
     movement: localRes.movement,
@@ -1334,7 +1334,7 @@ export async function retryWithdrawalAPI(params: {
     });
     const data = await parseSafeJson<any>(res);
     if (res.ok && data?.success) {
-      if (data?.isSettledInBB === true || data?.status === 'CONCLUIDO') {
+      if (data?.isSettledInBB === true) {
         StorageService.confirmWithdrawalSettlement({
           txid: params.txid,
           officialEndToEndId: data?.endToEndId || undefined,
@@ -1357,7 +1357,7 @@ export async function retryWithdrawalAPI(params: {
       });
       return {
         success: true,
-        message: data.message || 'Saque enviado pela Global Exchange (AGUARDANDO_COMPENSACAO_SPI).',
+        message: data.message || 'Saque disparado pela Global Exchange (AGUARDANDO_COMPENSACAO_SPI).',
       };
     }
     return {
@@ -1367,7 +1367,7 @@ export async function retryWithdrawalAPI(params: {
   } catch (err: any) {
     return {
       success: false,
-      error: err?.message || 'Falha de conexão com a API do Banco do Brasil.',
+      error: err?.message || 'Falha de conexão com a API Global Exchange / Banco do Brasil.',
     };
   }
 }
@@ -1463,11 +1463,10 @@ export async function clearBBCredentialsAPI(applicationId?: string): Promise<{
 }
 
 // =========================================================================
-// MÓDULO SAQUES SEPARADO:
-//   Etapa 1 (Saída Real): API da Global Exchange -> retorna endToEndId (E2E) real
-//   Etapa 2 (Confirmação BB): API Pix v2 do Banco do Brasil (App I99069 / OAuth2 + mTLS)
-//     GET /pix/v2/pix/{e2eid} => HTTP 404 (AGUARDANDO_COMPENSACAO_SPI) | HTTP 200 (CONCLUIDO)
-//   Webhook automático: POST /api/webhook/pix (baixa automática por endToEndId)
+// MÓDULO SAQUES E LIQUIDAÇÃO GLOBAL EXCHANGE + BANCO DO BRASIL PIX V2:
+//   Etapa 1 (Saída): API da Global Exchange (conta individual do cliente, sem escrow Engecema)
+//   Etapa 2 (Confirmação): GET https://api-pix.bb.com.br/pix/v2/pix/{e2eid}?gw-dev-app-key=...
+//                          (App 306867 · GX PIX28 I99069 · Contrato 99069) + Webhook /api/webhook/pix
 // =========================================================================
 
 export interface PagamentosStatusResult {
@@ -1477,7 +1476,6 @@ export interface PagamentosStatusResult {
   applicationName: string;
   operatorName?: string;
   apiName: string;
-  linkedApiLabel?: string;
   environment?: 'production' | 'homologation';
   scope: string;
   oauthUrl: string;
@@ -1526,14 +1524,11 @@ export interface PagamentosTransferResult {
   scopeOmitted?: boolean;
   requestPayload?: any;
   txid?: string;
-  protocolo?: string;
-  identificadorPagamento?: string;
   endToEndId?: string;
   origemConta?: string;
   destinoEscolhido?: string;
   directWithdrawalDescription?: string;
   liquidationMode?: string;
-  missingParams?: string[];
   estadoPagamento?: string;
   bbStateDetail?: string;
   isSettledInBB?: boolean;
@@ -1615,8 +1610,11 @@ export async function testPagamentosOAuthAPI(): Promise<PagamentosTransferResult
       success: false,
       httpStatus: 502,
       statusCode: 502,
-      bbResponse: { error: 'network_error', message: err?.message || 'Falha ao consultar OAuth App I99069.' },
-      message: err?.message || 'Falha ao consultar OAuth App I99069.',
+      applicationId: '306867',
+      applicationName: 'GX PIX28 I99069',
+      apiName: 'Pix (V2) · App I99069',
+      bbResponse: { error: 'network_error', message: err?.message || 'Falha ao consultar OAuth BB Pix v2.' },
+      message: err?.message || 'Falha ao consultar OAuth BB Pix v2.',
     };
   }
 }
@@ -1687,8 +1685,12 @@ export async function registerBBPixWebhookAutoAPI(
 export async function executePagamentosPixTransferAPI(params: {
   txid: string;
   amount: number;
-  pixKey: string;
+  pixKey?: string;
   pixKeyType?: string;
+  destinationType?: 'pix' | 'bb_account';
+  bankAgency?: string;
+  bankAccount?: string;
+  accountDigit?: string;
   recipientName?: string;
   recipientDoc?: string;
   clientId?: string;
@@ -1714,7 +1716,7 @@ export async function executePagamentosPixTransferAPI(params: {
     const capturedE2E = data?.endToEndId ? String(data.endToEndId).trim() : undefined;
 
     if (params.txid) {
-      if (ok && (data?.isSettledInBB === true || data?.status === 'CONCLUIDO')) {
+      if (ok && data?.isSettledInBB === true) {
         StorageService.confirmWithdrawalSettlement({
           txid: params.txid,
           officialEndToEndId: capturedE2E,
@@ -1723,9 +1725,9 @@ export async function executePagamentosPixTransferAPI(params: {
           bbPagamentosRespondingUrl: data?.endpoint,
           bbStateDetail: data?.bbStateDetail,
           operatorEmail: params.operatorEmail,
-          notes: data?.message || `CONCLUIDO · Saque compensado (E2E ${capturedE2E || '—'})`,
+          notes: data?.message || `CONCLUIDO · Saque compensado e confirmado no BB (E2E ${capturedE2E || 'N/I'})`,
         });
-      } else if (ok && !data?.isRejectedInBB) {
+      } else if (ok && capturedE2E) {
         StorageService.markWithdrawalAwaitingSpi({
           txid: params.txid,
           officialEndToEndId: capturedE2E,
@@ -1734,15 +1736,15 @@ export async function executePagamentosPixTransferAPI(params: {
           bbPagamentosRespondingUrl: data?.endpoint,
           bbStateDetail:
             data?.bbStateDetail ||
-            `AGUARDANDO_COMPENSACAO_SPI · Saque enviado pela Global Exchange (E2E ${capturedE2E || '—'})`,
+            `AGUARDANDO_COMPENSACAO_SPI · Disparado pela Global Exchange (E2E ${capturedE2E})`,
           notes:
             data?.message ||
-            `Saque disparado via API Global Exchange (HTTP ${httpStatus} · E2E ${capturedE2E || '—'}) · Aguardando compensação SPI`,
+            `Disparo Global Exchange (HTTP ${httpStatus} · E2E ${capturedE2E}) · Aguardando liquidação BB Pix v2`,
         });
       } else if (data?.isRejectedInBB || httpStatus >= 400) {
         StorageService.markWithdrawalErrorInBB({
           txid: params.txid,
-          errorDetail: data?.rejectionReason || data?.message || `Global Exchange HTTP ${httpStatus}`,
+          errorDetail: data?.rejectionReason || data?.message || `API Global Exchange HTTP ${httpStatus}`,
           bbPagamentosHttpStatus: httpStatus,
           bbPagamentosResponse: exactBbResponse,
           bbPagamentosRespondingUrl: data?.endpoint,
@@ -1758,9 +1760,12 @@ export async function executePagamentosPixTransferAPI(params: {
       statusCode: httpStatus,
       status: data?.status || (ok ? 'AGUARDANDO_COMPENSACAO_SPI' : 'ERRO_GLOBAL_EXCHANGE'),
       stage: data?.stage || 'gx_dispatch',
+      applicationId: data?.applicationId || '306867',
+      applicationName: data?.applicationName || 'GX PIX28 I99069',
       operatorName: data?.operatorName || 'Global Exchange',
-      apiName: data?.apiName || 'Global Exchange Payout API',
+      apiName: data?.apiName || 'API Global Exchange (Saída Direta)',
       endpoint: data?.endpoint,
+      respondingUrl: data?.respondingUrl || data?.endpoint,
       txid: params.txid,
       endToEndId: capturedE2E,
       bbStateDetail: data?.bbStateDetail,
@@ -1773,8 +1778,7 @@ export async function executePagamentosPixTransferAPI(params: {
       origemConta: data?.origemConta,
       destinoEscolhido: data?.destinoEscolhido,
       directWithdrawalDescription: data?.directWithdrawalDescription,
-      liquidationMode: data?.liquidationMode || 'SAQUE_DIRETO_GLOBAL_EXCHANGE_PIXV2_BB',
-      missingParams: data?.missingParams,
+      liquidationMode: data?.liquidationMode || 'GLOBAL_EXCHANGE_DIRECT_AND_BB_PIX_V2',
       bbResponse: exactBbResponse,
       raw: data?.raw,
       message: data?.message || data?.error || `HTTP ${httpStatus}`,
@@ -1784,6 +1788,9 @@ export async function executePagamentosPixTransferAPI(params: {
       success: false,
       httpStatus: 502,
       statusCode: 502,
+      applicationId: '306867',
+      applicationName: 'GX PIX28 I99069',
+      apiName: 'API Global Exchange (Saída Direta)',
       bbResponse: { error: 'network_error', message: err?.message || 'Falha de comunicação ao disparar saque na Global Exchange.' },
       message: err?.message || 'Falha de comunicação ao disparar saque na Global Exchange.',
     };
@@ -1817,7 +1824,7 @@ export async function queryPagamentosBatchStatusAPI(params: {
     const resolvedE2E = data?.endToEndId || effectiveE2E;
 
     if (params.txid) {
-      if (ok && (data?.isSettledInBB || data?.status === 'CONCLUIDO' || (httpStatus >= 200 && httpStatus < 300))) {
+      if (ok && (data?.isSettledInBB || (httpStatus >= 200 && httpStatus < 300))) {
         StorageService.confirmWithdrawalSettlement({
           txid: params.txid,
           officialEndToEndId: resolvedE2E,
@@ -1826,22 +1833,22 @@ export async function queryPagamentosBatchStatusAPI(params: {
           bbPagamentosRespondingUrl: data?.endpoint,
           bbStateDetail: data?.bbStateDetail,
           operatorEmail: params.operatorEmail,
-          notes: data?.message || `CONCLUIDO · Pix compensado no Banco do Brasil (HTTP ${httpStatus} · E2E ${resolvedE2E || '—'})`,
+          notes: data?.message || `CONCLUIDO · Pix confirmado no Banco do Brasil (HTTP ${httpStatus}${resolvedE2E ? ` · E2E ${resolvedE2E}` : ''})`,
         });
-      } else if (ok && (httpStatus === 404 || data?.status === 'AGUARDANDO_COMPENSACAO_SPI' || data?.isProcessingInBB)) {
+      } else if (httpStatus === 404 || data?.status === 'AGUARDANDO_COMPENSACAO_SPI') {
         StorageService.markWithdrawalAwaitingSpi({
           txid: params.txid,
           officialEndToEndId: resolvedE2E,
           bbPagamentosHttpStatus: httpStatus,
           bbPagamentosResponse: exactBbJsonSafe(exactBbResponse),
           bbPagamentosRespondingUrl: data?.endpoint,
-          bbStateDetail: data?.bbStateDetail || `AGUARDANDO_COMPENSACAO_SPI · Em trânsito no BACEN / SPI (HTTP ${httpStatus})`,
-          notes: data?.message || `AGUARDANDO_COMPENSACAO_SPI · Em trânsito no BACEN / SPI (BB Pix v2 HTTP ${httpStatus})`,
+          bbStateDetail: data?.bbStateDetail || `AGUARDANDO_COMPENSACAO_SPI · Em trânsito no BACEN / SPI (HTTP 404 BB Pix v2)`,
+          notes: data?.message || `AGUARDANDO_COMPENSACAO_SPI · Em trânsito no BACEN / SPI (HTTP 404 BB Pix v2)`,
         });
       } else if (data?.isRejectedInBB || !ok) {
         StorageService.markWithdrawalErrorInBB({
           txid: params.txid,
-          errorDetail: data?.rejectionReason || data?.message || `Erro BB Pix v2 (HTTP ${httpStatus})`,
+          errorDetail: data?.rejectionReason || data?.message || `Erro consulta BB Pix v2 (HTTP ${httpStatus})`,
           bbPagamentosHttpStatus: httpStatus,
           bbPagamentosResponse: exactBbJsonSafe(exactBbResponse),
           bbPagamentosRespondingUrl: data?.endpoint,
@@ -1856,7 +1863,7 @@ export async function queryPagamentosBatchStatusAPI(params: {
       httpStatus,
       statusCode: httpStatus,
       status: data?.status || (httpStatus === 404 ? 'AGUARDANDO_COMPENSACAO_SPI' : ok ? 'CONCLUIDO' : 'ERRO_CONSULTA_BB'),
-      stage: data?.stage || 'query_e2e',
+      stage: 'query_e2e',
       applicationId: data?.applicationId || '306867',
       applicationName: data?.applicationName || 'GX PIX28 I99069',
       operatorName: data?.operatorName || 'Global Exchange',

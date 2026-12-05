@@ -813,12 +813,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       const res = await testPagamentosOAuthAPI();
       setPagamentosResult(res);
       if (res.success) {
-        showFeedback('success', `OAuth 2.0 + mTLS App I99069 (GX PIX28) autenticado com HTTP ${res.httpStatus}!`);
+        showFeedback('success', `OAuth 2.0 + mTLS App 306867 (GX PIX28 I99069) autenticado com HTTP ${res.httpStatus}!`);
       } else {
-        showFeedback('error', `OAuth 2.0 App I99069 retornou HTTP ${res.httpStatus}: ${res.message}`);
+        showFeedback('error', `OAuth 2.0 App 306867 (GX PIX28 I99069) retornou HTTP ${res.httpStatus}: ${res.message}`);
       }
     } catch (err: any) {
-      showFeedback('error', err?.message || 'Erro ao testar OAuth App I99069.');
+      showFeedback('error', err?.message || 'Erro ao testar OAuth BB Pix v2 (App 306867).');
     } finally {
       setIsTestingPagamentosOAuth(false);
     }
@@ -851,7 +851,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       undefined;
 
     if (!rawE2E) {
-      showFeedback('info', 'Este saque ainda não possui endToEndId (E2E). Dispare o saque pela Global Exchange primeiro.');
+      showFeedback('info', 'Informe ou dispare o saque para obter o EndToEnd ID (E2E) antes de consultar na API Pix v2 do BB.');
       return null;
     }
 
@@ -866,17 +866,17 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       setPagamentosResult(res);
       loadData({ fromMutation: true });
       if (res.isSettledInBB) {
-        showFeedback('success', res.message || `CONCLUIDO · Pix compensado no BB (HTTP ${res.httpStatus}).`);
+        showFeedback('success', res.message || `CONCLUIDO · Pix efetivado no BB (HTTP ${res.httpStatus}${res.endToEndId ? ` · E2E ${res.endToEndId}` : ''}).`);
       } else if (res.httpStatus === 404 || res.status === 'AGUARDANDO_COMPENSACAO_SPI') {
-        showFeedback('info', res.message || `AGUARDANDO_COMPENSACAO_SPI · Em trânsito no BACEN / SPI (HTTP 404).`);
+        showFeedback('info', res.message || `AGUARDANDO_COMPENSACAO_SPI · Em trânsito no BACEN / SPI (HTTP ${res.httpStatus}).`);
       } else if (res.isRejectedInBB || !res.success) {
         showFeedback('error', res.message || `Consulta retornou HTTP ${res.httpStatus}.`);
       } else {
-        showFeedback('info', res.message || `Consulta BB Pix v2 retornou HTTP ${res.httpStatus}.`);
+        showFeedback('info', res.message || `Consulta BB retornou HTTP ${res.httpStatus}.`);
       }
       return res;
     } catch (err: any) {
-      showFeedback('error', err?.message || 'Erro ao consultar endToEndId na API Pix v2 do Banco do Brasil.');
+      showFeedback('error', err?.message || 'Erro ao consultar status do saque no Banco do Brasil.');
       return null;
     } finally {
       endMutation();
@@ -905,7 +905,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       }
       return res;
     } catch (err: any) {
-      showFeedback('error', err?.message || 'Erro ao consultar endToEndId no Banco do Brasil.');
+      showFeedback('error', err?.message || 'Erro ao consultar transferência no Banco do Brasil.');
       return null;
     } finally {
       setQueryingBatchTxid(null);
@@ -917,12 +917,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const accountType = m.accountType || (docDigits.length === 14 ? 'PJ' : docDigits.length === 11 ? 'PF' : 'PF/PJ');
     setSecurityDialog({
       type: 'confirm_withdrawal',
-      title: 'Disparar Saque Direto via API Global Exchange',
-      description: `Envia o disparo Pix diretamente pela API da Global Exchange no valor de R$ ${m.value.toFixed(2)} (Origem: Conta Individual Cliente ${accountType} - ${m.clientName}), capturando o endToEndId (E2E) real em AGUARDANDO_COMPENSACAO_SPI e consultando a entrada no Banco do Brasil (Pix v2 · App I99069).`,
+      title: 'Disparar Saque Direto · Global Exchange (Trilho Pix)',
+      description: `Envia a transferência Pix real no valor de R$ ${m.value.toFixed(2)} diretamente pela API da Global Exchange (conta individual do cliente ${m.clientName} · ${accountType}, sem vínculo Engecema / sem escrow), capturando o EndToEnd ID (E2E) real para consulta na API Pix v2 do Banco do Brasil (App I99069).`,
       targetMovement: m,
       inputValue1: m.pixKey || '',
-      inputLabel1: 'Chave Pix escolhida pelo Cliente (CPF, CNPJ, E-mail, Telefone ou EVP):',
-      confirmText: 'Disparar Saque (Global Exchange)',
+      inputLabel1: 'Chave Pix de destino escolhida pelo Cliente (CPF, CNPJ, E-mail, Telefone ou EVP):',
+      confirmText: 'Disparar Saque (GX)',
       confirmVariant: 'primary',
     });
   };
@@ -997,6 +997,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           amount: Number(m.value),
           pixKey: pixKeyToUse,
           pixKeyType: m.pixKeyType,
+          destinationType: m.destinationType,
+          bankAgency: m.bankAgency,
+          bankAccount: m.bankAccount,
+          accountDigit: m.accountDigit,
           recipientName: m.clientName,
           clientId: m.clientId || matchedClient?.id,
           clientEmail: m.clientEmail,
@@ -1013,15 +1017,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         if (pagRes.success && pagRes.isSettledInBB) {
           showFeedback(
             'success',
-            `CONCLUIDO · Saque compensado e confirmado (Global Exchange -> BB Pix v2 · HTTP ${pagRes.httpStatus})!`
+            `CONCLUIDO · Saque compensado e confirmado no Banco do Brasil (HTTP ${pagRes.httpStatus}${pagRes.endToEndId ? ` · E2E ${pagRes.endToEndId}` : ''})!`
           );
         } else if (pagRes.success) {
           showFeedback(
             'info',
-            `Saque disparado pela Global Exchange (HTTP ${pagRes.httpStatus} · E2E ${pagRes.endToEndId || '—'}). Status: AGUARDANDO_COMPENSACAO_SPI — verificação automática no BB Pix v2 em 3s.`
+            `Saque disparado pela Global Exchange (HTTP ${pagRes.httpStatus}${pagRes.endToEndId ? ` · E2E ${pagRes.endToEndId}` : ''}). Status: AGUARDANDO_COMPENSACAO_SPI — consulta automática no BB Pix v2 em 3s.`
           );
 
-          // Verificação Automática Pós-Envio no BB Pix v2 (Auto-Tracking 3s)
+          // Verificação Automática Pós-Envio na Etapa 2 (BB Pix v2 · Auto-Tracking 3s)
           if (pagRes.endToEndId) {
             if (autoTrackTimerRef.current) {
               clearTimeout(autoTrackTimerRef.current);
@@ -1041,16 +1045,16 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 setPagamentosResult(trackRes);
                 loadData({ fromMutation: true });
                 if (trackRes.isSettledInBB) {
-                  showFeedback('success', trackRes.message || `CONCLUIDO · Pix compensado no BB (HTTP ${trackRes.httpStatus}).`);
+                  showFeedback('success', trackRes.message || `CONCLUIDO · Pix efetivado no BB (HTTP ${trackRes.httpStatus}${trackRes.endToEndId ? ` · E2E ${trackRes.endToEndId}` : ''}).`);
                 } else if (trackRes.httpStatus === 404 || trackRes.status === 'AGUARDANDO_COMPENSACAO_SPI') {
-                  showFeedback('info', trackRes.message || `AGUARDANDO_COMPENSACAO_SPI · Em trânsito no BACEN / SPI (HTTP 404).`);
+                  showFeedback('info', trackRes.message || `AGUARDANDO_COMPENSACAO_SPI · Em trânsito no BACEN / SPI (HTTP ${trackRes.httpStatus}).`);
                 } else if (trackRes.isRejectedInBB || !trackRes.success) {
                   showFeedback('error', trackRes.message || `Consulta automática BB Pix v2 retornou HTTP ${trackRes.httpStatus}.`);
                 } else {
                   showFeedback('info', trackRes.message || `Auto-Tracking BB Pix v2: ${trackRes.bbStateDetail || 'Em processamento'}.`);
                 }
               } catch {
-                // Silent fallback; manual "Consultar BB Pix v2 (E2E)" remains available
+                // Silent fallback; manual query button remains available
               } finally {
                 endTrackMutation();
                 setQueryingBatchTxid(null);
@@ -2090,10 +2094,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <div>
               <h3 className="text-base font-bold text-[#eaecef] flex items-center gap-2">
                 <ArrowDownLeft className="w-4 h-4 text-[#f0b90b]" />
-                Mesa de Saques · Saída Global Exchange ➔ Confirmação BB Pix v2
+                Mesa de Saques · Global Exchange (Saída) + BB Pix v2 (E2E)
               </h3>
               <p className="text-xs text-[#848e9c]">
-                Etapa 1 (Saída Real): API da Global Exchange dispara o Pix e retorna o endToEndId (E2E) · Etapa 2 (Entrada BB): API Pix v2 App I99069 (HTTP 404 = AGUARDANDO_COMPENSACAO_SPI · HTTP 200 / Webhook /api/webhook/pix = CONCLUIDO)
+                Etapa 1 (Saída Real): API Global Exchange (conta individual do cliente, sem vínculo Engecema) · Etapa 2 (Confirmação E2E): GET /pix/v2/pix/&#123;e2eid&#125; · App I99069 (306867) · Webhook: /api/webhook/pix
               </p>
             </div>
 
@@ -2138,7 +2142,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               }`}
             >
               <Clock className="w-3.5 h-3.5" />
-              <span>Fila de Saques (Global Exchange ➔ BB Pix v2)</span>
+              <span>Fila de Saques (Global Exchange ➔ Pix v2)</span>
               {pendingWithdrawals.length > 0 && (
                 <span className="px-1.5 py-0.5 rounded-full bg-[#cf304a] text-white text-[10px] font-bold">
                   {pendingWithdrawals.length}
@@ -2251,7 +2255,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
               <div className="flex flex-wrap gap-3 text-[11px] font-mono text-[#848e9c]">
                 <span>Operador Saída: <strong className="text-[#f0b90b]">{pagamentosResult.operatorName || 'Global Exchange'}</strong></span>
-                <span>Status: <strong className={pagamentosResult.isSettledInBB ? 'text-[#02c076]' : 'text-[#38bdf8]'}>{pagamentosResult.status || (isSpiTransit ? 'AGUARDANDO_COMPENSACAO_SPI' : '—')}</strong></span>
+                <span>Status: <strong className={pagamentosResult.isSettledInBB ? 'text-[#02c076]' : !isRealError ? 'text-[#38bdf8]' : 'text-[#cf304a]'}>{pagamentosResult.status || (isSpiTransit ? 'AGUARDANDO_COMPENSACAO_SPI' : '—')}</strong></span>
                 {pagamentosResult.endToEndId && (
                   <span>E2E: <strong className="text-[#02c076]">{pagamentosResult.endToEndId}</strong></span>
                 )}
@@ -2275,28 +2279,25 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
           {withdrawalsSubTab === 'fila' ? (
             <>
-              {/* Painel de Configuração: Saída Global Exchange + Consulta BB Pix v2 (App I99069) */}
+              {/* Painel de Configuração: Saída Global Exchange + BB Pix v2 (App 306867) */}
               <div className="p-4 bg-[#0b0e11] border border-[#2f343b] rounded-xl space-y-3 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="font-bold text-[#eaecef] flex items-center gap-2">
                     <Building2 className="w-4 h-4 text-[#f0b90b]" />
-                    <span>Saída: Global Exchange API ➔ Confirmação: Banco do Brasil Pix (V2) · App I99069</span>
+                    <span>Saída: API Global Exchange (Conta Individual Cliente) ➔ Confirmação: BB Pix v2 (App 306867 · I99069)</span>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
                     <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasGxApiUrl ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
                       GX_API_URL: {pagamentosStatus?.hasGxApiUrl ? 'OK' : 'AUSENTE'}
                     </span>
                     <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasGxApiCredentials ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
-                      GX_CREDENTIALS: {pagamentosStatus?.hasGxApiCredentials ? 'OK' : 'AUSENTE'}
+                      CREDENCIAIS GX: {pagamentosStatus?.hasGxApiCredentials ? 'OK' : 'AUSENTE'}
                     </span>
-                    <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasClientId ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
-                      BB_CLIENT_ID (I99069): {pagamentosStatus?.hasClientId ? 'OK' : 'AUSENTE'}
+                    <span className={`px-2 py-0.5 rounded font-bold ${(pagamentosStatus?.hasClientId && pagamentosStatus?.hasClientSecret) ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
+                      BB_OAUTH (306867): {(pagamentosStatus?.hasClientId && pagamentosStatus?.hasClientSecret) ? 'OK' : 'AUSENTE'}
                     </span>
-                    <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasClientSecret ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
-                      BB_CLIENT_SECRET: {pagamentosStatus?.hasClientSecret ? 'OK' : 'AUSENTE'}
-                    </span>
-                    <span className={`px-2 py-0.5 rounded font-bold ${(pagamentosStatus?.hasPixGwAppKey ?? pagamentosStatus?.hasGwAppKey) ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
-                      BB_GW_APP_KEY: {(pagamentosStatus?.hasPixGwAppKey ?? pagamentosStatus?.hasGwAppKey) ? 'OK' : 'AUSENTE'}
+                    <span className={`px-2 py-0.5 rounded font-bold ${pagamentosStatus?.hasGwAppKey ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
+                      BB_GW_APP_KEY: {pagamentosStatus?.hasGwAppKey ? 'OK' : 'AUSENTE'}
                     </span>
                     {(() => {
                       const pagIsHomolog = pagamentosStatus?.environment === 'homologation';
@@ -2322,19 +2323,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] font-mono text-[#848e9c]">
                   <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
-                    <span className="block text-[10px] text-[#848e9c]">Etapa 1 · Saída (Global Exchange API):</span>
+                    <span className="block text-[10px] text-[#848e9c]">Etapa 1 · Saída (API Global Exchange):</span>
                     <strong className="text-[#f0b90b] break-all">
-                      {pagamentosStatus?.gxWithdrawEndpoint || 'Configure GX_API_URL / GX_PIX_WITHDRAW_URL'}
+                      {pagamentosStatus?.gxWithdrawEndpoint || 'Configurar GX_API_URL / GX_PIX_WITHDRAW_URL'}
                     </strong>
                   </div>
                   <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
                     <span className="block text-[10px] text-[#848e9c]">Etapa 2 · Consulta E2E (BB Pix v2 · App I99069):</span>
                     <strong className="text-[#38bdf8] break-all">
-                      {pagamentosStatus?.pixE2eQueryEndpoint || 'https://api-pix.bb.com.br/pix/v2/pix/{e2eid}'}
+                      {pagamentosStatus?.pixE2eQueryEndpoint || 'GET https://api-pix.bb.com.br/pix/v2/pix/{e2eid}'}
                     </strong>
                   </div>
                   <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
-                    <span className="block text-[10px] text-[#848e9c]">Webhook Baixa Automática:</span>
+                    <span className="block text-[10px] text-[#848e9c]">Webhook Pix v2 (App 306867 · I99069):</span>
                     <strong className="text-[#02c076] break-all">
                       POST {pagamentosStatus?.webhookPath || '/api/webhook/pix'} (HTTP 200)
                     </strong>
@@ -2342,13 +2343,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
 
                 <div className="p-2.5 bg-[#14171c] border border-[#38bdf8]/30 rounded text-[11px] text-[#eaecef]">
-                  <strong className="text-[#38bdf8]">Fluxo Separado Ponta a Ponta:</strong>{' '}
-                  1) Saída pela <strong>API da Global Exchange</strong> capturando o <code>endToEndId</code> real (<code>AGUARDANDO_COMPENSACAO_SPI</code>) ➔ 2) Confirmação no <strong>BB Pix v2 (App I99069)</strong>: <code>HTTP 404</code> = em trânsito no BACEN (SPI) e <code>HTTP 200</code> / Webhook <code>/api/webhook/pix</code> = <code>CONCLUIDO</code>.
+                  <strong className="text-[#38bdf8]">Fluxo Ponta a Ponta (Sem Escrow Engecema):</strong>{' '}
+                  1) Saída real via <strong>API Global Exchange</strong> (conta individual do cliente) gravando o <code>endToEndId</code> em <code>AGUARDANDO_COMPENSACAO_SPI</code> ➔ 2) Confirmação via <code>GET /pix/v2/pix/&#123;e2eid&#125;</code> (App <code>306867</code> · Contrato <code>99069</code>) ou webhook <code>/api/webhook/pix</code> (HTTP 200 = <code>CONCLUIDO</code> · HTTP 404 mantém trânsito SPI).
                 </div>
 
                 {pagamentosStatus && !pagamentosStatus.gxReady && (
                   <div className="p-2.5 bg-[#f0b90b]/10 border border-[#f0b90b]/40 rounded text-[11px] font-mono text-[#f0b90b]">
-                    Configuração Global Exchange: Defina GX_API_URL (ou GX_PIX_WITHDRAW_URL) e as credenciais da corretora (GX_API_KEY / GX_API_TOKEN / GX_CLIENT_ID) no servidor para disparo automático de saques — ou conclua pela Mesa de Operações GX.
+                    Configuração API Global Exchange (Etapa 1): {pagamentosStatus.gxEndpointError || 'Defina GX_API_URL (ou GX_PIX_WITHDRAW_URL) e as credenciais GX_API_KEY / GX_API_TOKEN nas variáveis de ambiente do servidor.'}
                   </div>
                 )}
 
@@ -2472,7 +2473,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             <div className="text-base font-bold text-[#cf304a]">
                               - R$ {Number(m.value).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                             </div>
-                            <div className="text-[10px] text-[#848e9c]">Global Exchange ➔ BB Pix v2</div>
+                            <div className="text-[10px] text-[#848e9c]">Global Exchange ➔ Pix v2</div>
                           </div>
 
                           {Boolean(m.endToEndId) && (

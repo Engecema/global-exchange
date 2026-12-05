@@ -3778,6 +3778,10 @@ export function pixApiDevPlugin(): Plugin {
 
           if (pixService?.executeBBPixTransfer) {
             try {
+              const safeExistingTxid =
+                typeof body?.txid === 'string' && /^[a-zA-Z0-9_-]{4,128}$/.test(body.txid.trim())
+                  ? body.txid.trim()
+                  : undefined;
               const result = await pixService.executeBBPixTransfer({
                 amount: numAmount,
                 clientEmail: effectiveEmail,
@@ -3790,6 +3794,7 @@ export function pixApiDevPlugin(): Plugin {
                 accountDigit: body.accountDigit,
                 recipientName: body.recipientName || body.clientName,
                 recipientDoc: body.recipientDoc,
+                existingTxid: safeExistingTxid,
               });
               if (result && result.success === false) {
                 return sendJson(result.httpStatus || result.statusCode || 400, result);
@@ -3805,7 +3810,7 @@ export function pixApiDevPlugin(): Plugin {
           });
         }
 
-        // 8.1.1 Retentar disparo via API da Global Exchange ou consultar E2E no BB Pix v2
+        // 8.1.1 Retentar disparo na API da Global Exchange ou consultar E2E no BB Pix v2 (App 306867)
         if (pathname === '/api/pix/retry-withdrawal' && req.method === 'POST') {
           const body = await readJsonBody();
           const { txid, amount, pixKey, pixKeyType, recipientName, recipientDoc, clientId, clientEmail, clientName, clientDocument, accountType, description } = body || {};
@@ -3817,13 +3822,12 @@ export function pixApiDevPlugin(): Plugin {
               const res = await pixService.retryBBPixTransfer(txid);
               return sendJson(res?.success ? 200 : (res?.httpStatus || 400), res);
             } catch (err: any) {
-              return sendJson(500, { error: err.message || 'Erro ao retentar saque na API Global Exchange.' });
+              return sendJson(500, { error: err.message || 'Erro ao retentar saque na API Global Exchange / BB.' });
             }
           }
-          const dispatchFn = pagamentosService?.executeGlobalExchangePixWithdraw || pagamentosService?.executePagamentosPixBatchTransfer;
-          if (dispatchFn) {
+          if (pagamentosService?.executeGlobalExchangePixWithdraw) {
             try {
-              const res = await dispatchFn({
+              const res = await pagamentosService.executeGlobalExchangePixWithdraw({
                 txid,
                 amount,
                 pixKey,
@@ -3839,7 +3843,7 @@ export function pixApiDevPlugin(): Plugin {
               });
               return sendJson(res?.success ? 200 : (res?.httpStatus || 400), res);
             } catch (err: any) {
-              return sendJson(500, { error: err.message || 'Erro ao conectar à API da Global Exchange.' });
+              return sendJson(500, { error: err.message || 'Erro ao conectar à API Global Exchange.' });
             }
           }
           return sendJson(500, { error: 'Serviço de saques Global Exchange não disponível.' });
@@ -3968,10 +3972,9 @@ export function pixApiDevPlugin(): Plugin {
             return sendJson(400, { success: false, error: 'TXID da ordem é obrigatório.' });
           }
 
-          const dispatchFn = pagamentosService?.executeGlobalExchangePixWithdraw || pagamentosService?.executePagamentosPixBatchTransfer;
-          if (executeBankTransfer && dispatchFn) {
+          if (executeBankTransfer && pagamentosService?.executeGlobalExchangePixWithdraw) {
             try {
-              const pagRes = await dispatchFn({
+              const pagRes = await pagamentosService.executeGlobalExchangePixWithdraw({
                 txid,
                 amount,
                 pixKey,
@@ -4032,17 +4035,17 @@ export function pixApiDevPlugin(): Plugin {
           }
         }
 
-        // 8.4 Módulo Saques Global Exchange (Saída) + Consulta Pix v2 BB (App I99069 · Entrada por EndToEnd ID)
+        // 8.4 Módulo Saques Global Exchange (Saída) + BB Pix v2 (Consulta E2E / Webhook · App 306867 · GX PIX28 I99069)
         if (pathname === '/api/pagamentos/status' && req.method === 'GET') {
           if (!pagamentosService?.getPublicPagamentosStatus) {
-            return sendJson(500, { success: false, error: 'Módulo de saques Global Exchange / BB Pix v2 indisponível.' });
+            return sendJson(500, { success: false, error: 'Módulo de liquidação Global Exchange / Pix v2 indisponível.' });
           }
           return sendJson(200, pagamentosService.getPublicPagamentosStatus());
         }
 
         if (pathname === '/api/pagamentos/oauth-test' && req.method === 'POST') {
           if (!pagamentosService?.requestPagamentosOAuthToken) {
-            return sendJson(500, { success: false, error: 'Módulo BB Pix v2 (App I99069) indisponível.' });
+            return sendJson(500, { success: false, error: 'Módulo OAuth BB Pix v2 indisponível.' });
           }
           try {
             const oauthRes = await pagamentosService.requestPagamentosOAuthToken();
@@ -4054,11 +4057,10 @@ export function pixApiDevPlugin(): Plugin {
               success: Boolean(oauthRes.success),
               httpStatus: oauthRes.httpStatus,
               statusCode: oauthRes.statusCode,
-              applicationId: pagamentosService.BB_PIX_APPLICATION_ID || '306867',
-              applicationName: pagamentosService.BB_PIX_APPLICATION_NAME || 'GX PIX28 I99069',
+              applicationId: pagamentosService.BB_PAG_APPLICATION_ID || '306867',
+              applicationName: pagamentosService.BB_PAG_APPLICATION_NAME || 'GX PIX28 I99069',
               operatorName: pagamentosService.GX_OPERATOR_NAME || 'Global Exchange',
               apiName: pagCfg?.apiName || 'Pix (V2) · App I99069',
-              linkedApiLabel: 'Saída: Global Exchange API · Confirmação: Pix (V2) · App I99069',
               oauthUrl: oauthRes.oauthUrl,
               scope: oauthRes.scope || '',
               scopeOmitted: Boolean(oauthRes.scopeOmitted),
@@ -4069,22 +4071,25 @@ export function pixApiDevPlugin(): Plugin {
               message: oauthRes.message,
             });
           } catch (err: any) {
-            return sendJson(500, { success: false, httpStatus: 500, error: err?.message || 'Erro ao testar OAuth App I99069.' });
+            return sendJson(500, { success: false, httpStatus: 500, error: err?.message || 'Erro ao testar OAuth BB Pix v2 (App 306867).' });
           }
         }
 
         if (pathname === '/api/pagamentos/pix-transfer' && req.method === 'POST') {
-          const dispatchFn = pagamentosService?.executeGlobalExchangePixWithdraw || pagamentosService?.executePagamentosPixBatchTransfer;
-          if (!dispatchFn) {
-            return sendJson(500, { success: false, error: 'Módulo de disparo de saques Global Exchange indisponível.' });
+          if (!pagamentosService?.executeGlobalExchangePixWithdraw) {
+            return sendJson(500, { success: false, error: 'Módulo Global Exchange Pix Direto indisponível.' });
           }
           const body = await readJsonBody();
           try {
-            const result = await dispatchFn({
+            const result = await pagamentosService.executeGlobalExchangePixWithdraw({
               txid: body?.txid,
               amount: body?.amount,
+              destinationType: body?.destinationType,
               pixKey: body?.pixKey,
               pixKeyType: body?.pixKeyType,
+              bankAgency: body?.bankAgency,
+              bankAccount: body?.bankAccount,
+              accountDigit: body?.accountDigit,
               recipientName: body?.recipientName || body?.clientName,
               recipientDoc: body?.recipientDoc || body?.clientDocument,
               clientId: body?.clientId,
@@ -4108,7 +4113,7 @@ export function pixApiDevPlugin(): Plugin {
         if ((pathname === '/api/pagamentos/query-batch' || pathname === '/api/pix/query-e2e') && req.method === 'POST') {
           const queryFn = pagamentosService?.queryBBPixV2ByEndToEndId || pagamentosService?.queryPagamentosBatchStatus;
           if (!queryFn) {
-            return sendJson(500, { success: false, error: 'Consulta E2E na API Pix v2 BB indisponível.' });
+            return sendJson(500, { success: false, error: 'Módulo de consulta BB Pix v2 (E2E) indisponível.' });
           }
           const body = await readJsonBody();
           try {
@@ -4116,14 +4121,13 @@ export function pixApiDevPlugin(): Plugin {
               txid: body?.txid,
               endToEndId: body?.endToEndId || body?.e2eid || body?.e2e,
             });
-            // HTTP 404 do Banco do Brasil é mapeado com sucesso para AGUARDANDO_COMPENSACAO_SPI -> responde HTTP 200 ao cliente
             return sendJson(result?.success ? 200 : (result?.httpStatus || 400), result);
           } catch (err: any) {
             return sendJson(500, {
               success: false,
               httpStatus: 500,
-              bbResponse: { error: 'server_error', message: err?.message || 'Erro ao consultar endToEndId na API Pix v2 BB.' },
-              message: err?.message || 'Erro ao consultar endToEndId na API Pix v2 BB.',
+              bbResponse: { error: 'server_error', message: err?.message || 'Erro ao consultar E2E na API Pix v2 do Banco do Brasil.' },
+              message: err?.message || 'Erro ao consultar E2E na API Pix v2 do Banco do Brasil.',
             });
           }
         }

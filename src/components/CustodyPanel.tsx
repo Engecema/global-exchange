@@ -609,9 +609,7 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
           accountDigit: withdrawAccountDigit.trim(),
           txid: res.txid,
         });
-      } catch {
-        // Fallback: local order already persisted and queued for admin dispatch / reconciliation
-      }
+      } catch {}
 
       const refreshedMovement =
         StorageService.getMovements(currentUser.email).find((mv) => mv.txid === res.txid) ||
@@ -622,7 +620,7 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
       showToast(
         'success',
         apiResult?.endToEndId
-          ? `Saque disparado via Global Exchange (E2E ${apiResult.endToEndId}) · Aguardando compensação SPI no Banco do Brasil.`
+          ? `Saque enviado (E2E ${apiResult.endToEndId}). Ordem registrada (TXID: ${res.txid?.slice(0, 10)}...)`
           : `Ordem de saque de R$ ${amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} gerada com sucesso! TXID: ${res.txid?.slice(0, 10)}...`
       );
 
@@ -2715,17 +2713,16 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
                             pixKeyType: modalPixType,
                             txid: res.txid,
                           });
-                        } catch {
-                          // Fallback local order stays queued for admin dispatch
-                        }
+                        } catch {}
                         const refreshedMovement =
                           StorageService.getMovements(currentUser.email).find((mv) => mv.txid === res.txid) ||
                           res.movement;
+
                         onBalanceChange(res.newBalance || 0, refreshedMovement, 'BRL');
                         showToast(
                           'success',
                           apiResult?.endToEndId
-                            ? `✅ Saque disparado via Global Exchange (E2E ${apiResult.endToEndId}) · Aguardando compensação SPI.`
+                            ? `✅ Saque enviado (E2E ${apiResult.endToEndId}).`
                             : `✅ Ordem de saque de R$ ${amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} gerada com sucesso!`
                         );
                         setManageModal(null);

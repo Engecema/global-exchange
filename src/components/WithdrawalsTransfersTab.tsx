@@ -292,6 +292,7 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
         m.bankAgency,
         m.bankAccount,
         m.endToEndId,
+        m.bbPagamentosIdentificador,
         m.bbPagamentosProtocol,
         m.description,
       ]
@@ -328,10 +329,9 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
   const handleManualDirectLookup = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!onDirectQueryBatch) return;
-    if (!manualEndToEndId.trim()) return;
-    const res = await onDirectQueryBatch({
-      endToEndId: manualEndToEndId.trim(),
-    });
+    const rawInput = manualEndToEndId.trim();
+    if (!rawInput) return;
+    const res = await onDirectQueryBatch({ endToEndId: rawInput });
     if (res && typeof res === 'object') {
       setLocalQueryResult(res);
     }
@@ -501,7 +501,7 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
             );
           })()}
 
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px] font-mono">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono">
             <div className="bg-[#0b0e11] border border-[#2f343b] rounded p-2">
               <span className="text-[10px] text-[#848e9c] block">EndToEnd ID (E2E):</span>
               <strong className="text-[#02c076] break-all">{activeQueryResult.endToEndId || '—'}</strong>
@@ -514,14 +514,10 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
             </div>
             <div className="bg-[#0b0e11] border border-[#2f343b] rounded p-2">
               <span className="text-[10px] text-[#848e9c] block">API Consulta BB:</span>
-              <strong className="text-[#38bdf8]">Pix (V2) · App I99069</strong>
+              <strong className="text-[#38bdf8]">{activeQueryResult.apiName || 'Pix (V2) · App I99069'}</strong>
             </div>
             <div className="bg-[#0b0e11] border border-[#2f343b] rounded p-2">
-              <span className="text-[10px] text-[#848e9c] block">Operador Saída:</span>
-              <strong className="text-[#f0b90b]">{activeQueryResult.operatorName || 'Global Exchange'}</strong>
-            </div>
-            <div className="bg-[#0b0e11] border border-[#2f343b] rounded p-2">
-              <span className="text-[10px] text-[#848e9c] block">Webhook Baixa:</span>
+              <span className="text-[10px] text-[#848e9c] block">Webhook Pix V2 (App 306867):</span>
               <strong className="text-[#eaecef]">/api/webhook/pix</strong>
             </div>
           </div>
@@ -540,7 +536,7 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
         );
       })()}
 
-      {/* Barra de Consulta Direta por EndToEnd ID (E2E) na API Pix v2 do Banco do Brasil */}
+      {/* Barra de Consulta Direta por EndToEnd ID (E2E · App 306867 Pix V2) */}
       {onDirectQueryBatch && (
         <form
           onSubmit={handleManualDirectLookup}
@@ -553,7 +549,7 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
             type="text"
             value={manualEndToEndId}
             onChange={(e) => setManualEndToEndId(e.target.value)}
-            placeholder="Informe o EndToEnd ID (E2E) oficial da transação SPI"
+            placeholder="Informe o EndToEnd ID (E2E) para consultar GET /pix/v2/pix/{e2eid}"
             className="flex-1 px-3 py-1.5 bg-[#1e2329] border border-[#2f343b] focus:border-[#38bdf8] rounded-lg text-xs font-mono text-[#eaecef] placeholder-[#848e9c] outline-none"
           />
           <button
@@ -708,7 +704,7 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
                           </button>
                         </div>
                         {m.endToEndId && (
-                          <div className="text-[10px] text-[#02c076] mt-1 truncate max-w-[185px]" title={m.endToEndId}>
+                          <div className="text-[10px] text-[#02c076] mt-0.5 truncate max-w-[185px]" title={m.endToEndId}>
                             E2E: {m.endToEndId}
                           </div>
                         )}
@@ -862,7 +858,7 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
                               type="button"
                               onClick={() => handleRowQueryBatch(m)}
                               disabled={isQueryingThis}
-                              title="Consultar E2E na API Pix v2 do Banco do Brasil (App I99069)"
+                              title="Consultar liquidação na API Pix v2 do Banco do Brasil (GET /pix/v2/pix/{e2eid})"
                               className="px-2.5 py-1 bg-[#1e2329] hover:bg-[#2b3139] text-[#38bdf8] border border-[#38bdf8]/30 rounded text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
                             >
                               <RefreshCw className={`w-3 h-3 ${isQueryingThis ? 'animate-spin' : ''}`} />
@@ -895,7 +891,7 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
                                 <button
                                   type="button"
                                   onClick={() => onConfirmWithdrawal(m)}
-                                  title="Disparar saída Pix diretamente pela API da Global Exchange e capturar E2E"
+                                  title="Disparar saque direto via API Global Exchange"
                                   className="px-2.5 py-1 bg-[#02c076] hover:bg-[#02a062] text-black rounded text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
                                 >
                                   <Send className="w-3 h-3" />

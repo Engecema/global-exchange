@@ -3143,6 +3143,7 @@ app.post('/api/pix/withdraw', async (req, res) => {
       accountDigit,
       recipientName,
       recipientDoc,
+      txid,
     } = req.body;
 
     const numAmount = parseFloat(amount);
@@ -3171,6 +3172,11 @@ app.post('/api/pix/withdraw', async (req, res) => {
       return res.status(400).json({ error: 'Informe a Agência e Conta Corrente do Banco do Brasil.' });
     }
 
+    const safeExistingTxid =
+      typeof txid === 'string' && /^[a-zA-Z0-9_-]{4,128}$/.test(txid.trim())
+        ? txid.trim()
+        : undefined;
+
     const result = await executeBBPixTransfer({
       amount: numAmount,
       clientEmail: effectiveEmail,
@@ -3183,6 +3189,7 @@ app.post('/api/pix/withdraw', async (req, res) => {
       accountDigit,
       recipientName: recipientName || clientName,
       recipientDoc,
+      existingTxid: safeExistingTxid,
     });
 
     if (result && result.success === false) {
@@ -3196,7 +3203,7 @@ app.post('/api/pix/withdraw', async (req, res) => {
   }
 });
 
-// 3.1.1. RETENTAR DISPARO VIA API GLOBAL EXCHANGE OU CONSULTAR E2E NO BB PIX V2
+// 3.1.1. RETENTAR DISPARO NA API GLOBAL EXCHANGE OU CONSULTAR E2E NO BB PIX V2 (APP 306867)
 app.post('/api/pix/retry-withdrawal', async (req, res) => {
   try {
     const { txid, amount, pixKey, pixKeyType, recipientName, recipientDoc, clientId, clientEmail, clientName, clientDocument, accountType, description } = req.body || {};
@@ -3207,9 +3214,8 @@ app.post('/api/pix/retry-withdrawal', async (req, res) => {
       const result = await retryBBPixTransfer(txid);
       return res.status(result?.success ? 200 : (result?.httpStatus || 400)).json(result);
     }
-    const dispatchFn = pagamentosService?.executeGlobalExchangePixWithdraw || pagamentosService?.executePagamentosPixBatchTransfer;
-    if (dispatchFn) {
-      const result = await dispatchFn({
+    if (pagamentosService?.executeGlobalExchangePixWithdraw) {
+      const result = await pagamentosService.executeGlobalExchangePixWithdraw({
         txid,
         amount,
         pixKey,
@@ -3341,10 +3347,9 @@ app.post('/api/pix/confirm-withdrawal', async (req, res) => {
   if (!txid) {
     return res.status(400).json({ success: false, error: 'TXID da ordem é obrigatório.' });
   }
-  const dispatchFn = pagamentosService?.executeGlobalExchangePixWithdraw || pagamentosService?.executePagamentosPixBatchTransfer;
-  if (executeBankTransfer && dispatchFn) {
+  if (executeBankTransfer && pagamentosService?.executeGlobalExchangePixWithdraw) {
     try {
-      const pagRes = await dispatchFn({
+      const pagRes = await pagamentosService.executeGlobalExchangePixWithdraw({
         txid,
         amount,
         pixKey,
@@ -3401,7 +3406,7 @@ app.post('/api/pix/confirm-withdrawal', async (req, res) => {
   }
 });
 
-// 3.4. MÓDULO SAQUES GLOBAL EXCHANGE (SAÍDA) + CONSULTA PIX V2 BB (APP I99069 · ENTRADA POR E2E)
+// 3.4. MÓDULO SAQUES GLOBAL EXCHANGE (SAÍDA) + BB PIX V2 (CONSULTA E2E / WEBHOOK · APP 306867 · GX PIX28 I99069)
 app.get('/api/pagamentos/status', (req, res) => {
   return res.json(pagamentosService.getPublicPagamentosStatus());
 });
@@ -3415,11 +3420,10 @@ app.post('/api/pagamentos/oauth-test', async (_req, res) => {
       success: Boolean(oauthRes.success),
       httpStatus: oauthRes.httpStatus,
       statusCode: oauthRes.statusCode,
-      applicationId: pagamentosService.BB_PIX_APPLICATION_ID || '306867',
-      applicationName: pagamentosService.BB_PIX_APPLICATION_NAME || 'GX PIX28 I99069',
+      applicationId: pagamentosService.BB_PAG_APPLICATION_ID || '306867',
+      applicationName: pagamentosService.BB_PAG_APPLICATION_NAME || 'GX PIX28 I99069',
       operatorName: pagamentosService.GX_OPERATOR_NAME || 'Global Exchange',
       apiName: pagCfg?.apiName || 'Pix (V2) · App I99069',
-      linkedApiLabel: 'Saída: Global Exchange API · Confirmação: Pix (V2) · App I99069',
       oauthUrl: oauthRes.oauthUrl,
       scope: oauthRes.scope || '',
       scopeOmitted: Boolean(oauthRes.scopeOmitted),
@@ -3430,19 +3434,22 @@ app.post('/api/pagamentos/oauth-test', async (_req, res) => {
       message: oauthRes.message,
     });
   } catch (err) {
-    return res.status(500).json({ success: false, httpStatus: 500, error: err.message || 'Erro ao testar OAuth App I99069.' });
+    return res.status(500).json({ success: false, httpStatus: 500, error: err.message || 'Erro ao testar OAuth BB Pix v2 (App 306867).' });
   }
 });
 
 app.post('/api/pagamentos/pix-transfer', async (req, res) => {
   try {
     const body = req.body || {};
-    const dispatchFn = pagamentosService.executeGlobalExchangePixWithdraw || pagamentosService.executePagamentosPixBatchTransfer;
-    const result = await dispatchFn({
+    const result = await pagamentosService.executeGlobalExchangePixWithdraw({
       txid: body.txid,
       amount: body.amount,
+      destinationType: body.destinationType,
       pixKey: body.pixKey,
       pixKeyType: body.pixKeyType,
+      bankAgency: body.bankAgency,
+      bankAccount: body.bankAccount,
+      accountDigit: body.accountDigit,
       recipientName: body.recipientName || body.clientName,
       recipientDoc: body.recipientDoc || body.clientDocument,
       clientId: body.clientId,
@@ -3471,14 +3478,13 @@ app.post(['/api/pagamentos/query-batch', '/api/pix/query-e2e'], async (req, res)
       txid: body.txid,
       endToEndId: body.endToEndId || body.e2eid || body.e2e,
     });
-    // HTTP 404 do BB Pix v2 representa AGUARDANDO_COMPENSACAO_SPI -> retorna HTTP 200 ao cliente
     return res.status(result.success ? 200 : (result.httpStatus || 400)).json(result);
   } catch (err) {
     return res.status(500).json({
       success: false,
       httpStatus: 500,
-      bbResponse: { error: 'server_error', message: err.message || 'Erro ao consultar endToEndId na API Pix v2 BB.' },
-      message: err.message || 'Erro ao consultar endToEndId na API Pix v2 BB.',
+      bbResponse: { error: 'server_error', message: err.message || 'Erro ao consultar E2E na API Pix v2 do Banco do Brasil.' },
+      message: err.message || 'Erro ao consultar E2E na API Pix v2 do Banco do Brasil.',
     });
   }
 });

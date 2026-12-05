@@ -661,7 +661,6 @@ function getMovementStatusRank(m: Movement): number {
     status === 'PROCESSADO_ALCADA_BB' ||
     bankStatus === 'PROCESSADO_ALCADA_BB' ||
     Boolean(m.endToEndId) ||
-    Boolean(m.bbPagamentosProtocol) ||
     Boolean(m.errorDetail) ||
     (m.bbPagamentosHttpStatus !== undefined && m.bbPagamentosHttpStatus >= 400)
   ) {
@@ -694,11 +693,9 @@ function mergeTwoMovements(current: Movement, candidate: Movement): Movement {
       secondary = current;
     } else if (candRecency === curRecency) {
       const curScore =
-        (current.bbPagamentosProtocol ? 2 : 0) +
         (current.bbPagamentosResponse ? 2 : 0) +
         (current.endToEndId ? 1 : 0);
       const candScore =
-        (candidate.bbPagamentosProtocol ? 2 : 0) +
         (candidate.bbPagamentosResponse ? 2 : 0) +
         (candidate.endToEndId ? 1 : 0);
       if (candScore > curScore) {
@@ -2829,7 +2826,7 @@ export const StorageService = {
     }
   },
 
-  // Marca o saque como enviado pela Global Exchange e em trânsito no BACEN / SPI (HTTP 404 na consulta E2E BB Pix v2)
+  // Marca o saque como enviado ao BB / em compensação no BACEN / SPI
   markWithdrawalAwaitingSpi(params: {
     txid: string;
     officialEndToEndId?: string;

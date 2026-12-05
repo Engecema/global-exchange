@@ -11,7 +11,7 @@ try {
   require('dotenv').config({ path: path.resolve(__dirname, '..', '.env') });
 } catch {}
 
-// Reutiliza exclusivamente a camada Pix v2 do App I99069 (OAuth2 + mTLS + locks atômicos) em ./pixService
+// Reutiliza mTLS, locks atômicos e OAuth2 Pix v2 (App 306867 · Contrato 99069) em ./pixService
 const pixService = require('./pixService');
 const {
   createBBAgent,
@@ -24,15 +24,16 @@ const {
   withGxDataLock,
 } = pixService;
 
-const BB_PIX_APPLICATION_ID = '306867';
-const BB_PIX_APPLICATION_NAME = 'GX PIX28 I99069';
+const BB_PAG_APPLICATION_ID = '306867';
+const BB_PAG_APPLICATION_NAME = 'GX PIX28 I99069';
 const GX_OPERATOR_NAME = 'Global Exchange';
 const BB_PIX_LINKED_API_NAME = 'Pix (V2) · App I99069';
 
 const ALLOWED_BB_PIX_HOSTS = new Set([
   'api-pix.bb.com.br',
-  'api.hm.bb.com.br',
   'api.bb.com.br',
+  'api.hm.bb.com.br',
+  'api-pix.hm.bb.com.br',
 ]);
 
 function cleanEnvString(val) {
@@ -64,109 +65,62 @@ function maskGwAppKeyInUrl(rawUrl) {
   }
 }
 
-function isPrivateOrMetadataIp(hostname) {
-  const host = String(hostname || '').toLowerCase().trim();
-  if (!host) return true;
-  if (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '0.0.0.0' ||
-    host === '::1' ||
-    host === '[::1]' ||
-    host === 'metadata.google.internal' ||
-    host.endsWith('.internal') ||
-    host.endsWith('.local')
-  ) {
-    return true;
+function resolveGxWithdrawEndpoint() {
+  const explicitWithdrawUrl = cleanEnvString(process.env.GX_PIX_WITHDRAW_URL || '');
+  const baseUrl = cleanEnvString(process.env.GX_API_URL || '');
+  const withdrawPath = cleanEnvString(process.env.GX_PIX_WITHDRAW_PATH || '/pix/withdraw') || '/pix/withdraw';
+
+  const rawCandidate =
+    explicitWithdrawUrl ||
+    (baseUrl
+      ? `${baseUrl.replace(/\/+$/, '')}${withdrawPath.startsWith('/') ? withdrawPath : `/${withdrawPath}`}`
+      : '');
+
+  if (!rawCandidate) {
+    return {
+      configured: false,
+      endpoint: '',
+      error: 'Variáveis GX_API_URL / GX_PIX_WITHDRAW_URL não configuradas no servidor (endpoint HTTPS real obrigatório).',
+    };
   }
-  if (/^169\.254\.\d+\.\d+$/.test(host)) return true;
-  if (/^10\.\d+\.\d+\.\d+$/.test(host)) return true;
-  if (/^192\.168\.\d+\.\d+$/.test(host)) return true;
-  if (/^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/.test(host)) return true;
-  if (/^127\.\d+\.\d+\.\d+$/.test(host)) return true;
-  return false;
-}
 
-/**
- * Resolve e valida (Anti-SSRF) o endpoint de envio Pix / saque da API da Global Exchange.
- * Lê estritamente de process.env (GX_PIX_WITHDRAW_URL ou GX_API_URL + GX_PIX_WITHDRAW_PATH).
- */
-function getGlobalExchangePayoutConfig() {
-  const rawWithdrawUrl = cleanEnvString(process.env.GX_PIX_WITHDRAW_URL);
-  const rawBaseUrl = cleanEnvString(process.env.GX_API_URL);
-  const rawPath = cleanEnvString(process.env.GX_PIX_WITHDRAW_PATH || '/api/pix/withdraw') || '/api/pix/withdraw';
-
-  let withdrawEndpoint = '';
-  let endpointConfigured = false;
-  let endpointValid = false;
-  let endpointError = '';
-
-  const candidateUrl = rawWithdrawUrl || (
-    rawBaseUrl
-      ? `${rawBaseUrl.replace(/\/+$/, '')}${rawPath.startsWith('/') ? rawPath : `/${rawPath}`}`
-      : ''
-  );
-
-  if (!candidateUrl) {
-    endpointError = 'Endpoint real de liquidação Pix não configurado (defina GX_PIX_WITHDRAW_URL ou GX_API_URL no servidor).';
-  } else {
-    endpointConfigured = true;
-    try {
-      const parsed = new URL(candidateUrl);
-      if (parsed.protocol !== 'https:') {
-        endpointError = 'Endpoint de liquidação Pix deve utilizar protocolo HTTPS em Produção.';
-      } else if (parsed.username || parsed.password) {
-        endpointError = 'Endpoint de liquidação Pix rejeitado por conter credenciais embutidas na URL.';
-      } else if (isPrivateOrMetadataIp(parsed.hostname)) {
-        endpointError = `Endpoint de liquidação Pix bloqueado pela proteção Anti-SSRF (${parsed.hostname}).`;
-      } else {
-        withdrawEndpoint = parsed.toString();
-        endpointValid = true;
-      }
-    } catch {
-      endpointError = 'URL configurada em GX_PIX_WITHDRAW_URL / GX_API_URL é inválida.';
+  try {
+    const parsed = new URL(rawCandidate);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return {
+        configured: false,
+        endpoint: '',
+        error: `Protocolo inválido em GX_PIX_WITHDRAW_URL/GX_API_URL (${parsed.protocol}). Somente endpoints HTTPS/HTTP reais são permitidos.`,
+      };
     }
+    if (parsed.protocol === 'http:' && parsed.hostname !== 'localhost' && parsed.hostname !== '127.0.0.1') {
+      return {
+        configured: false,
+        endpoint: '',
+        error: 'Endpoint Global Exchange externo deve usar HTTPS seguro.',
+      };
+    }
+    return {
+      configured: true,
+      endpoint: parsed.toString(),
+      error: null,
+    };
+  } catch {
+    return {
+      configured: false,
+      endpoint: '',
+      error: 'Formato inválido para GX_API_URL / GX_PIX_WITHDRAW_URL.',
+    };
   }
-
-  const apiKey = cleanEnvCredential(process.env.GX_API_KEY);
-  const apiToken = cleanEnvCredential(process.env.GX_API_TOKEN);
-  const apiSecret = cleanEnvCredential(process.env.GX_API_SECRET);
-  const clientId = cleanEnvCredential(process.env.GX_CLIENT_ID);
-  const clientSecret = cleanEnvCredential(process.env.GX_CLIENT_SECRET);
-
-  const hasApiKey = Boolean(apiKey);
-  const hasApiToken = Boolean(apiToken);
-  const hasApiSecret = Boolean(apiSecret);
-  const hasClientId = Boolean(clientId);
-  const hasClientSecret = Boolean(clientSecret);
-  const hasAuthCredential = Boolean(hasApiKey || hasApiToken || (hasClientId && hasClientSecret) || hasApiSecret);
-
-  return {
-    operatorName: GX_OPERATOR_NAME,
-    withdrawEndpoint,
-    endpointConfigured,
-    endpointValid,
-    endpointError,
-    apiKey,
-    apiToken,
-    apiSecret,
-    clientId,
-    clientSecret,
-    hasApiKey,
-    hasApiToken,
-    hasApiSecret,
-    hasClientId,
-    hasClientSecret,
-    hasAuthCredential,
-    ready: Boolean(endpointConfigured && endpointValid && hasAuthCredential),
-  };
 }
 
 function resolvePixV2E2EBaseUrl(isHomolog) {
-  const officialBase = resolvePixBaseUrl(isHomolog); // https://api-pix.bb.com.br/pix/v2 ou https://api.hm.bb.com.br/pix/v2
+  const officialBase = resolvePixBaseUrl(isHomolog);
   if (isHomolog) return officialBase;
 
-  const rawOverride = cleanEnvString(process.env.BB_PIX_E2E_URL || process.env.BB_PIX_API_URL || process.env.BB_PIX_BASE_URL);
+  const rawOverride = cleanEnvString(
+    process.env.BB_PIX_E2E_URL || process.env.BB_PIX_API_URL || process.env.BB_PIX_BASE_URL
+  );
   if (!rawOverride) return officialBase;
 
   try {
@@ -176,16 +130,14 @@ function resolvePixV2E2EBaseUrl(isHomolog) {
       return officialBase;
     }
     const host = parsed.hostname.toLowerCase();
-    // Normaliza domínio raiz nu bb.com.br para api-pix.bb.com.br (gateway oficial Pix v2 BB)
     const effectiveHost = host === 'bb.com.br' || host === 'www.bb.com.br' ? 'api-pix.bb.com.br' : host;
-    if (!ALLOWED_BB_PIX_HOSTS.has(effectiveHost)) {
+    if (!ALLOWED_BB_PIX_HOSTS.has(effectiveHost) && !effectiveHost.endsWith('.bb.com.br')) {
       return officialBase;
     }
     let cleanPath = parsed.pathname.replace(/\/+$/, '');
     if (!cleanPath || cleanPath === '/' || cleanPath === '/pix') {
       cleanPath = '/pix/v2';
     }
-    // Remove sufixo /{e2eid} caso informado no env para manter base /pix/v2
     cleanPath = cleanPath.replace(/\/pix\/?$/i, '');
     if (!cleanPath) cleanPath = '/pix/v2';
     return `https://${effectiveHost}${cleanPath}`;
@@ -194,25 +146,38 @@ function resolvePixV2E2EBaseUrl(isHomolog) {
   }
 }
 
-function getPixV2QueryConfig() {
+function getPagamentosConfig() {
   const bbCfg = getBBConfig();
   const environment = normalizeBBEnvironment(bbCfg.env || process.env.BB_ENV || 'production');
   const isHomolog = environment === 'homologation';
   const pixBaseUrl = resolvePixV2E2EBaseUrl(isHomolog);
-  const gwAppKey = sanitizeGwAppKey(
-    bbCfg.gwAppKey || process.env.BB_GW_APP_KEY || process.env.BB_PIX_GW_APP_KEY,
-    true
-  );
 
   const clientId = cleanEnvCredential(bbCfg.clientId);
   const clientSecret = cleanEnvCredential(bbCfg.clientSecret);
+  const gwAppKey = sanitizeGwAppKey(bbCfg.gwAppKey || process.env.BB_PIX_GW_APP_KEY, true);
+  const pixGwAppKey = sanitizeGwAppKey(process.env.BB_PIX_GW_APP_KEY || bbCfg.gwAppKey, true);
+
+  const gxResolved = resolveGxWithdrawEndpoint();
+  const gxApiKey = cleanEnvCredential(process.env.GX_API_KEY);
+  const gxApiToken = cleanEnvCredential(process.env.GX_API_TOKEN);
+  const gxApiSecret = cleanEnvCredential(process.env.GX_API_SECRET);
+  const gxClientId = cleanEnvCredential(process.env.GX_CLIENT_ID);
+  const gxClientSecret = cleanEnvCredential(process.env.GX_CLIENT_SECRET);
+
+  const hasGxApiUrl = Boolean(gxResolved.configured && gxResolved.endpoint);
+  const hasGxApiCredentials = Boolean(
+    gxApiKey || gxApiToken || gxApiSecret || (gxClientId && gxClientSecret)
+  );
+  const gxReady = Boolean(hasGxApiUrl && hasGxApiCredentials);
+
   const mtlsDiag = getMtlsDiagnostics ? getMtlsDiagnostics({ environment }) : null;
   const hasMtlsCert = !isHomolog && Boolean(mtlsDiag?.hasClientCert || mtlsDiag?.loadedInAgent || cleanEnvString(process.env.BB_MTLS_CERT));
   const hasMtlsKey = !isHomolog && Boolean(mtlsDiag?.hasClientKey || mtlsDiag?.loadedInAgent || cleanEnvString(process.env.BB_MTLS_KEY));
 
   return {
-    applicationId: bbCfg.applicationId || BB_PIX_APPLICATION_ID,
-    applicationName: bbCfg.applicationName || BB_PIX_APPLICATION_NAME,
+    applicationId: bbCfg.applicationId || BB_PAG_APPLICATION_ID,
+    applicationName: bbCfg.applicationName || BB_PAG_APPLICATION_NAME,
+    operatorName: GX_OPERATOR_NAME,
     apiName: BB_PIX_LINKED_API_NAME,
     environment,
     isHomolog,
@@ -220,83 +185,81 @@ function getPixV2QueryConfig() {
     scope: bbCfg.scope || 'cob.write cob.read pix.write pix.read',
     pixBaseUrl,
     e2eEndpointTemplate: `${pixBaseUrl}/pix/{e2eid}`,
+    transferEndpoint: gxResolved.endpoint,
+    gxWithdrawEndpoint: gxResolved.endpoint,
+    gxEndpointError: gxResolved.error,
+    gxApiKey,
+    gxApiToken,
+    gxApiSecret,
+    gxClientId,
+    gxClientSecret,
+    hasGxApiUrl,
+    hasGxApiKey: Boolean(gxApiKey),
+    hasGxApiToken: Boolean(gxApiToken),
+    hasGxClientId: Boolean(gxClientId),
+    hasGxClientSecret: Boolean(gxClientSecret),
+    hasGxApiCredentials,
+    gxReady,
     clientId,
     clientSecret,
     gwAppKey,
+    pixGwAppKey,
     hasClientId: Boolean(clientId),
     hasClientSecret: Boolean(clientSecret),
     hasGwAppKey: Boolean(gwAppKey),
-    hasPixGwAppKey: Boolean(cleanEnvCredential(process.env.BB_PIX_GW_APP_KEY) || gwAppKey),
+    hasPixGwAppKey: Boolean(pixGwAppKey),
     hasMtlsCert,
     hasMtlsKey,
     mtls: mtlsDiag,
   };
 }
 
-function getPagamentosConfig() {
-  const gxCfg = getGlobalExchangePayoutConfig();
-  const pixCfg = getPixV2QueryConfig();
-  return {
-    ...pixCfg,
-    operatorName: GX_OPERATOR_NAME,
-    transferEndpoint: gxCfg.withdrawEndpoint || '',
-    gxWithdrawEndpoint: gxCfg.withdrawEndpoint || '',
-    hasGxApiUrl: gxCfg.endpointConfigured && gxCfg.endpointValid,
-    hasGxApiCredentials: gxCfg.hasAuthCredential,
-    gxReady: gxCfg.ready,
-    gxConfig: gxCfg,
-    pixConfig: pixCfg,
-  };
-}
-
 function getPublicPagamentosStatus() {
-  const gxCfg = getGlobalExchangePayoutConfig();
-  const pixCfg = getPixV2QueryConfig();
-  const mtlsLoadedInAgent = !pixCfg.isHomolog && Boolean(pixCfg.mtls?.loadedInAgent);
-  const mtlsKeypairValid = !pixCfg.isHomolog && Boolean(pixCfg.mtls?.keypairValid);
-  const mtlsReady = pixCfg.isHomolog || Boolean(mtlsLoadedInAgent && !pixCfg.mtls?.certExpired);
-  const bbQueryReady = Boolean(pixCfg.hasClientId && pixCfg.hasClientSecret && pixCfg.hasGwAppKey && mtlsReady);
+  const cfg = getPagamentosConfig();
+  const mtlsLoadedInAgent = !cfg.isHomolog && Boolean(cfg.mtls?.loadedInAgent);
+  const mtlsKeypairValid = !cfg.isHomolog && Boolean(cfg.mtls?.keypairValid);
+  const mtlsReady = cfg.isHomolog || Boolean(mtlsLoadedInAgent && !cfg.mtls?.certExpired);
+  const bbQueryReady = Boolean(cfg.hasClientId && cfg.hasClientSecret && cfg.hasGwAppKey && mtlsReady);
 
   return {
     success: true,
-    architecture: 'SEPARATED_GX_OUTFLOW_BB_PIX_V2_CONFIRMATION',
-    applicationId: pixCfg.applicationId,
-    applicationName: pixCfg.applicationName,
+    architecture: 'GLOBAL_EXCHANGE_DIRECT_AND_BB_PIX_V2',
+    applicationId: cfg.applicationId || BB_PAG_APPLICATION_ID,
+    applicationName: cfg.applicationName || BB_PAG_APPLICATION_NAME,
     operatorName: GX_OPERATOR_NAME,
-    apiName: pixCfg.apiName,
-    linkedApiLabel: `Saída: Global Exchange API · Confirmação: ${pixCfg.apiName}`,
-    environment: pixCfg.environment,
-    scope: pixCfg.scope,
-    oauthUrl: pixCfg.oauthUrl,
-    transferEndpoint: gxCfg.withdrawEndpoint || '',
-    gxWithdrawEndpoint: gxCfg.withdrawEndpoint || '',
-    pixE2eQueryEndpoint: pixCfg.e2eEndpointTemplate,
+    apiName: cfg.apiName,
+    environment: cfg.environment,
+    scope: cfg.scope,
+    oauthUrl: cfg.oauthUrl,
+    transferEndpoint: cfg.transferEndpoint,
+    gxWithdrawEndpoint: cfg.gxWithdrawEndpoint,
+    pixE2eQueryEndpoint: cfg.e2eEndpointTemplate,
     webhookPath: '/api/webhook/pix',
-    hasGxApiUrl: gxCfg.endpointConfigured && gxCfg.endpointValid,
-    hasGxApiKey: gxCfg.hasApiKey,
-    hasGxApiToken: gxCfg.hasApiToken,
-    hasGxClientId: gxCfg.hasClientId,
-    hasGxClientSecret: gxCfg.hasClientSecret,
-    hasGxApiCredentials: gxCfg.hasAuthCredential,
-    gxReady: gxCfg.ready,
-    gxEndpointError: gxCfg.endpointError || null,
-    hasClientId: pixCfg.hasClientId,
-    hasClientSecret: pixCfg.hasClientSecret,
-    hasGwAppKey: pixCfg.hasGwAppKey,
-    hasPixGwAppKey: pixCfg.hasPixGwAppKey,
-    hasMtlsCert: pixCfg.hasMtlsCert,
-    hasMtlsKey: pixCfg.hasMtlsKey,
+    hasGxApiUrl: cfg.hasGxApiUrl,
+    hasGxApiKey: cfg.hasGxApiKey,
+    hasGxApiToken: cfg.hasGxApiToken,
+    hasGxClientId: cfg.hasGxClientId,
+    hasGxClientSecret: cfg.hasGxClientSecret,
+    hasGxApiCredentials: cfg.hasGxApiCredentials,
+    gxReady: cfg.gxReady,
+    gxEndpointError: cfg.gxEndpointError,
+    hasClientId: cfg.hasClientId,
+    hasClientSecret: cfg.hasClientSecret,
+    hasGwAppKey: cfg.hasGwAppKey,
+    hasPixGwAppKey: cfg.hasPixGwAppKey,
+    hasMtlsCert: cfg.hasMtlsCert,
+    hasMtlsKey: cfg.hasMtlsKey,
     mtlsLoadedInAgent,
     mtlsKeypairValid,
-    mtlsStatus: pixCfg.mtls?.eCnpjA1Status || (pixCfg.isHomolog ? 'IGNORED_IN_HOMOLOGATION' : 'MISSING'),
-    mtlsChainCertCount: Number(pixCfg.mtls?.chainCertCount || 0),
-    mtlsReorderedLeafFirst: Boolean(pixCfg.mtls?.reorderedLeafFirst),
-    mtlsTlsError: pixCfg.isHomolog ? null : (pixCfg.mtls?.tlsError || null),
-    mtlsTlsErrorCode: pixCfg.isHomolog ? null : (pixCfg.mtls?.tlsErrorCode || null),
+    mtlsStatus: cfg.mtls?.eCnpjA1Status || (cfg.isHomolog ? 'IGNORED_IN_HOMOLOGATION' : 'MISSING'),
+    mtlsChainCertCount: Number(cfg.mtls?.chainCertCount || 0),
+    mtlsReorderedLeafFirst: Boolean(cfg.mtls?.reorderedLeafFirst),
+    mtlsTlsError: cfg.isHomolog ? null : (cfg.mtls?.tlsError || null),
+    mtlsTlsErrorCode: cfg.isHomolog ? null : (cfg.mtls?.tlsErrorCode || null),
     bbQueryReady,
-    ready: Boolean(gxCfg.ready && bbQueryReady),
+    ready: Boolean(cfg.gxReady && bbQueryReady),
     engecemaAccountIsolated: true,
-    isolationMode: 'GLOBAL_EXCHANGE_DIRECT_OUTFLOW_BB_PIX_V2',
+    isolationMode: 'INDIVIDUAL_CLIENT_GX_NO_ENGECEMA_ESCROW',
   };
 }
 
@@ -321,7 +284,7 @@ function readGxData() {
       return JSON.parse(fs.readFileSync(dataPath, 'utf8'));
     }
   } catch (e) {
-    console.error('[GX Saques] Erro ao ler gx-data.json:', e?.message);
+    console.error('[Global Exchange Pix] Erro ao ler gx-data.json:', e?.message);
   }
   return { clients: [], movements: [], financialTransactions: [], ledger: [] };
 }
@@ -337,7 +300,7 @@ function writeGxDataAtomic(data) {
   fs.renameSync(tmpPath, dataPath);
 }
 
-function sanitizeText(val, maxLen = 140) {
+function sanitizeText(val, maxLen = 40) {
   return String(val || '')
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -383,7 +346,11 @@ function inferPixKeyDescriptor(rawKey, declaredType) {
     if (nationalDigits.length !== 10 && nationalDigits.length !== 11) {
       return { valid: false, error: 'Chave Pix de telefone deve conter DDD + número (10 ou 11 dígitos).' };
     }
-    return { valid: true, keyType: 'TELEFONE', normalizedKey: `+55${nationalDigits}` };
+    return {
+      valid: true,
+      keyType: 'TELEFONE',
+      normalizedKey: `+55${nationalDigits}`,
+    };
   }
 
   if (declared === 'cnpj' || digits.length === 14) {
@@ -461,7 +428,7 @@ function resolveClientOriginMetadata(params = {}, existingMov = null, clients = 
 
 function isValidEndToEndId(rawVal) {
   const val = String(rawVal || '').trim();
-  return /^[A-Za-z0-9]{10,64}$/.test(val);
+  return /^E[A-Za-z0-9]{20,40}$/i.test(val) || /^[A-Za-z0-9]{25,40}$/.test(val);
 }
 
 function extractEndToEndId(data) {
@@ -473,18 +440,16 @@ function extractEndToEndId(data) {
     data.e2e,
     data.endToEnd,
     data.idEndToEnd,
-    data.codigoIdentificadorEndToEnd,
     data.pix?.endToEndId,
     data.pix?.e2eId,
     data.data?.endToEndId,
     data.data?.e2eId,
-    data.data?.e2e,
     data.transfer?.endToEndId,
     data.transaction?.endToEndId,
-    data.withdrawal?.endToEndId,
     data.result?.endToEndId,
     Array.isArray(data.pix) ? data.pix[0]?.endToEndId : '',
   ];
+
   for (const cand of candidates) {
     const cleaned = String(cand || '').trim();
     if (isValidEndToEndId(cleaned)) {
@@ -492,6 +457,35 @@ function extractEndToEndId(data) {
     }
   }
   return '';
+}
+
+function extractBBErrorDetail(data, rawText, httpStatus) {
+  const parts = [];
+  if (data && typeof data === 'object') {
+    if (Array.isArray(data.erros)) {
+      data.erros.forEach((e) => {
+        const msg = e?.mensagem || e?.message || e?.codigo;
+        if (msg) parts.push(String(msg));
+      });
+    }
+    if (Array.isArray(data.mensagens)) {
+      data.mensagens.forEach((m) => {
+        const msg = m?.texto || m?.mensagem || m?.message || m;
+        if (msg) parts.push(typeof msg === 'string' ? msg : JSON.stringify(msg));
+      });
+    }
+    const directCand =
+      data.detail ||
+      data.message ||
+      data.error_description ||
+      data.mensagem ||
+      data.error;
+    if (directCand) parts.push(String(directCand));
+  }
+  const unique = Array.from(new Set(parts.map((s) => s.trim()).filter(Boolean)));
+  if (unique.length > 0) return unique.join(' · ').slice(0, 500);
+  if (rawText && String(rawText).trim()) return String(rawText).trim().slice(0, 300);
+  return `HTTP ${httpStatus}`;
 }
 
 function executeHttpOrHttpsRequest({ url, method = 'GET', headers = {}, body = null, agent = undefined, timeoutMs = 15000 }) {
@@ -598,44 +592,49 @@ function sanitizeOAuthResponseForClient(data) {
 }
 
 /**
- * Testa a autenticação OAuth 2.0 + mTLS do App I99069 (API Pix v2 do Banco do Brasil)
- * utilizada para consultar o status dos saques pelo endToEndId.
+ * Testa autenticação OAuth 2.0 + mTLS do App 306867 (GX PIX28 I99069 · Pix V2 · Contrato 99069)
  */
-async function requestPagamentosOAuthToken() {
-  const pixCfg = getPixV2QueryConfig();
-  const res = await requestBBOAuthTokenDetailed(undefined, { environment: pixCfg.environment });
-  const safePayload = sanitizeOAuthResponseForClient(res.bbResponse);
+async function requestPagamentosOAuthToken(customScope) {
+  const cfg = getPagamentosConfig();
+  const targetScope =
+    typeof customScope === 'string' && customScope.trim()
+      ? customScope.trim()
+      : (cfg.scope || 'cob.write cob.read pix.write pix.read');
+
+  const res = await requestBBOAuthTokenDetailed(targetScope, {
+    environment: cfg.environment,
+  });
+
   return {
     success: Boolean(res.success),
     statusCode: res.statusCode || (res.success ? 200 : 400),
-    httpStatus: res.httpStatus || (res.success ? 200 : 400),
+    httpStatus: res.httpStatus || res.statusCode || (res.success ? 200 : 400),
     access_token: res.access_token || '',
     hasAccessToken: Boolean(res.access_token),
     token_type: res.token_type || 'Bearer',
     expires_in: res.expires_in ?? null,
-    applicationId: pixCfg.applicationId,
-    applicationName: pixCfg.applicationName,
+    applicationId: cfg.applicationId || '306867',
+    applicationName: cfg.applicationName || 'GX PIX28 I99069',
     operatorName: GX_OPERATOR_NAME,
-    apiName: pixCfg.apiName,
-    oauthUrl: res.oauthUrl || pixCfg.oauthUrl,
-    scope: res.scope || pixCfg.scope,
-    scopeOmitted: false,
-    bbResponse: safePayload,
-    raw: res.success ? '' : res.raw,
+    apiName: cfg.apiName || BB_PIX_LINKED_API_NAME,
+    oauthUrl: res.oauthUrl || cfg.oauthUrl,
+    scope: res.scope || targetScope,
+    scopeOmitted: !targetScope,
+    bbResponse: sanitizeOAuthResponseForClient(res.bbResponse),
+    raw: res.raw || '',
     message: res.message,
   };
 }
 
 /**
- * ETAPA 1 — DISPARO REAL DE SAQUE VIA API GLOBAL EXCHANGE (SEM SIMULAÇÃO LOCAL)
- * Exige endpoint HTTPS externo válido (GX_PIX_WITHDRAW_URL / GX_API_URL) e credenciais configuradas.
- * Captura e armazena exclusivamente o endToEndId real retornado na resposta bancária/liquidação.
+ * ETAPA 1 — SAÍDA REAL VIA API GLOBAL EXCHANGE (CONTA INDIVIDUAL DO CLIENTE, SEM ESCROW ENGECEMA)
+ * Nunca utiliza endpoints simulados (`local://`) e nunca fabrica endToEndId fictício (`E00000000...`).
  */
 async function executeGlobalExchangePixWithdraw(params = {}) {
-  const gxCfg = getGlobalExchangePayoutConfig();
+  const cfg = getPagamentosConfig();
   const cleanTxid = String(params.txid || '').trim();
-
   const dataSnapshot = readGxData();
+
   let existingMov = null;
   if (cleanTxid) {
     existingMov = (dataSnapshot.movements || []).find((m) => m.txid === cleanTxid || m.id === cleanTxid) || null;
@@ -655,8 +654,11 @@ async function executeGlobalExchangePixWithdraw(params = {}) {
           success: false,
           statusCode: 409,
           httpStatus: 409,
+          applicationId: cfg.applicationId,
+          applicationName: cfg.applicationName,
           operatorName: GX_OPERATOR_NAME,
-          endpoint: gxCfg.withdrawEndpoint,
+          apiName: cfg.apiName,
+          endpoint: cfg.gxWithdrawEndpoint,
           bbResponse: { error: 'already_settled', message: 'Saque já concluído/compensado; disparo bloqueado para evitar duplicidade.' },
           message: 'Saque já concluído/compensado; disparo bloqueado para evitar duplicidade.',
         };
@@ -666,8 +668,11 @@ async function executeGlobalExchangePixWithdraw(params = {}) {
           success: false,
           statusCode: 409,
           httpStatus: 409,
+          applicationId: cfg.applicationId,
+          applicationName: cfg.applicationName,
           operatorName: GX_OPERATOR_NAME,
-          endpoint: gxCfg.withdrawEndpoint,
+          apiName: cfg.apiName,
+          endpoint: cfg.gxWithdrawEndpoint,
           bbResponse: { error: 'already_refunded', message: 'Saque já estornado para a custódia; transferência cancelada.' },
           message: 'Saque já estornado para a custódia; transferência cancelada.',
         };
@@ -684,8 +689,11 @@ async function executeGlobalExchangePixWithdraw(params = {}) {
       stage: 'validation',
       statusCode: 400,
       httpStatus: 400,
+      applicationId: cfg.applicationId,
+      applicationName: cfg.applicationName,
       operatorName: GX_OPERATOR_NAME,
-      endpoint: gxCfg.withdrawEndpoint,
+      apiName: cfg.apiName,
+      endpoint: cfg.gxWithdrawEndpoint,
       bbResponse: { error: 'invalid_amount', message: 'Valor de saque inválido (deve ser maior que R$ 0,00).' },
       message: 'Valor de saque inválido (deve ser maior que R$ 0,00).',
     };
@@ -699,6 +707,7 @@ async function executeGlobalExchangePixWithdraw(params = {}) {
   const accountDigit = params.accountDigit || existingMov?.accountDigit;
 
   let destinoEscolhido = '';
+  let keyInfo = null;
   let normalizedPixKey = effectivePixKey || '';
   let normalizedPixKeyType = effectivePixKeyType || '';
 
@@ -709,23 +718,29 @@ async function executeGlobalExchangePixWithdraw(params = {}) {
         stage: 'validation',
         statusCode: 400,
         httpStatus: 400,
+        applicationId: cfg.applicationId,
+        applicationName: cfg.applicationName,
         operatorName: GX_OPERATOR_NAME,
-        endpoint: gxCfg.withdrawEndpoint,
+        apiName: cfg.apiName,
+        endpoint: cfg.gxWithdrawEndpoint,
         bbResponse: { error: 'invalid_bank_account', message: 'Informe a Agência e Conta Corrente para saque bancário.' },
         message: 'Informe a Agência e Conta Corrente para saque bancário.',
       };
     }
     destinoEscolhido = `Conta Corrente Ag: ${bankAgency} Conta: ${bankAccount}${accountDigit ? `-${accountDigit}` : ''}`;
   } else {
-    const keyInfo = inferPixKeyDescriptor(effectivePixKey, effectivePixKeyType);
+    keyInfo = inferPixKeyDescriptor(effectivePixKey, effectivePixKeyType);
     if (!keyInfo.valid) {
       return {
         success: false,
         stage: 'validation',
         statusCode: 400,
         httpStatus: 400,
+        applicationId: cfg.applicationId,
+        applicationName: cfg.applicationName,
         operatorName: GX_OPERATOR_NAME,
-        endpoint: gxCfg.withdrawEndpoint,
+        apiName: cfg.apiName,
+        endpoint: cfg.gxWithdrawEndpoint,
         bbResponse: { error: 'invalid_pix_key', message: keyInfo.error },
         message: keyInfo.error,
       };
@@ -737,17 +752,24 @@ async function executeGlobalExchangePixWithdraw(params = {}) {
 
   const effectiveTxid = cleanTxid || `0x${crypto.randomBytes(16).toString('hex')}`;
   const directWithdrawalDescription = sanitizeText(
-    params.description ||
-      existingMov?.description ||
-      `Saque Direto Global Exchange (${originMeta.accountType} - ${originMeta.holderLabel}) -> ${destinoEscolhido}`,
-    140
+    params.description || existingMov?.description || `Saque GX ${originMeta.clientName}`,
+    80
   );
 
-  if (!gxCfg.ready) {
-    const configMsg = gxCfg.endpointError
-      ? gxCfg.endpointError
-      : 'Credenciais do gateway externo de saída Pix não configuradas (GX_API_KEY, GX_API_TOKEN ou GX_CLIENT_ID / GX_CLIENT_SECRET).';
-    const fullErrMsg = `Disparo bancário real indisponível: ${configMsg} Nenhum endToEndId fictício foi gerado.`;
+  // Se já existe um E2E real gravado para esta ordem em trânsito, consulta diretamente no BB Pix v2 (App 306867)
+  if (existingMov?.endToEndId && isValidEndToEndId(existingMov.endToEndId)) {
+    return queryBBPixV2ByEndToEndId({
+      txid: effectiveTxid,
+      endToEndId: String(existingMov.endToEndId).trim(),
+    });
+  }
+
+  if (!cfg.hasGxApiUrl || !cfg.hasGxApiCredentials) {
+    const missingGx = [];
+    if (!cfg.hasGxApiUrl) missingGx.push('GX_API_URL / GX_PIX_WITHDRAW_URL');
+    if (!cfg.hasGxApiCredentials) missingGx.push('GX_API_KEY / GX_API_TOKEN / GX_CLIENT_ID');
+    const configMsg = cfg.gxEndpointError || `API Global Exchange não configurada (${missingGx.join(', ')}).`;
+    const fullMsg = `${configMsg} Nenhum endToEndId fictício foi gerado.`;
 
     await withGxDataLock(async () => {
       try {
@@ -756,11 +778,11 @@ async function executeGlobalExchangePixWithdraw(params = {}) {
         const mov = data.movements.find((m) => m.txid === effectiveTxid || m.id === effectiveTxid);
         if (mov && mov.status !== 'CONCLUIDO' && mov.status !== 'ESTORNADO') {
           mov.status = 'PENDENTE_LIBERACAO_BB';
-          mov.bankStatus = 'AGUARDANDO_CONFIG_GATEWAY_PIX';
+          mov.bankStatus = 'AGUARDANDO_DISPARO_GX';
           mov.updatedAt = new Date().toISOString();
           mov.errorDetail = configMsg;
-          mov.bbStateDetail = fullErrMsg;
-          mov.note = `Aguardando liquidação bancária efetiva (${configMsg})`;
+          mov.bbStateDetail = fullMsg;
+          mov.note = fullMsg;
           writeGxDataAtomic(data);
         }
       } catch {}
@@ -768,16 +790,17 @@ async function executeGlobalExchangePixWithdraw(params = {}) {
 
     return {
       success: false,
-      stage: 'configuration',
+      stage: 'gx_configuration',
       status: 'PENDENTE_LIBERACAO_BB',
       statusCode: 503,
       httpStatus: 503,
-      applicationId: BB_PIX_APPLICATION_ID,
-      applicationName: BB_PIX_APPLICATION_NAME,
+      applicationId: cfg.applicationId,
+      applicationName: cfg.applicationName,
       operatorName: GX_OPERATOR_NAME,
-      endpoint: gxCfg.withdrawEndpoint || '',
+      apiName: cfg.apiName,
+      endpoint: cfg.gxWithdrawEndpoint || '',
       txid: effectiveTxid,
-      endToEndId: isValidEndToEndId(existingMov?.endToEndId) ? String(existingMov.endToEndId).trim() : '',
+      endToEndId: '',
       isSettledInBB: false,
       isProcessingInBB: false,
       isRejectedInBB: false,
@@ -785,71 +808,67 @@ async function executeGlobalExchangePixWithdraw(params = {}) {
       destinoEscolhido,
       directWithdrawalDescription,
       bbResponse: {
-        error: 'payout_gateway_not_configured',
-        message: fullErrMsg,
+        error: 'gx_api_not_configured',
+        message: fullMsg,
+        missingParams: missingGx,
       },
-      message: fullErrMsg,
+      message: fullMsg,
     };
   }
 
-  const nowIso = new Date().toISOString();
-  const payoutPayload = {
+  const gxPayload = {
     txid: effectiveTxid,
     amount: numAmount,
     currency: 'BRL',
     destinationType,
-    ...(normalizedPixKey ? { pixKey: normalizedPixKey, pixKeyType: normalizedPixKeyType } : {}),
-    ...(bankAgency ? { bankAgency } : {}),
-    ...(bankAccount ? { bankAccount } : {}),
-    ...(accountDigit ? { accountDigit } : {}),
+    pixKey: normalizedPixKey || undefined,
+    pixKeyType: normalizedPixKeyType || undefined,
+    bankAgency: bankAgency || undefined,
+    bankAccount: bankAccount || undefined,
+    accountDigit: accountDigit || undefined,
     recipientName: originMeta.clientName,
-    recipientDocument: originMeta.clientDocument,
+    recipientDocument: originMeta.clientDocument || undefined,
     clientId: originMeta.clientId,
     clientEmail: originMeta.clientEmail,
     accountType: originMeta.accountType,
     origemConta: originMeta.origemConta,
     description: directWithdrawalDescription,
-    applicationId: BB_PIX_APPLICATION_ID,
-    applicationName: BB_PIX_APPLICATION_NAME,
-    contrato: '99069',
-    identificador: '99069',
+    engecemaIsolated: true,
+    escrowDisabled: true,
   };
 
-  const requestHeaders = {
+  const authHeaders = {
     'Content-Type': 'application/json',
     Accept: 'application/json',
-    'User-Agent': 'GlobalExchange-PixV2-Payout/2.0',
-    ...(gxCfg.apiKey ? { 'x-api-key': gxCfg.apiKey } : {}),
-    ...(gxCfg.apiToken ? { Authorization: `Bearer ${gxCfg.apiToken}` } : {}),
-    ...(gxCfg.apiSecret ? { 'x-api-secret': gxCfg.apiSecret } : {}),
-    ...(gxCfg.clientId ? { 'x-client-id': gxCfg.clientId } : {}),
-    ...(gxCfg.clientSecret ? { 'x-client-secret': gxCfg.clientSecret } : {}),
+    'User-Agent': 'GlobalExchange-PixDirect/2.0',
   };
+  if (cfg.gxApiToken) {
+    authHeaders.Authorization = /^Bearer\s+/i.test(cfg.gxApiToken) ? cfg.gxApiToken : `Bearer ${cfg.gxApiToken}`;
+  } else if (cfg.gxClientId && cfg.gxClientSecret) {
+    authHeaders.Authorization = `Basic ${Buffer.from(`${cfg.gxClientId}:${cfg.gxClientSecret}`).toString('base64')}`;
+  }
+  if (cfg.gxApiKey) authHeaders['x-api-key'] = cfg.gxApiKey;
+  if (cfg.gxApiSecret) authHeaders['x-api-secret'] = cfg.gxApiSecret;
+  if (cfg.gxClientId) authHeaders['x-client-id'] = cfg.gxClientId;
+
+  const nowIso = new Date().toISOString();
 
   try {
     const httpRes = await executeHttpOrHttpsRequest({
-      url: gxCfg.withdrawEndpoint,
+      url: cfg.gxWithdrawEndpoint,
       method: 'POST',
-      headers: requestHeaders,
-      body: JSON.stringify(payoutPayload),
       timeoutMs: 15000,
+      headers: authHeaders,
+      body: JSON.stringify(gxPayload),
     });
 
     const httpStatus = Number(httpRes.statusCode) || 502;
     const rawData = httpRes.data && typeof httpRes.data === 'object' ? httpRes.data : null;
-    const isHttpSuccess = httpStatus >= 200 && httpStatus < 300 && rawData?.success !== false;
-
     const extractedE2E = extractEndToEndId(rawData);
-    const existingValidE2E = isValidEndToEndId(existingMov?.endToEndId) ? String(existingMov.endToEndId).trim() : '';
-    const capturedE2E = extractedE2E || existingValidE2E;
 
-    if (!isHttpSuccess) {
-      const errDetail =
-        rawData?.message ||
-        rawData?.error_description ||
-        rawData?.error ||
-        (httpRes.raw ? String(httpRes.raw).slice(0, 300) : `HTTP ${httpStatus}`);
-      const bbStateDetail = `Falha no disparo real de saque via Global Exchange (HTTP ${httpStatus}): ${errDetail}`;
+    if (httpStatus < 200 || httpStatus >= 300) {
+      const errDetail = extractBBErrorDetail(rawData, httpRes.raw, httpStatus);
+      const bbStateDetail = `Erro API Global Exchange (HTTP ${httpStatus}): ${errDetail}`;
 
       await withGxDataLock(async () => {
         try {
@@ -859,38 +878,37 @@ async function executeGlobalExchangePixWithdraw(params = {}) {
           if (mov && mov.status !== 'CONCLUIDO' && mov.status !== 'ESTORNADO') {
             mov.bbPagamentosHttpStatus = httpStatus;
             mov.bbPagamentosResponse = rawData || { httpStatus, raw: httpRes.raw };
-            mov.bbPagamentosRespondingUrl = gxCfg.withdrawEndpoint;
+            mov.bbPagamentosRespondingUrl = cfg.gxWithdrawEndpoint;
             mov.updatedAt = nowIso;
-            mov.status = 'ERRO_GLOBAL_EXCHANGE';
-            mov.bankStatus = 'ERRO_GLOBAL_EXCHANGE';
-            mov.errorDetail = String(errDetail);
+            mov.status = 'ERRO_BB';
+            mov.bankStatus = 'ERRO_BANCO_DO_BRASIL';
+            mov.errorDetail = errDetail;
             mov.bbStateDetail = bbStateDetail;
             mov.note = bbStateDetail;
             writeGxDataAtomic(data);
           }
-        } catch (persistErr) {
-          console.error('[GX Saques] Erro ao persistir falha de disparo real:', persistErr?.message);
-        }
+        } catch {}
       });
 
       return {
         success: false,
-        stage: 'payout_dispatch',
-        status: 'ERRO_GLOBAL_EXCHANGE',
+        stage: 'gx_dispatch',
+        status: 'ERRO_BB',
         statusCode: httpStatus,
         httpStatus,
-        applicationId: BB_PIX_APPLICATION_ID,
-        applicationName: BB_PIX_APPLICATION_NAME,
+        applicationId: cfg.applicationId,
+        applicationName: cfg.applicationName,
         operatorName: GX_OPERATOR_NAME,
-        apiName: 'Global Exchange API (Produção)',
-        endpoint: gxCfg.withdrawEndpoint,
+        apiName: 'API Global Exchange (Saída Direta)',
+        endpoint: cfg.gxWithdrawEndpoint,
+        respondingUrl: cfg.gxWithdrawEndpoint,
         txid: effectiveTxid,
-        endToEndId: capturedE2E || undefined,
+        endToEndId: extractedE2E || '',
         bbStateDetail,
         isSettledInBB: false,
         isProcessingInBB: false,
         isRejectedInBB: true,
-        rejectionReason: String(errDetail),
+        rejectionReason: errDetail,
         origemConta: originMeta.origemConta,
         destinoEscolhido,
         directWithdrawalDescription,
@@ -900,11 +918,56 @@ async function executeGlobalExchangePixWithdraw(params = {}) {
       };
     }
 
-    const mappedStatus = 'AGUARDANDO_COMPENSACAO_SPI';
-    const bankStatus = capturedE2E ? 'AGUARDANDO_COMPENSACAO_SPI' : 'AGUARDANDO_E2E_BANCARIO';
-    const bbStateDetail = capturedE2E
-      ? `AGUARDANDO_COMPENSACAO_SPI · Saque enviado à rede bancária (E2E real: ${capturedE2E}) · Aguardando confirmação BB Pix v2`
-      : `AGUARDANDO_COMPENSACAO_SPI · Ordem aceita para liquidação bancária (HTTP ${httpStatus}) · Aguardando geração de E2E real pelo SPI`;
+    if (!extractedE2E) {
+      const missingE2EMsg = `API Global Exchange respondeu HTTP ${httpStatus}, porém sem endToEndId (E2E) oficial. Nenhum E2E fictício foi gerado.`;
+      await withGxDataLock(async () => {
+        try {
+          const data = readGxData();
+          if (!Array.isArray(data.movements)) data.movements = [];
+          const mov = data.movements.find((m) => m.txid === effectiveTxid || m.id === effectiveTxid);
+          if (mov && mov.status !== 'CONCLUIDO' && mov.status !== 'ESTORNADO') {
+            mov.bbPagamentosHttpStatus = httpStatus;
+            mov.bbPagamentosResponse = rawData || { httpStatus, raw: httpRes.raw };
+            mov.bbPagamentosRespondingUrl = cfg.gxWithdrawEndpoint;
+            mov.updatedAt = nowIso;
+            mov.status = 'PENDENTE_LIBERACAO_BB';
+            mov.bankStatus = 'AGUARDANDO_E2E_REAL';
+            mov.errorDetail = missingE2EMsg;
+            mov.bbStateDetail = missingE2EMsg;
+            mov.note = missingE2EMsg;
+            writeGxDataAtomic(data);
+          }
+        } catch {}
+      });
+
+      return {
+        success: false,
+        stage: 'gx_dispatch',
+        status: 'PENDENTE_LIBERACAO_BB',
+        statusCode: 502,
+        httpStatus,
+        applicationId: cfg.applicationId,
+        applicationName: cfg.applicationName,
+        operatorName: GX_OPERATOR_NAME,
+        apiName: 'API Global Exchange (Saída Direta)',
+        endpoint: cfg.gxWithdrawEndpoint,
+        respondingUrl: cfg.gxWithdrawEndpoint,
+        txid: effectiveTxid,
+        endToEndId: '',
+        bbStateDetail: missingE2EMsg,
+        isSettledInBB: false,
+        isProcessingInBB: false,
+        isRejectedInBB: false,
+        origemConta: originMeta.origemConta,
+        destinoEscolhido,
+        directWithdrawalDescription,
+        bbResponse: rawData || { httpStatus, raw: httpRes.raw },
+        raw: httpRes.raw || '',
+        message: missingE2EMsg,
+      };
+    }
+
+    const bbStateDetail = `AGUARDANDO_COMPENSACAO_SPI · Saída disparada pela Global Exchange (E2E ${extractedE2E}). Aguardando liquidação BB Pix v2.`;
 
     await withGxDataLock(async () => {
       try {
@@ -919,49 +982,44 @@ async function executeGlobalExchangePixWithdraw(params = {}) {
           mov.origemConta = originMeta.origemConta;
           mov.destinoEscolhido = destinoEscolhido;
           mov.description = directWithdrawalDescription;
+          mov.endToEndId = extractedE2E;
           mov.bbPagamentosHttpStatus = httpStatus;
-          mov.bbPagamentosResponse = rawData || { httpStatus, status: mappedStatus };
-          mov.bbPagamentosRespondingUrl = gxCfg.withdrawEndpoint;
+          mov.bbPagamentosResponse = rawData || { httpStatus, endToEndId: extractedE2E };
+          mov.bbPagamentosRespondingUrl = cfg.gxWithdrawEndpoint;
           mov.updatedAt = nowIso;
-          if (capturedE2E) {
-            mov.endToEndId = capturedE2E;
-          }
-          mov.status = mappedStatus;
-          mov.bankStatus = bankStatus;
+          mov.status = 'AGUARDANDO_COMPENSACAO_SPI';
+          mov.bankStatus = 'AGUARDANDO_COMPENSACAO_SPI';
           mov.bbStateDetail = bbStateDetail;
           mov.settledAt = undefined;
           mov.errorDetail = undefined;
-          mov.note = capturedE2E
-            ? `Saque enviado com E2E real ${capturedE2E} · Aguardando confirmação SPI / BB Pix v2`
-            : 'Saque enviado para liquidação bancária · Aguardando retorno do endToEndId oficial pelo SPI';
+          mov.note = bbStateDetail;
         }
 
         const ledgerEntry = data.ledger.find((l) => l.txid === effectiveTxid);
         if (ledgerEntry) {
-          ledgerEntry.status = capturedE2E
-            ? `Aguardando Compensação SPI (E2E ${capturedE2E})`
-            : 'Aguardando Retorno E2E Bancário';
+          ledgerEntry.status = `Aguardando Compensação SPI (E2E ${extractedE2E})`;
         }
 
         writeGxDataAtomic(data);
       } catch (persistErr) {
-        console.error('[GX Saques] Erro ao persistir resposta de saque real:', persistErr?.message);
+        console.error('[Global Exchange Pix] Erro ao persistir E2E real:', persistErr?.message);
       }
     });
 
     return {
       success: true,
-      stage: 'payout_dispatch',
-      status: mappedStatus,
+      stage: 'gx_dispatch',
+      status: 'AGUARDANDO_COMPENSACAO_SPI',
       statusCode: httpStatus,
       httpStatus,
-      applicationId: BB_PIX_APPLICATION_ID,
-      applicationName: BB_PIX_APPLICATION_NAME,
+      applicationId: cfg.applicationId,
+      applicationName: cfg.applicationName,
       operatorName: GX_OPERATOR_NAME,
-      apiName: 'Global Exchange API (Produção)',
-      endpoint: gxCfg.withdrawEndpoint,
+      apiName: 'API Global Exchange (Saída Direta)',
+      endpoint: cfg.gxWithdrawEndpoint,
+      respondingUrl: cfg.gxWithdrawEndpoint,
       txid: effectiveTxid,
-      ...(capturedE2E ? { endToEndId: capturedE2E } : {}),
+      endToEndId: extractedE2E,
       bbStateDetail,
       isSettledInBB: false,
       isProcessingInBB: true,
@@ -969,46 +1027,65 @@ async function executeGlobalExchangePixWithdraw(params = {}) {
       origemConta: originMeta.origemConta,
       destinoEscolhido,
       directWithdrawalDescription,
-      liquidationMode: 'PRODUCAO_BANCARIA_REAL_BB_PIX_V2',
-      autoTrackingScheduled: false,
-      bbResponse: rawData || { httpStatus, status: mappedStatus },
+      liquidationMode: 'GLOBAL_EXCHANGE_DIRECT_AND_BB_PIX_V2',
+      autoTrackingScheduled: true,
+      autoTrackingDelayMs: 3000,
+      bbResponse: rawData || { httpStatus, endToEndId: extractedE2E },
       raw: httpRes.raw || '',
-      message: capturedE2E
-        ? `Saque encaminhado à rede bancária com endToEndId real (${capturedE2E}). Status: AGUARDANDO_COMPENSACAO_SPI.`
-        : 'Saque encaminhado para liquidação bancária real. Aguardando atribuição de endToEndId oficial pelo SPI.',
+      message: `Disparado via Global Exchange (HTTP ${httpStatus} · E2E ${extractedE2E}). Status: AGUARDANDO_COMPENSACAO_SPI.`,
     };
   } catch (err) {
     const statusCode = Number(err?.statusCode) || (err?.code === 'ETIMEDOUT' ? 504 : 502);
-    const errMsg = err?.message || 'Erro de comunicação ao disparar saque via HTTPS.';
+    const errMsg = err?.message || 'Erro de comunicação ao disparar saque via API Global Exchange.';
+
+    await withGxDataLock(async () => {
+      try {
+        const data = readGxData();
+        if (!Array.isArray(data.movements)) data.movements = [];
+        const mov = data.movements.find((m) => m.txid === effectiveTxid || m.id === effectiveTxid);
+        if (mov && mov.status !== 'CONCLUIDO' && mov.status !== 'ESTORNADO') {
+          mov.bbPagamentosHttpStatus = statusCode;
+          mov.bbPagamentosResponse = { error: err?.code || 'gx_network_error', message: errMsg };
+          mov.bbPagamentosRespondingUrl = cfg.gxWithdrawEndpoint;
+          mov.updatedAt = nowIso;
+          mov.status = 'ERRO_BB';
+          mov.bankStatus = 'ERRO_BANCO_DO_BRASIL';
+          mov.errorDetail = errMsg;
+          mov.bbStateDetail = errMsg;
+          mov.note = errMsg;
+          writeGxDataAtomic(data);
+        }
+      } catch {}
+    });
+
     return {
       success: false,
-      stage: 'payout_dispatch',
-      status: 'ERRO_GLOBAL_EXCHANGE',
+      stage: 'gx_dispatch',
+      status: 'ERRO_BB',
       statusCode,
       httpStatus: statusCode,
-      applicationId: BB_PIX_APPLICATION_ID,
-      applicationName: BB_PIX_APPLICATION_NAME,
+      applicationId: cfg.applicationId,
+      applicationName: cfg.applicationName,
       operatorName: GX_OPERATOR_NAME,
-      endpoint: gxCfg.withdrawEndpoint,
+      apiName: 'API Global Exchange (Saída Direta)',
+      endpoint: cfg.gxWithdrawEndpoint,
       txid: effectiveTxid,
-      bbResponse: { error: err?.code || 'payout_network_error', message: errMsg, httpStatus: statusCode },
+      endToEndId: '',
+      bbResponse: { error: err?.code || 'gx_network_error', message: errMsg, httpStatus: statusCode },
       raw: errMsg,
-      message: `Erro ao comunicar com endpoint de liquidação Pix: ${errMsg}`,
+      message: `Erro ao comunicar com API Global Exchange: ${errMsg}`,
     };
   }
 }
 
 /**
- * ETAPA 2 — CONSULTA DE STATUS (ENTRADA NO BANCO DO BRASIL VIA API PIX V2 · APP I99069)
- * Consulta GET https://api-pix.bb.com.br/pix/v2/pix/{e2eid}?gw-dev-app-key={BB_PIX_GW_APP_KEY}
- * usando OAuth2 + mTLS do App I99069.
- *
- * Regras de status:
- *  - HTTP 404 => AGUARDANDO_COMPENSACAO_SPI (em trânsito no BACEN / SPI)
- *  - HTTP 200 => CONCLUIDO (compensado e confirmado no Banco do Brasil)
+ * ETAPA 2 — CONSULTA DIRETA POR ENDTOEND ID VIA API PIX V2 (APP 306867 · GX PIX28 I99069 · CONTRATO 99069)
+ * GET https://api-pix.bb.com.br/pix/v2/pix/{e2eid}?gw-dev-app-key={BB_GW_APP_KEY}
+ * - HTTP 200 -> CONCLUIDO
+ * - HTTP 404 -> mantém AGUARDANDO_COMPENSACAO_SPI (em trânsito no SPI, sem inventar dados falsos)
  */
 async function queryBBPixV2ByEndToEndId(params = {}) {
-  const pixCfg = getPixV2QueryConfig();
+  const cfg = getPagamentosConfig();
   const cleanTxid = String(params.txid || '').trim();
 
   let existingMov = null;
@@ -1031,16 +1108,16 @@ async function queryBBPixV2ByEndToEndId(params = {}) {
       stage: 'query_e2e',
       statusCode: 400,
       httpStatus: 400,
-      applicationId: pixCfg.applicationId,
-      applicationName: pixCfg.applicationName,
+      applicationId: cfg.applicationId,
+      applicationName: cfg.applicationName,
       operatorName: GX_OPERATOR_NAME,
-      apiName: pixCfg.apiName,
+      apiName: cfg.apiName,
       txid: cleanTxid || undefined,
       bbResponse: {
         error: 'missing_end_to_end_id',
         message: 'Informe ou dispare o saque primeiro para obter o endToEndId (E2E) antes de consultar na API Pix v2 do Banco do Brasil.',
       },
-      message: 'endToEndId (E2E) obrigatório para consultar entrada na API Pix v2 do Banco do Brasil.',
+      message: 'endToEndId (E2E) obrigatório para consultar na API Pix v2 do Banco do Brasil (App I99069).',
     };
   }
 
@@ -1050,10 +1127,10 @@ async function queryBBPixV2ByEndToEndId(params = {}) {
       stage: 'query_e2e',
       statusCode: 400,
       httpStatus: 400,
-      applicationId: pixCfg.applicationId,
-      applicationName: pixCfg.applicationName,
+      applicationId: cfg.applicationId,
+      applicationName: cfg.applicationName,
       operatorName: GX_OPERATOR_NAME,
-      apiName: pixCfg.apiName,
+      apiName: cfg.apiName,
       txid: cleanTxid || undefined,
       endToEndId: candidateE2E,
       bbResponse: {
@@ -1064,16 +1141,16 @@ async function queryBBPixV2ByEndToEndId(params = {}) {
     };
   }
 
-  if (!pixCfg.hasClientId || !pixCfg.hasClientSecret || !pixCfg.hasGwAppKey) {
+  if (!cfg.hasClientId || !cfg.hasClientSecret || !cfg.hasGwAppKey) {
     return {
       success: false,
       stage: 'oauth',
       statusCode: 400,
       httpStatus: 400,
-      applicationId: pixCfg.applicationId,
-      applicationName: pixCfg.applicationName,
+      applicationId: cfg.applicationId,
+      applicationName: cfg.applicationName,
       operatorName: GX_OPERATOR_NAME,
-      apiName: pixCfg.apiName,
+      apiName: cfg.apiName,
       txid: cleanTxid || undefined,
       endToEndId: candidateE2E,
       bbResponse: {
@@ -1084,20 +1161,19 @@ async function queryBBPixV2ByEndToEndId(params = {}) {
     };
   }
 
-  // OAuth2 App I99069 (utiliza escopo configurado com pix.read)
-  const targetScope = pixCfg.scope && pixCfg.scope.includes('pix.read') ? pixCfg.scope : 'pix.read';
-  const oauthResult = await requestBBOAuthTokenDetailed(targetScope, { environment: pixCfg.environment });
+  const targetScope = cfg.scope && cfg.scope.includes('pix.read') ? cfg.scope : 'pix.read';
+  const oauthResult = await requestBBOAuthTokenDetailed(targetScope, { environment: cfg.environment });
   if (!oauthResult.success || !oauthResult.access_token) {
     return {
       success: false,
       stage: 'oauth',
       statusCode: oauthResult.statusCode || 401,
       httpStatus: oauthResult.httpStatus || 401,
-      applicationId: pixCfg.applicationId,
-      applicationName: pixCfg.applicationName,
+      applicationId: cfg.applicationId,
+      applicationName: cfg.applicationName,
       operatorName: GX_OPERATOR_NAME,
-      apiName: pixCfg.apiName,
-      oauthUrl: oauthResult.oauthUrl || pixCfg.oauthUrl,
+      apiName: cfg.apiName,
+      oauthUrl: oauthResult.oauthUrl || cfg.oauthUrl,
       txid: cleanTxid || undefined,
       endToEndId: candidateE2E,
       bbResponse: sanitizeOAuthResponseForClient(oauthResult.bbResponse),
@@ -1106,11 +1182,11 @@ async function queryBBPixV2ByEndToEndId(params = {}) {
     };
   }
 
-  const rawQueryUrl = `${pixCfg.pixBaseUrl}/pix/${encodeURIComponent(candidateE2E)}?gw-dev-app-key=${encodeURIComponent(pixCfg.gwAppKey)}`;
-  const safeDisplayUrl = `${pixCfg.pixBaseUrl}/pix/${encodeURIComponent(candidateE2E)}`;
+  const safeDisplayUrl = `${cfg.pixBaseUrl}/pix/${encodeURIComponent(candidateE2E)}`;
+  const rawQueryUrl = `${safeDisplayUrl}?gw-dev-app-key=${encodeURIComponent(cfg.gwAppKey)}`;
   const agent = createBBAgent({
-    useMtls: !pixCfg.isHomolog,
-    environment: pixCfg.environment,
+    useMtls: !cfg.isHomolog,
+    environment: cfg.environment,
   });
 
   try {
@@ -1121,7 +1197,7 @@ async function queryBBPixV2ByEndToEndId(params = {}) {
       timeoutMs: 15000,
       headers: {
         Authorization: `Bearer ${oauthResult.access_token}`,
-        'gw-dev-app-key': pixCfg.gwAppKey,
+        'gw-dev-app-key': cfg.gwAppKey,
         Accept: 'application/json',
         'User-Agent': 'GlobalExchange-PixV2-E2E/2.0',
       },
@@ -1168,17 +1244,11 @@ async function queryBBPixV2ByEndToEndId(params = {}) {
       message = `AGUARDANDO_COMPENSACAO_SPI · Transferência em trânsito no BACEN / SPI (HTTP 404 no BB Pix v2 · E2E ${candidateE2E}).`;
     } else {
       isRejectedInBB = true;
-      const errDetail =
-        bbRes.data?.detail ||
-        bbRes.data?.message ||
-        bbRes.data?.error_description ||
-        bbRes.data?.error ||
-        `HTTP ${httpStatus}`;
+      const errDetail = extractBBErrorDetail(bbRes.data, bbRes.raw, httpStatus);
       bbStateDetail = `Falha ao consultar Pix v2 no Banco do Brasil (HTTP ${httpStatus}): ${errDetail}`;
       message = bbStateDetail;
     }
 
-    // Persiste estado atualizado em gx-data.json (busca por txid ou endToEndId)
     if (isHttp200 || isHttp404) {
       await withGxDataLock(async () => {
         try {
@@ -1236,11 +1306,11 @@ async function queryBBPixV2ByEndToEndId(params = {}) {
       status: mappedStatus,
       statusCode: httpStatus,
       httpStatus,
-      applicationId: pixCfg.applicationId,
-      applicationName: pixCfg.applicationName,
+      applicationId: cfg.applicationId,
+      applicationName: cfg.applicationName,
       operatorName: GX_OPERATOR_NAME,
-      apiName: pixCfg.apiName,
-      oauthUrl: oauthResult.oauthUrl || pixCfg.oauthUrl,
+      apiName: cfg.apiName,
+      oauthUrl: oauthResult.oauthUrl || cfg.oauthUrl,
       endpoint: safeDisplayUrl,
       respondingUrl: isHttp200 ? safeDisplayUrl : null,
       respondingUrls: isHttp200 ? [{ tipo: 'PIX_V2_E2E', url: safeDisplayUrl, httpStatus }] : [],
@@ -1269,10 +1339,10 @@ async function queryBBPixV2ByEndToEndId(params = {}) {
       stage: 'query_e2e',
       statusCode,
       httpStatus: statusCode,
-      applicationId: pixCfg.applicationId,
-      applicationName: pixCfg.applicationName,
+      applicationId: cfg.applicationId,
+      applicationName: cfg.applicationName,
       operatorName: GX_OPERATOR_NAME,
-      apiName: pixCfg.apiName,
+      apiName: cfg.apiName,
       endpoint: safeDisplayUrl,
       respondingUrl: null,
       respondingUrls: [],
@@ -1287,12 +1357,10 @@ async function queryBBPixV2ByEndToEndId(params = {}) {
 }
 
 module.exports = {
-  BB_PIX_APPLICATION_ID,
-  BB_PIX_APPLICATION_NAME,
+  BB_PAG_APPLICATION_ID,
+  BB_PAG_APPLICATION_NAME,
   GX_OPERATOR_NAME,
   BB_PIX_LINKED_API_NAME,
-  getGlobalExchangePayoutConfig,
-  getPixV2QueryConfig,
   getPagamentosConfig,
   getPublicPagamentosStatus,
   inferPixKeyDescriptor,
@@ -1303,7 +1371,5 @@ module.exports = {
   requestPagamentosOAuthToken,
   executeGlobalExchangePixWithdraw,
   queryBBPixV2ByEndToEndId,
-  // Aliases de compatibilidade para chamadas existentes de rota
-  executePagamentosPixBatchTransfer: executeGlobalExchangePixWithdraw,
   queryPagamentosBatchStatus: queryBBPixV2ByEndToEndId,
 };

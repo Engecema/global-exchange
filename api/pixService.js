@@ -455,7 +455,7 @@ function normalizeBBApplicationId(val, fallback = '306867') {
 }
 
 function getBBConfig() {
-  // Lê TODAS as credenciais de Cobrança estritamente de process.env (Render Environment Variables) com .trim()
+  // Lê TODAS as credenciais da API Pix V2 (App 306867 · GX PIX28 I99069) estritamente de process.env
   const clientId = cleanEnvCredential(
     process.env.BB_CLIENT_ID ||
     process.env.BB_CLIENTE_ID ||
@@ -479,6 +479,7 @@ function getBBConfig() {
   );
 
   const rawGwAppKey = cleanEnvCredential(
+    process.env.BB_PIX_GW_APP_KEY ||
     process.env.BB_GW_APP_KEY ||
     process.env.GW_DEV_APP_KEY ||
     process.env.GW_APP_KEY ||
@@ -2186,8 +2187,8 @@ async function settleWithdrawalByEndToEndId(pixItem = {}) {
     return { matched: false, settled: false };
   }
 
-  const paidAt = pixItem.horario || pixItem.dataPagamento || new Date().toISOString();
-  const amountVal = parseFloat(pixItem.valor || pixItem.valorPagamento || pixItem.amount || 0);
+  const paidAt = pixItem.horario || new Date().toISOString();
+  const amountVal = parseFloat(pixItem.valor || pixItem.amount || 0);
 
   return withGxDataLock(async () => {
     const data = readGxData();
@@ -2477,8 +2478,8 @@ async function processIncomingPixNotification(pixItem) {
 }
 
 // Executa Transferência Instantânea Direta / Saque Pix para a conta do cliente
-// Reserva saldo atomicamente em gx-data.json e encaminha para liquidação bancária real via executeGlobalExchangePixWithdraw,
-// capturando exclusivamente o endToEndId verdadeiro quando emitido pela liquidação bancária.
+// Fase 1: Reserva saldo atomicamente em gx-data.json
+// Fase 2: Dispara via API Global Exchange (conta individual do cliente) e registra E2E real em AGUARDANDO_COMPENSACAO_SPI
 async function executeBBPixTransfer({
   amount,
   clientEmail,
@@ -2511,12 +2512,12 @@ async function executeBBPixTransfer({
     return { success: false, error: 'Informe a Agência e Conta Corrente do Banco do Brasil.' };
   }
 
-  const txid = existingTxid || `0x${crypto.randomBytes(16).toString('hex')}`;
+  const txid = (existingTxid && String(existingTxid).trim()) || `0x${crypto.randomBytes(16).toString('hex')}`;
   const now = new Date();
   let resolvedClientId = clientEmail || '';
   let resolvedClientDoc = recipientDoc || '';
 
-  // Fase 1: Verificação e reserva atômica sob mutex antes do disparo bancário real
+  // Fase 1: Verificação e reserva atômica sob mutex antes do disparo real
   if (!skipDebit) {
     const reserveResult = await withGxDataLock(async () => {
       try {
@@ -2541,6 +2542,13 @@ async function executeBBPixTransfer({
         if (!Array.isArray(data.clients)) data.clients = [];
         if (!Array.isArray(data.ledger)) data.ledger = [];
         if (!Array.isArray(data.movements)) data.movements = [];
+
+        const existingMov = data.movements.find((m) => m.txid === txid || m.id === txid);
+        if (existingMov) {
+          resolvedClientId = existingMov.clientId || cleanEmail;
+          resolvedClientDoc = recipientDoc || existingMov.clientDocument || '';
+          return { ok: true, alreadyReserved: true };
+        }
 
         const clientRec = data.clients.find((c) => (c.email || '').toLowerCase().trim() === cleanEmail);
         resolvedClientId = clientRec?.id || cleanEmail;
@@ -2592,7 +2600,7 @@ async function executeBBPixTransfer({
           value: numAmount,
           currency: 'BRL',
           status: 'PENDENTE_LIBERACAO_BB',
-          bankStatus: 'AGUARDANDO_DISPARO_REAL',
+          bankStatus: 'AGUARDANDO_DISPARO_GX',
           recipient: destDesc,
           destinationType: effectiveDestType,
           pixKey,
@@ -2601,13 +2609,13 @@ async function executeBBPixTransfer({
           bankAccount,
           accountDigit,
           createdAt: now.toISOString(),
-          note: 'Fundos reservados em custódia. Aguardando disparo bancário real para captura de endToEndId...',
+          note: 'Fundos reservados em custódia. Aguardando disparo na API Global Exchange...',
         });
 
         data.ledger.unshift({
           id: `LEDGER-SAQUE-${Date.now()}`,
           type: 'Saque Bancário Pix',
-          counterparty: `Conta Individual Global Exchange -> ${recipientName || clientName || cleanEmail}`,
+          counterparty: `Global Exchange (Conta Individual) -> ${recipientName || clientName || cleanEmail}`,
           amountGx: 0,
           amountBrl: -numAmount,
           amountUsdt: -Number((numAmount / usdBrlRate).toFixed(2)),
@@ -2630,7 +2638,7 @@ async function executeBBPixTransfer({
     }
   }
 
-  // Fase 2: Disparo real via API HTTPS configurada (sem endpoint local:// nem E2E fictício)
+  // Fase 2: Disparo real pela API da Global Exchange + retorno E2E para consulta no BB Pix v2 (App 306867)
   const gxRes = await executeGlobalExchangePixWithdraw({
     txid,
     amount: numAmount,
@@ -2649,18 +2657,27 @@ async function executeBBPixTransfer({
   if (gxRes.success) {
     return {
       success: true,
-      bankSettled: false,
+      bankSettled: Boolean(gxRes.isSettledInBB),
       status: gxRes.status || 'AGUARDANDO_COMPENSACAO_SPI',
+      statusCode: gxRes.statusCode || 200,
+      httpStatus: gxRes.httpStatus || 200,
+      applicationId: gxRes.applicationId || '306867',
+      applicationName: gxRes.applicationName || 'GX PIX28 I99069',
       txid,
       ...(gxRes.endToEndId ? { endToEndId: gxRes.endToEndId } : {}),
       amount: numAmount,
-      isDirectBbApi: true,
-      isProcessingInBB: true,
+      isDirectBbApi: false,
+      isSettledInBB: Boolean(gxRes.isSettledInBB),
+      isProcessingInBB: Boolean(gxRes.isProcessingInBB ?? !gxRes.isSettledInBB),
+      isRejectedInBB: false,
       apiStatus: gxRes.status || 'AGUARDANDO_COMPENSACAO_SPI',
       apiErrorDetail: '',
       bbStateDetail: gxRes.bbStateDetail,
       bbResponse: gxRes.bbResponse,
-      autoTrackingScheduled: false,
+      endpoint: gxRes.endpoint,
+      respondingUrl: gxRes.respondingUrl,
+      autoTrackingScheduled: Boolean(gxRes.autoTrackingScheduled),
+      autoTrackingDelayMs: gxRes.autoTrackingDelayMs,
       executedAt: now.toISOString(),
       message: gxRes.message,
     };
@@ -2671,16 +2688,22 @@ async function executeBBPixTransfer({
     status: gxRes.status || 'PENDENTE_LIBERACAO_BB',
     statusCode: gxRes.statusCode || 503,
     httpStatus: gxRes.httpStatus || 503,
+    applicationId: gxRes.applicationId || '306867',
+    applicationName: gxRes.applicationName || 'GX PIX28 I99069',
     txid,
     amount: numAmount,
-    error: gxRes.message || 'Falha no disparo bancário real do saque.',
-    message: gxRes.message || 'Falha no disparo bancário real do saque.',
+    isRejectedInBB: Boolean(gxRes.isRejectedInBB),
+    apiStatus: gxRes.status || 'ERRO_GLOBAL_EXCHANGE',
+    apiErrorDetail: gxRes.rejectionReason || gxRes.message,
+    error: gxRes.message || 'Falha no disparo real do saque pela Global Exchange.',
+    message: gxRes.message || 'Falha no disparo real do saque pela Global Exchange.',
     bbResponse: gxRes.bbResponse,
+    endpoint: gxRes.endpoint,
     executedAt: now.toISOString(),
   };
 }
 
-// Retenta disparo via Global Exchange ou consulta E2E no Banco do Brasil Pix v2 (Idempotente / sem débito duplicado)
+// Retenta disparo via Global Exchange ou consulta E2E no Banco do Brasil Pix v2 (App 306867)
 async function retryBBPixTransfer(txid) {
   const data = readGxData();
   const mov = (data.movements || []).find((m) => m.txid === txid || m.id === txid);
@@ -2706,7 +2729,10 @@ async function retryBBPixTransfer(txid) {
     return { success: false, error: 'Ordem já estornada para a custódia; não pode ser reenviada.' };
   }
 
-  const { executeGlobalExchangePixWithdraw, queryBBPixV2ByEndToEndId } = require('./pagamentosService');
+  const {
+    executeGlobalExchangePixWithdraw,
+    queryBBPixV2ByEndToEndId,
+  } = require('./pagamentosService');
 
   if (mov.endToEndId) {
     try {
@@ -2723,8 +2749,12 @@ async function retryBBPixTransfer(txid) {
     return await executeGlobalExchangePixWithdraw({
       txid: mov.txid || mov.id,
       amount: Number(mov.value),
+      destinationType: mov.destinationType,
       pixKey: mov.pixKey,
       pixKeyType: mov.pixKeyType,
+      bankAgency: mov.bankAgency,
+      bankAccount: mov.bankAccount,
+      accountDigit: mov.accountDigit,
       recipientName: mov.recipientName || mov.clientName,
       recipientDoc: mov.recipientDoc || mov.clientDocument,
       clientId: mov.clientId,
@@ -2732,7 +2762,7 @@ async function retryBBPixTransfer(txid) {
       accountType: mov.accountType,
     });
   } catch (err) {
-    return { success: false, error: 'Erro ao conectar à API Global Exchange: ' + err.message };
+    return { success: false, error: 'Erro ao conectar à API da Global Exchange: ' + err.message };
   }
 }
 

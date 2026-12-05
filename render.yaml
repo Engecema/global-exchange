@@ -86,7 +86,7 @@ services:
         value: "cob.write cob.read pix.write pix.read"
 
       # =========================================================================
-      # 2B. CERTIFICADO DIGITAL mTLS (e-CNPJ A1 · APP I99069)
+      # 2B. CERTIFICADO DIGITAL mTLS (e-CNPJ A1 · APP 306867)
       # =========================================================================
       - key: BB_MTLS_CERT
         sync: false
@@ -94,7 +94,7 @@ services:
         sync: false
 
       # =========================================================================
-      # 2C. SAÍDA DE SAQUES — API GLOBAL EXCHANGE (DISPARO PIX DIRETO + CAPTURA E2E)
+      # 2C. SAÍDA DE SAQUES — API GLOBAL EXCHANGE (DESVINCULADA DA ENGECEMA)
       # =========================================================================
       - key: GX_API_URL
         sync: false
