@@ -11,6 +11,7 @@ import {
   generatePixCopiaECola,
   PIX_BB_CONFIG,
   executeInstantPixWithdrawalAPI,
+  cancelWithdrawalAPI,
 } from '../services/pixBB';
 import {
   Copy,
@@ -609,7 +610,20 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
           accountDigit: withdrawAccountDigit.trim(),
           txid: res.txid,
         });
-      } catch {}
+      } catch (apiErr: any) {
+        if (apiErr?.isServerHttpError) {
+          const rollback = StorageService.cancelOrRefundWithdrawal({
+            txid: res.txid || '',
+            reason: apiErr?.message || 'Estorno automático: validação recusada pelo servidor',
+            cancelledBy: 'system-rollback',
+          });
+          if (rollback.success && rollback.newBalance !== undefined && rollback.movement) {
+            onBalanceChange(rollback.newBalance, rollback.movement, 'BRL');
+          }
+          showToast('error', apiErr?.message || 'Erro ao registrar ordem de saque no servidor.');
+          return;
+        }
+      }
 
       const refreshedMovement =
         StorageService.getMovements(currentUser.email).find((mv) => mv.txid === res.txid) ||
@@ -621,7 +635,7 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
         'success',
         apiResult?.endToEndId
           ? `Saque enviado (E2E ${apiResult.endToEndId}). Ordem registrada (TXID: ${res.txid?.slice(0, 10)}...)`
-          : `Ordem de saque de R$ ${amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} gerada com sucesso! TXID: ${res.txid?.slice(0, 10)}...`
+          : `Ordem de saque de R$ ${amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} registrada (AGUARDANDO_COMPENSACAO_SPI)! TXID: ${res.txid?.slice(0, 10)}...`
       );
 
       if (onOpenReceipt) onOpenReceipt(refreshedMovement);
@@ -637,19 +651,23 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
     setRefundConfirmTxid(txid);
   };
 
-  const executeRefundConfirmed = (txid: string) => {
+  const executeRefundConfirmed = async (txid: string) => {
     try {
-      const res = StorageService.cancelOrRefundWithdrawal({
+      const apiRes = await cancelWithdrawalAPI({
         txid,
         reason: 'Cancelamento e estorno solicitado pelo titular no painel de custódia',
         cancelledBy: currentUser.email,
       });
 
-      if (res.success && res.newBalance !== undefined && res.movement) {
-        onBalanceChange(res.newBalance, res.movement, 'BRL');
-        showToast('success', 'Ordem de saque cancelada e estornada com sucesso! O valor foi restituído ao seu saldo disponível.');
+      const refundedMov = StorageService.getMovements(currentUser.email).find(
+        (mv) => mv.txid === txid || mv.id === txid
+      );
+
+      if (apiRes.success && apiRes.newBalance !== undefined && refundedMov) {
+        onBalanceChange(apiRes.newBalance, refundedMov, 'BRL');
+        showToast('success', apiRes.message || 'Ordem de saque cancelada e estornada com sucesso! O valor foi restituído ao seu saldo disponível.');
       } else {
-        showToast('error', res.error || 'Erro ao estornar ordem de saque.');
+        showToast('error', 'Erro ao estornar ordem de saque.');
       }
     } catch (err: any) {
       showToast('error', 'Falha ao estornar: ' + (err?.message || 'Erro inesperado'));
@@ -2057,12 +2075,14 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
             </span>
           </div>
 
-          {/* Alerta de Saque em Compensação SPI / Aguardando Disparo */}
+          {/* Alerta de Saque em Compensação SPI / Repasse Pagamentos em Lote */}
           {clientPendingWithdrawals.length > 0 && (() => {
             const pending = clientPendingWithdrawals[0];
             const isSpiTransit =
               pending.status === 'AGUARDANDO_COMPENSACAO_SPI' ||
               pending.bankStatus === 'AGUARDANDO_COMPENSACAO_SPI';
+            const reqNum = pending.numeroRequisicao || pending.bbPagamentosProtocol;
+            const hasBeenDispatched = Boolean(reqNum || pending.endToEndId);
             return (
               <div
                 className={`p-3.5 rounded-xl space-y-2.5 border ${
@@ -2075,9 +2095,11 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
                   <div className={`flex items-center gap-2 font-bold ${isSpiTransit ? 'text-[#38bdf8]' : 'text-[#f0b90b]'}`}>
                     <Clock className={`w-4 h-4 ${isSpiTransit ? 'text-[#38bdf8]' : 'text-[#f0b90b]'}`} />
                     <span>
-                      {isSpiTransit
-                        ? 'Saque Pix em Compensação no BACEN (SPI)'
-                        : 'Ordem de Saque Registrada na Global Exchange'}
+                      {reqNum
+                        ? `Repasse Pagamentos em Lote (Req #${reqNum}) em Liquidação BB`
+                        : isSpiTransit
+                          ? 'Saque Pix Aguardando Compensação SPI / Entrada Pix V2'
+                          : 'Ordem de Saque Registrada na Global Exchange'}
                     </span>
                   </div>
                   <span
@@ -2087,7 +2109,7 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
                         : 'bg-[#f0b90b]/20 text-[#f0b90b] border-[#f0b90b]/30'
                     }`}
                   >
-                    {pending.bankStatus || pending.status || 'AGUARDANDO_COMPENSACAO_SPI'}
+                    {pending.status || pending.bankStatus || 'AGUARDANDO_COMPENSACAO_SPI'}
                   </span>
                 </div>
 
@@ -2095,6 +2117,18 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
                   Solicitação de saque de <strong className="text-[#02c076] font-mono">R$ {Number(pending.value).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</strong> para{' '}
                   <span className="text-[#38bdf8] font-mono">{pending.recipient}</span>.
                 </div>
+
+                {reqNum && (
+                  <div className="text-[11px] font-mono text-[#f0b90b] break-all">
+                    Nº Requisição Lote BB (App 300132): <strong>{reqNum}</strong>
+                  </div>
+                )}
+
+                {pending.inboundEndToEndId && (
+                  <div className="text-[11px] font-mono text-[#38bdf8] break-all">
+                    E2E Entrada Pix V2 (App 306867): <strong>{pending.inboundEndToEndId}</strong>
+                  </div>
+                )}
 
                 {pending.endToEndId && (
                   <div className="text-[11px] font-mono text-[#02c076] break-all">
@@ -2104,9 +2138,9 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
 
                 <p className="text-[11px] text-[#848e9c] leading-relaxed">
                   ℹ️ <strong>Status Operacional:</strong>{' '}
-                  {isSpiTransit
-                    ? 'O saque já foi disparado pela Global Exchange e está em trânsito no SPI (BACEN). Assim que o Banco do Brasil confirmar a entrada (HTTP 200 / Webhook), o status mudará automaticamente para CONCLUIDO.'
-                    : 'O valor foi debitado da sua conta individual na Global Exchange e aguarda disparo Pix para o destino escolhido por você.'}
+                  {reqNum
+                    ? 'A entrada via Pix V2 foi confirmada e o repasse foi disparado via Pagamentos em Lote (App 300132) para a sua chave Pix. Assim que o Banco do Brasil liquidar (PAGO/EFETIVADO), o status mudará automaticamente para CONCLUIDO.'
+                    : 'Seu saldo está reservado em AGUARDANDO_COMPENSACAO_SPI. Assim que o webhook Pix V2 (App 306867) confirmar a entrada dos recursos, o repasse via Pagamentos em Lote (App 300132) será disparado automaticamente para a sua conta.'}
                 </p>
 
                 <div className="pt-1 flex items-center justify-between gap-2 flex-wrap text-xs">
@@ -2123,7 +2157,7 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
                         Ver Recibo Oficial
                       </button>
                     )}
-                    {!isSpiTransit && (
+                    {!hasBeenDispatched && (
                       <button
                         type="button"
                         onClick={() => handleRefundClientWithdrawal(pending.txid)}
@@ -2713,7 +2747,20 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
                             pixKeyType: modalPixType,
                             txid: res.txid,
                           });
-                        } catch {}
+                        } catch (apiErr: any) {
+                          if (apiErr?.isServerHttpError) {
+                            const rollback = StorageService.cancelOrRefundWithdrawal({
+                              txid: res.txid || '',
+                              reason: apiErr?.message || 'Estorno automático: validação recusada pelo servidor',
+                              cancelledBy: 'system-rollback',
+                            });
+                            if (rollback.success && rollback.newBalance !== undefined && rollback.movement) {
+                              onBalanceChange(rollback.newBalance, rollback.movement, 'BRL');
+                            }
+                            showToast('error', apiErr?.message || 'Erro ao registrar ordem de saque no servidor.');
+                            return;
+                          }
+                        }
                         const refreshedMovement =
                           StorageService.getMovements(currentUser.email).find((mv) => mv.txid === res.txid) ||
                           res.movement;
@@ -2723,7 +2770,7 @@ export const CustodyPanel: React.FC<CustodyPanelProps> = ({
                           'success',
                           apiResult?.endToEndId
                             ? `✅ Saque enviado (E2E ${apiResult.endToEndId}).`
-                            : `✅ Ordem de saque de R$ ${amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} gerada com sucesso!`
+                            : `✅ Ordem de saque de R$ ${amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} registrada (AGUARDANDO_COMPENSACAO_SPI)!`
                         );
                         setManageModal(null);
                         if (onOpenReceipt) onOpenReceipt(refreshedMovement);

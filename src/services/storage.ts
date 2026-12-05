@@ -2563,6 +2563,9 @@ export const StorageService = {
     recipientDoc?: string;
     txid?: string;
     endToEndId?: string;
+    inboundEndToEndId?: string;
+    numeroRequisicao?: string;
+    identificadorPagamento?: string;
     bankStatus?: string;
     isDirectBbApi?: boolean;
     errorDetail?: string;
@@ -2618,20 +2621,10 @@ export const StorageService = {
       params.isDirectBbApi &&
       (params.bankStatus === 'CONCLUIDO' || params.bankStatus === 'CONCLUIDO_PAGO_BB' || params.bankStatus === 'LIQUIDADO_BANCO_DO_BRASIL')
     );
-    const isAwaitingSpi = Boolean(
-      !isDirectLiquidated &&
-      (params.bankStatus === 'AGUARDANDO_COMPENSACAO_SPI' || Boolean(endToEndId))
-    );
     const bankStatus = isDirectLiquidated
       ? 'CONCLUIDO'
-      : isAwaitingSpi
-        ? 'AGUARDANDO_COMPENSACAO_SPI'
-        : (params.bankStatus || 'AGUARDANDO_DISPARO_GX');
-    const movementStatus = isDirectLiquidated
-      ? 'CONCLUIDO'
-      : isAwaitingSpi
-        ? 'AGUARDANDO_COMPENSACAO_SPI'
-        : 'PENDENTE_LIBERACAO_BB';
+      : params.bankStatus || (endToEndId ? 'AGUARDANDO_COMPENSACAO_SPI' : 'AGUARDANDO_ENTRADA_PIX_V2');
+    const movementStatus = isDirectLiquidated ? 'CONCLUIDO' : 'AGUARDANDO_COMPENSACAO_SPI';
 
     const mov = this.addMovement({
       txid,
@@ -2643,13 +2636,18 @@ export const StorageService = {
       origemConta,
       destinoEscolhido: destDesc,
       type: 'SAQUE BANCÁRIO',
-      description: `Saque Direto Conta Global Exchange (${accountType} - ${holderLabel}) -> Destino escolhido pelo cliente (${destDesc})`,
+      description: `Saque Global Exchange (${accountType} - ${holderLabel}) -> Destino escolhido pelo cliente (${destDesc})`,
       value: amount,
       currency: 'BRL',
       recipient: destDesc,
       status: movementStatus,
       bankStatus,
       endToEndId,
+      inboundEndToEndId: params.inboundEndToEndId,
+      numeroRequisicao: params.numeroRequisicao,
+      bbPagamentosProtocol: params.numeroRequisicao,
+      identificadorPagamento: params.identificadorPagamento,
+      bbPagamentosIdentificador: params.identificadorPagamento,
       destinationType: params.destinationType,
       pixKey: params.pixKey,
       pixKeyType: params.pixKeyType,
@@ -2658,10 +2656,10 @@ export const StorageService = {
       accountDigit: params.accountDigit,
       errorDetail: params.errorDetail,
       note: isDirectLiquidated
-        ? `CONCLUIDO · Liquidado diretamente via Global Exchange e confirmado no Banco do Brasil`
-        : isAwaitingSpi
-          ? `AGUARDANDO_COMPENSACAO_SPI · Saque enviado pela Global Exchange (E2E ${endToEndId || '—'}) · Em trânsito no BACEN / SPI`
-          : `Origem: ${origemConta} -> Destino: ${destDesc} (Aguardando disparo pela API Global Exchange)`,
+        ? `CONCLUIDO · Liquidado via Pagamentos em Lote (App 300132) e confirmado no Banco do Brasil`
+        : endToEndId
+          ? `AGUARDANDO_COMPENSACAO_SPI · Repasse em lote em trânsito no BACEN / SPI (E2E ${endToEndId})`
+          : `AGUARDANDO_COMPENSACAO_SPI · Aguardando entrada Pix V2 (App 306867 · Contrato 99069) para repasse automático via Pagamentos em Lote (App 300132)`,
     });
 
     return {
@@ -2706,8 +2704,17 @@ export const StorageService = {
         return { success: false, error: 'Apenas operações de saque bancário podem ser estornadas.' };
       }
 
-      if (targetMov.status === 'ESTORNADO' || targetMov.status === 'CANCELADO') {
+      if (
+        targetMov.status === 'ESTORNADO' ||
+        targetMov.status === 'CANCELADO' ||
+        targetMov.bankStatus === 'ESTORNADO_CUSTODIA' ||
+        Boolean(targetMov.refundedAt)
+      ) {
         return { success: false, error: 'Este saque já foi estornado anteriormente.' };
+      }
+
+      if (targetMov.status === 'CONCLUIDO' || targetMov.status === 'CONCLUIDO_PAGO_BB') {
+        return { success: false, error: 'Saque já liquidado/concluído no Banco do Brasil não pode ser estornado.' };
       }
 
       const clientEmail = targetMov.clientEmail.toLowerCase();
@@ -2765,6 +2772,9 @@ export const StorageService = {
     bbPagamentosContrato?: string;
     bbPagamentosProtocol?: string;
     bbPagamentosIdentificador?: string;
+    numeroRequisicao?: string;
+    identificadorPagamento?: string;
+    inboundEndToEndId?: string;
     bbPagamentosRespondingUrl?: string;
     bbStateDetail?: string;
     codigoEstado?: string | number;
@@ -2789,6 +2799,9 @@ export const StorageService = {
       if (params.officialEndToEndId && params.officialEndToEndId.trim()) {
         mov.endToEndId = params.officialEndToEndId.trim();
       }
+      if (params.inboundEndToEndId && params.inboundEndToEndId.trim()) {
+        mov.inboundEndToEndId = params.inboundEndToEndId.trim();
+      }
       if (params.bbPagamentosHttpStatus !== undefined) {
         mov.bbPagamentosHttpStatus = params.bbPagamentosHttpStatus;
       }
@@ -2798,11 +2811,15 @@ export const StorageService = {
       if (params.bbPagamentosContrato) {
         mov.bbPagamentosContrato = params.bbPagamentosContrato;
       }
-      if (params.bbPagamentosProtocol) {
-        mov.bbPagamentosProtocol = params.bbPagamentosProtocol;
+      const reqNum = params.numeroRequisicao || params.bbPagamentosProtocol;
+      if (reqNum) {
+        mov.numeroRequisicao = String(reqNum).trim();
+        mov.bbPagamentosProtocol = String(reqNum).trim();
       }
-      if (params.bbPagamentosIdentificador) {
-        mov.bbPagamentosIdentificador = params.bbPagamentosIdentificador;
+      const identPgto = params.identificadorPagamento || params.bbPagamentosIdentificador;
+      if (identPgto) {
+        mov.identificadorPagamento = String(identPgto).trim();
+        mov.bbPagamentosIdentificador = String(identPgto).trim();
       }
       if (params.bbPagamentosRespondingUrl) {
         mov.bbPagamentosRespondingUrl = params.bbPagamentosRespondingUrl;
@@ -2836,6 +2853,9 @@ export const StorageService = {
     bbPagamentosContrato?: string;
     bbPagamentosProtocol?: string;
     bbPagamentosIdentificador?: string;
+    numeroRequisicao?: string;
+    identificadorPagamento?: string;
+    inboundEndToEndId?: string;
     bbPagamentosRespondingUrl?: string;
     bbStateDetail?: string;
     codigoEstado?: string | number;
@@ -2860,6 +2880,9 @@ export const StorageService = {
       if (params.officialEndToEndId && params.officialEndToEndId.trim()) {
         mov.endToEndId = params.officialEndToEndId.trim();
       }
+      if (params.inboundEndToEndId && params.inboundEndToEndId.trim()) {
+        mov.inboundEndToEndId = params.inboundEndToEndId.trim();
+      }
       if (params.bbPagamentosHttpStatus !== undefined) {
         mov.bbPagamentosHttpStatus = params.bbPagamentosHttpStatus;
       }
@@ -2869,11 +2892,15 @@ export const StorageService = {
       if (params.bbPagamentosContrato) {
         mov.bbPagamentosContrato = params.bbPagamentosContrato;
       }
-      if (params.bbPagamentosProtocol) {
-        mov.bbPagamentosProtocol = params.bbPagamentosProtocol;
+      const reqNum = params.numeroRequisicao || params.bbPagamentosProtocol;
+      if (reqNum) {
+        mov.numeroRequisicao = String(reqNum).trim();
+        mov.bbPagamentosProtocol = String(reqNum).trim();
       }
-      if (params.bbPagamentosIdentificador) {
-        mov.bbPagamentosIdentificador = params.bbPagamentosIdentificador;
+      const identPgto = params.identificadorPagamento || params.bbPagamentosIdentificador;
+      if (identPgto) {
+        mov.identificadorPagamento = String(identPgto).trim();
+        mov.bbPagamentosIdentificador = String(identPgto).trim();
       }
       if (params.bbPagamentosRespondingUrl) {
         mov.bbPagamentosRespondingUrl = params.bbPagamentosRespondingUrl;
@@ -2883,7 +2910,7 @@ export const StorageService = {
       }
       mov.bbStateDetail =
         params.bbStateDetail ||
-        `AGUARDANDO_COMPENSACAO_SPI · Em trânsito no BACEN / SPI${mov.endToEndId ? ` (E2E ${mov.endToEndId})` : ''}`;
+        `AGUARDANDO_COMPENSACAO_SPI · Em trânsito no BACEN / SPI${mov.numeroRequisicao ? ` (Req #${mov.numeroRequisicao})` : ''}${mov.endToEndId ? ` (E2E ${mov.endToEndId})` : ''}`;
       mov.settledAt = undefined;
       mov.errorDetail = undefined;
       mov.updatedAt = nowIso;

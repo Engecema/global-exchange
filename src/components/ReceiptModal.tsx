@@ -175,6 +175,36 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             </div>
           )}
 
+          {(movement.numeroRequisicao || movement.bbPagamentosProtocol || movement.identificadorPagamento || movement.bbPagamentosIdentificador) && (
+            <div className="grid grid-cols-2 gap-2">
+              {(movement.numeroRequisicao || movement.bbPagamentosProtocol) && (
+                <div>
+                  <span className="text-[#848e9c] block text-[11px]">Nº Requisição Lote (App 300132):</span>
+                  <code className="text-[#f0b90b] bg-[#0b0e11] px-2 py-1 rounded border border-[#2f343b] block font-mono text-[11px]">
+                    {movement.numeroRequisicao || movement.bbPagamentosProtocol}
+                  </code>
+                </div>
+              )}
+              {(movement.identificadorPagamento || movement.bbPagamentosIdentificador) && (
+                <div>
+                  <span className="text-[#848e9c] block text-[11px]">Identificador Pagamento BB:</span>
+                  <code className="text-[#38bdf8] bg-[#0b0e11] px-2 py-1 rounded border border-[#2f343b] block font-mono text-[11px]">
+                    {movement.identificadorPagamento || movement.bbPagamentosIdentificador}
+                  </code>
+                </div>
+              )}
+            </div>
+          )}
+
+          {movement.inboundEndToEndId && (
+            <div>
+              <span className="text-[#848e9c] block text-[11px]">E2E Entrada Pix V2 (App 306867 · Contrato 99069):</span>
+              <code className="text-[#38bdf8] bg-[#0b0e11] px-2 py-1 rounded border border-[#2f343b] block font-mono text-[11px]">
+                {movement.inboundEndToEndId}
+              </code>
+            </div>
+          )}
+
           {movement.endToEndId && (
             <div>
               <span className="text-[#848e9c] block text-[11px]">Identificador Bacen EndToEnd ID:</span>
@@ -238,8 +268,8 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
             movement.bankStatus !== 'LIQUIDADO_BANCO_DO_BRASIL' &&
             movement.status !== 'CONFIRMADO' ? (
             <div className="p-2.5 bg-[#f0b90b]/10 border border-[#f0b90b]/30 rounded text-[11px] text-[#eaecef] leading-relaxed">
-              <strong className="text-[#f0b90b] block mb-0.5">Nota Operacional Global Exchange · Compensação Pix BB:</strong>
-              O montante foi debitado diretamente da conta individual do cliente na Global Exchange (PF/PJ), disparado via API da corretora e aguarda a confirmação final de entrada via Banco do Brasil Pix v2 (EndToEnd ID) / SPI. Caso deseje, você pode solicitar o estorno imediato no painel.
+              <strong className="text-[#f0b90b] block mb-0.5">Nota Operacional Global Exchange · Fluxo em 2 Etapas (Pix V2 ➔ Pagamentos em Lote):</strong>
+              O montante foi reservado da sua conta na Global Exchange em AGUARDANDO_COMPENSACAO_SPI. Assim que o Webhook Pix V2 (App 306867 · Contrato 99069) confirmar a entrada dos recursos, o repasse é enviado automaticamente pela API Pagamentos em Lote (App 300132) para a sua chave Pix até a confirmação final (CONCLUIDO). Caso ainda não tenha sido disparado, é possível estornar no painel.
             </div>
           ) : null}
 

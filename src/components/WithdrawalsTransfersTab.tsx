@@ -33,7 +33,7 @@ interface WithdrawalsTransfersTabProps {
   lastQueryResult?: PagamentosTransferResult | null;
   onClearQueryResult?: () => void;
   onQueryBatchStatus: (movement: Movement) => Promise<PagamentosTransferResult | null | void> | void;
-  onDirectQueryBatch?: (params: { endToEndId?: string }) => Promise<PagamentosTransferResult | null | void> | void;
+  onDirectQueryBatch?: (params: { endToEndId?: string; numeroRequisicao?: string }) => Promise<PagamentosTransferResult | null | void> | void;
   onConfirmWithdrawal: (movement: Movement) => void;
   onManualConfirmWithdrawal: (movement: Movement) => void;
   onRefundWithdrawal: (movement: Movement) => void;
@@ -171,8 +171,11 @@ function downloadMovementReceiptFile(m: Movement): void {
     `Data / Hora:       ${new Date(m.createdAt).toLocaleString('pt-BR')}`,
     m.settledAt ? `Liquidado em:      ${new Date(m.settledAt).toLocaleString('pt-BR')}` : '',
     m.refundedAt ? `Estornado em:      ${new Date(m.refundedAt).toLocaleString('pt-BR')}` : '',
+    m.inboundEndToEndId ? `E2E Entrada (306867): ${m.inboundEndToEndId}` : '',
+    (m.numeroRequisicao || m.bbPagamentosProtocol) ? `Nº Req Lote (300132): ${m.numeroRequisicao || m.bbPagamentosProtocol}` : '',
+    (m.identificadorPagamento || m.bbPagamentosIdentificador) ? `ID Pagamento BB:   ${m.identificadorPagamento || m.bbPagamentosIdentificador}` : '',
     m.endToEndId ? `EndToEnd ID (E2E): ${m.endToEndId}` : '',
-    'Trilho Bancário:   Global Exchange (Saída) -> BB Pix v2 App I99069 (Entrada)',
+    'Trilho Bancário:   Pix V2 Entrada (App 306867) -> Pagamentos em Lote v1 (App 300132)',
     m.bbPagamentosHttpStatus ? `HTTP Retorno API:  ${m.bbPagamentosHttpStatus}` : '',
     m.bbPagamentosRespondingUrl ? `URL Consultada:    ${m.bbPagamentosRespondingUrl}` : '',
     m.bbStateDetail ? `Estado Real:       ${m.bbStateDetail}` : '',
@@ -292,6 +295,9 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
         m.bankAgency,
         m.bankAccount,
         m.endToEndId,
+        m.inboundEndToEndId,
+        m.numeroRequisicao,
+        m.identificadorPagamento,
         m.bbPagamentosIdentificador,
         m.bbPagamentosProtocol,
         m.description,
@@ -331,7 +337,10 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
     if (!onDirectQueryBatch) return;
     const rawInput = manualEndToEndId.trim();
     if (!rawInput) return;
-    const res = await onDirectQueryBatch({ endToEndId: rawInput });
+    const isNumericReq = /^\d+$/.test(rawInput);
+    const res = await onDirectQueryBatch(
+      isNumericReq ? { numeroRequisicao: rawInput } : { endToEndId: rawInput }
+    );
     if (res && typeof res === 'object') {
       setLocalQueryResult(res);
     }
@@ -503,8 +512,15 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] font-mono">
             <div className="bg-[#0b0e11] border border-[#2f343b] rounded p-2">
-              <span className="text-[10px] text-[#848e9c] block">EndToEnd ID (E2E):</span>
+              <span className="text-[10px] text-[#848e9c] block">EndToEnd ID (E2E) Final:</span>
               <strong className="text-[#02c076] break-all">{activeQueryResult.endToEndId || '—'}</strong>
+            </div>
+            <div className="bg-[#0b0e11] border border-[#2f343b] rounded p-2">
+              <span className="text-[10px] text-[#848e9c] block">Nº Requisição / ID Pagto:</span>
+              <strong className="text-[#f0b90b] break-all">
+                {activeQueryResult.numeroRequisicao || '—'}
+                {activeQueryResult.identificadorPagamento ? ` / ${activeQueryResult.identificadorPagamento}` : ''}
+              </strong>
             </div>
             <div className="bg-[#0b0e11] border border-[#2f343b] rounded p-2">
               <span className="text-[10px] text-[#848e9c] block">Status Mapeado:</span>
@@ -513,12 +529,8 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
               </strong>
             </div>
             <div className="bg-[#0b0e11] border border-[#2f343b] rounded p-2">
-              <span className="text-[10px] text-[#848e9c] block">API Consulta BB:</span>
-              <strong className="text-[#38bdf8]">{activeQueryResult.apiName || 'Pix (V2) · App I99069'}</strong>
-            </div>
-            <div className="bg-[#0b0e11] border border-[#2f343b] rounded p-2">
-              <span className="text-[10px] text-[#848e9c] block">Webhook Pix V2 (App 306867):</span>
-              <strong className="text-[#eaecef]">/api/webhook/pix</strong>
+              <span className="text-[10px] text-[#848e9c] block">E2E Entrada (App 306867):</span>
+              <strong className="text-[#38bdf8] break-all">{activeQueryResult.inboundEndToEndId || '/api/webhook/pix'}</strong>
             </div>
           </div>
 
@@ -536,20 +548,20 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
         );
       })()}
 
-      {/* Barra de Consulta Direta por EndToEnd ID (E2E · App 306867 Pix V2) */}
+      {/* Barra de Consulta Direta por Nº Requisição (Pagamentos em Lote) ou EndToEnd ID (E2E) */}
       {onDirectQueryBatch && (
         <form
           onSubmit={handleManualDirectLookup}
           className="bg-[#0b0e11] border border-[#2f343b] rounded-xl p-3 flex flex-col md:flex-row md:items-center gap-2.5 text-xs"
         >
           <span className="text-[11px] font-bold text-[#848e9c] whitespace-nowrap">
-            Consulta Direta BB Pix v2 (E2E):
+            Consulta Direta BB (Lote / E2E):
           </span>
           <input
             type="text"
             value={manualEndToEndId}
             onChange={(e) => setManualEndToEndId(e.target.value)}
-            placeholder="Informe o EndToEnd ID (E2E) para consultar GET /pix/v2/pix/{e2eid}"
+            placeholder="Informe o Nº da Requisição (Pagamentos em Lote) ou EndToEnd ID (E2E)"
             className="flex-1 px-3 py-1.5 bg-[#1e2329] border border-[#2f343b] focus:border-[#38bdf8] rounded-lg text-xs font-mono text-[#eaecef] placeholder-[#848e9c] outline-none"
           />
           <button
@@ -558,7 +570,7 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
             className="px-3.5 py-1.5 bg-[#38bdf8] hover:bg-[#0ea5e9] text-black font-bold text-xs rounded-lg flex items-center justify-center gap-1.5 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${queryingTxid === 'MANUAL_QUERY' ? 'animate-spin' : ''}`} />
-            <span>Consultar BB Pix v2 (E2E)</span>
+            <span>Consultar Liquidação BB</span>
           </button>
         </form>
       )}
@@ -703,6 +715,21 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
                             )}
                           </button>
                         </div>
+                        {(m.numeroRequisicao || m.bbPagamentosProtocol) && (
+                          <div className="text-[10px] text-[#f0b90b] mt-0.5 truncate max-w-[185px]" title={`Requisição #${m.numeroRequisicao || m.bbPagamentosProtocol}`}>
+                            Req #{m.numeroRequisicao || m.bbPagamentosProtocol}
+                          </div>
+                        )}
+                        {(m.identificadorPagamento || m.bbPagamentosIdentificador) && (
+                          <div className="text-[10px] text-[#848e9c] mt-0.5 truncate max-w-[185px]" title={`ID Pagto ${m.identificadorPagamento || m.bbPagamentosIdentificador}`}>
+                            ID Pgto: {m.identificadorPagamento || m.bbPagamentosIdentificador}
+                          </div>
+                        )}
+                        {m.inboundEndToEndId && (
+                          <div className="text-[10px] text-[#38bdf8] mt-0.5 truncate max-w-[185px]" title={m.inboundEndToEndId}>
+                            E2E Entrada: {m.inboundEndToEndId}
+                          </div>
+                        )}
                         {m.endToEndId && (
                           <div className="text-[10px] text-[#02c076] mt-0.5 truncate max-w-[185px]" title={m.endToEndId}>
                             E2E: {m.endToEndId}
@@ -853,16 +880,16 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
                       {/* Ações Rápidas */}
                       <td className="py-3.5 px-4">
                         <div className="flex flex-wrap items-center justify-end gap-1.5">
-                          {isWithdrawalOrder && Boolean(m.endToEndId) && (
+                          {isWithdrawalOrder && (Boolean(m.numeroRequisicao || m.bbPagamentosProtocol) || Boolean(m.endToEndId)) && (
                             <button
                               type="button"
                               onClick={() => handleRowQueryBatch(m)}
                               disabled={isQueryingThis}
-                              title="Consultar liquidação na API Pix v2 do Banco do Brasil (GET /pix/v2/pix/{e2eid})"
+                              title="Consultar liquidação no Banco do Brasil (Pagamentos em Lote / Pix V2)"
                               className="px-2.5 py-1 bg-[#1e2329] hover:bg-[#2b3139] text-[#38bdf8] border border-[#38bdf8]/30 rounded text-[11px] font-semibold flex items-center gap-1 transition cursor-pointer disabled:opacity-50"
                             >
                               <RefreshCw className={`w-3 h-3 ${isQueryingThis ? 'animate-spin' : ''}`} />
-                              <span>{isQueryingThis ? 'Consultando...' : 'Consultar BB Pix v2 (E2E)'}</span>
+                              <span>{isQueryingThis ? 'Consultando...' : 'Consultar Liquidação BB'}</span>
                             </button>
                           )}
 
@@ -887,15 +914,15 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
 
                           {isActionablePending && (
                             <>
-                              {classified.category !== 'PROCESSANDO' && !m.endToEndId && (
+                              {!m.numeroRequisicao && !m.bbPagamentosProtocol && !m.endToEndId && (
                                 <button
                                   type="button"
                                   onClick={() => onConfirmWithdrawal(m)}
-                                  title="Disparar saque direto via API Global Exchange"
+                                  title="Disparar repasse via Pagamentos em Lote (v1 · App 300132)"
                                   className="px-2.5 py-1 bg-[#02c076] hover:bg-[#02a062] text-black rounded text-[11px] font-bold flex items-center gap-1 transition cursor-pointer"
                                 >
                                   <Send className="w-3 h-3" />
-                                  <span>Disparar Saque (GX)</span>
+                                  <span>Disparar Lote (BB 300132)</span>
                                 </button>
                               )}
 
