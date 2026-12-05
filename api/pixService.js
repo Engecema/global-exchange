@@ -188,12 +188,16 @@ function resolvePixBaseUrl(isHomolog) {
     try {
       const parsed = new URL(normalized);
       const host = parsed.hostname.toLowerCase();
-      if (host === 'api-pix.bb.com.br' || host === 'api.bb.com.br' || host.endsWith('.bb.com.br')) {
-        let cleanPath = parsed.pathname.replace(/\/+$/, '');
+      if (host === 'api-pix.bb.com.br') {
+        let cleanPath = parsed.pathname.replace(/\/+$/, '').replace(/\/webhook(\/.*)?$/i, '');
         if (!cleanPath || cleanPath === '/' || cleanPath === '/pix') {
           cleanPath = '/pix/v2';
         }
-        return `https://${parsed.host}${cleanPath}`;
+        return `https://api-pix.bb.com.br${cleanPath}`;
+      }
+      // Em Produção com mTLS, o endpoint oficial Pix V2 é exclusivamente api-pix.bb.com.br (nunca api.bb.com.br)
+      if (host === 'api.bb.com.br' || host === 'bb.com.br' || host.endsWith('.bb.com.br')) {
+        return BB_PROD_PIX_BASE_URL;
       }
     } catch {}
   }
@@ -1962,14 +1966,26 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
       config.pixKey ||
       '05368602000110'
   ).trim();
-  const cleanTargetPixKey = rawPixKey.replace(/[^\w.@+-]/g, '') || '05368602000110';
+  const digitsOnlyPix = rawPixKey.replace(/\D/g, '');
+  const isFormattedTaxDoc =
+    !rawPixKey.includes('@') &&
+    !rawPixKey.startsWith('+') &&
+    /[./-]/.test(rawPixKey) &&
+    (digitsOnlyPix.length === 11 || digitsOnlyPix.length === 14);
+  const cleanTargetPixKey = isFormattedTaxDoc
+    ? digitsOnlyPix
+    : (rawPixKey.replace(/[^\w.@+-]/g, '') || '05368602000110');
+
+  const officialPixEndpoint = isHomolog
+    ? pixApiEndpoint
+    : (pixApiEndpoint.includes('api-pix.bb.com.br') ? pixApiEndpoint : BB_PROD_PIX_BASE_URL);
 
   const bankWebhookEndpoint = options?.exactPixKeyEndpoint
-    ? `${pixApiEndpoint}/webhook/${encodeURIComponent(cleanTargetPixKey)}`
+    ? `${officialPixEndpoint}/webhook/${encodeURIComponent(cleanTargetPixKey)}`
     : resolveBBWebhooksEndpoint(
         isHomolog,
         process.env.BB_WEBHOOKS_URL,
-        pixApiEndpoint,
+        officialPixEndpoint,
         config.pixKey
       );
 
