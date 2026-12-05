@@ -1951,15 +1951,16 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
   const oauthEndpoint = isHomolog ? BB_HM_OAUTH_URL : normalizeUrl(config.oauthUrl || BB_PROD_OAUTH_URL);
   const pixApiEndpoint = resolvePixBaseUrl(isHomolog);
   const rawPixGwKey = cleanEnvCredential(process.env.BB_PIX_GW_APP_KEY || '');
+  const preferPixKey = options?.preferPixGwAppKey !== false;
   const gwAppKey = sanitizeGwAppKey(
     options?.gwAppKey ||
-      (options?.preferPixGwAppKey
+      (preferPixKey
         ? (rawPixGwKey || process.env.BB_GW_APP_KEY || config.gwAppKey)
         : (process.env.BB_GW_APP_KEY || rawPixGwKey || config.gwAppKey)),
     true
   );
 
-  const targetScope = options?.scope !== undefined ? options.scope : undefined;
+  const targetScope = options?.scope !== undefined ? options.scope : 'webhook.write';
   const rawPixKey = String(
     options?.pixKey ||
       cleanEnvTrimmed(process.env.BB_PIX_KEY || process.env.CHAVE_PIX || '') ||
@@ -1980,7 +1981,8 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
     ? pixApiEndpoint
     : (pixApiEndpoint.includes('api-pix.bb.com.br') ? pixApiEndpoint : BB_PROD_PIX_BASE_URL);
 
-  const bankWebhookEndpoint = options?.exactPixKeyEndpoint
+  const useExactPixKeyEndpoint = options?.exactPixKeyEndpoint !== false;
+  const bankWebhookEndpoint = useExactPixKeyEndpoint
     ? `${officialPixEndpoint}/webhook/${encodeURIComponent(cleanTargetPixKey)}`
     : resolveBBWebhooksEndpoint(
         isHomolog,
@@ -2026,9 +2028,10 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
   const rawCandidate = String(webhookUrl || config.webhookCallbackUrl || getCanonicalWebhookCallbackUrl()).trim();
   let cleanCandidate = sanitizeWebhookCallbackUrl(rawCandidate);
 
-  // Anexa automaticamente ?token=${BB_WEBHOOK_SECRET} apenas quando não for solicitada URL exata
+  // Anexa automaticamente ?token=${BB_WEBHOOK_SECRET} apenas quando explicitamente solicitado (exactWebhookUrl: false)
   const webhookSecret = getBBWebhookSecret();
-  const shouldAttachToken = Boolean(webhookSecret && !options?.exactWebhookUrl);
+  const useExactWebhookUrl = options?.exactWebhookUrl !== false;
+  const shouldAttachToken = Boolean(webhookSecret && !useExactWebhookUrl);
   if (shouldAttachToken) {
     try {
       const parsedCallback = new URL(cleanCandidate);
@@ -2123,9 +2126,10 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
                 mtlsUsed: !isHomolog,
                 endpoint: bankWebhookEndpoint,
                 pixKey: cleanTargetPixKey,
-                scope: targetScope || tokenResult.scope || 'cob.write cob.read pix.write pix.read',
+                scope: targetScope || tokenResult.scope || 'webhook.write',
                 webhookUrl: EXCLUSIVE_BB_WEBHOOK_URL,
                 callbackUrl: shouldAttachToken ? maskWebhookSecretInUrl(EXCLUSIVE_BB_WEBHOOK_URL) : EXCLUSIVE_BB_WEBHOOK_URL,
+                requestPayload: payload,
                 tokenAttached: shouldAttachToken,
                 bbResponse: exactBbResponse,
                 body,
@@ -2137,6 +2141,7 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
                 webhookIdentificador: contractStr,
                 applicationId: config.applicationId || '306867',
                 gxApplicationId: config.applicationId || '306867',
+                applicationName: config.applicationName || 'GX PIX28 I99069',
               });
             } else {
               const err = new Error(`HTTP ${statusCode} no endpoint ${bankWebhookEndpoint}: ${formatBBErrorMessage(statusCode, body)}`);

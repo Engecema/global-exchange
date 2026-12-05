@@ -3477,7 +3477,13 @@ export function pixApiDevPlugin(): Plugin {
 
             if (pixService?.registerBBWebhookUrl) {
               const resBB = await Promise.race([
-                pixService.registerBBWebhookUrl(webhookUrl, cleanContract, { environment }),
+                pixService.registerBBWebhookUrl(webhookUrl, cleanContract, {
+                  environment,
+                  scope: 'webhook.write',
+                  preferPixGwAppKey: true,
+                  exactWebhookUrl: true,
+                  exactPixKeyEndpoint: true,
+                }),
                 new Promise((_, reject) =>
                   setTimeout(() => {
                     const tErr: any = new Error('Tempo limite de 15s excedido ao registrar webhook no Banco do Brasil.');
@@ -3501,6 +3507,9 @@ export function pixApiDevPlugin(): Plugin {
                 pixApiUrl: forcedPixBaseUrl,
                 pixBaseUrl: forcedPixBaseUrl,
                 endpoint: resBB?.endpoint || forcedWebhookEndpoint,
+                scope: resBB?.scope || 'webhook.write',
+                pixKey: resBB?.pixKey || config?.pixKey,
+                requestPayload: resBB?.requestPayload || { webhookUrl },
                 message: `Webhook registrado com sucesso no Banco do Brasil (HTTP ${httpStatus} · Contrato ENGECEMA ${cleanContract} / Aplicação ${appId}) com URL ${effectiveMaskedUrl}!`,
                 numeroContrato: cleanContract,
                 numeroContratoPagamento: parseInt(cleanContract, 10),
@@ -3512,7 +3521,7 @@ export function pixApiDevPlugin(): Plugin {
                 webhookIdentificador: cleanContract,
                 webhookEvento: config?.webhookEvento || 'PIX',
                 webhookCallbackUrl: effectiveMaskedUrl,
-                tokenAttached: Boolean(resBB?.tokenAttached || pixService?.getBBWebhookSecret?.()),
+                tokenAttached: Boolean(resBB?.tokenAttached),
                 bbResponse: resBB?.bbResponse ?? resBB,
                 details: resBB,
               });

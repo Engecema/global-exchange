@@ -827,10 +827,43 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handleRegisterBBWebhook = async () => {
     setIsRegisteringBBWebhook(true);
     try {
-      const res = await registerBBPixWebhookAutoAPI('https://global-exchange-zecy.onrender.com/api/webhook/pix');
+      const targetUrl =
+        webhookUrlInput.trim() || 'https://global-exchange-zecy.onrender.com/api/webhook/pix';
+      const cleanContract = normalizeBBContractNumber(bbContractNumber || '99069');
+      const cleanAppId = bbApplicationId.trim() || '306867';
+      const targetEnv = bbEnvironment === 'homologation' ? 'homologation' : 'production';
+
+      const res = await registerBBPixWebhookAutoAPI({
+        webhookUrl: targetUrl,
+        numeroContrato: cleanContract,
+        applicationId: cleanAppId,
+        environment: targetEnv,
+      });
       setPagamentosResult(res);
+      setWebhookRegisterResult({
+        success: res.success,
+        actionType: 'webhook',
+        httpStatus: res.httpStatus ?? res.statusCode,
+        statusCode: res.statusCode ?? res.httpStatus,
+        environment: res.environment || targetEnv,
+        mtlsUsed: res.mtlsUsed !== undefined ? res.mtlsUsed : targetEnv !== 'homologation',
+        oauthUrl: res.oauthUrl,
+        pixApiUrl: res.pixBaseUrl || 'https://api-pix.bb.com.br/pix/v2',
+        pixBaseUrl: res.pixBaseUrl || 'https://api-pix.bb.com.br/pix/v2',
+        endpoint: res.endpoint,
+        message: res.message,
+        bbResponse: res.bbResponse ?? res,
+        applicationId: res.applicationId || cleanAppId,
+        numeroContrato: res.numeroContrato || cleanContract,
+        contrato: res.numeroContrato || cleanContract,
+        bbContractId: res.numeroContrato || cleanContract,
+        scope: res.scope || 'webhook.write',
+        application: bbApplicationName || 'GX PIX28 I99069',
+      });
       if (res.success) {
         showFeedback('success', res.message || `Webhook BB Pix cadastrado com sucesso (HTTP ${res.httpStatus})!`);
+        const evs = await fetchWebhookEventsAPI().catch(() => []);
+        setWebhookEvents(evs);
       } else {
         showFeedback('error', res.message || `Cadastro de Webhook BB Pix retornou HTTP ${res.httpStatus}.`);
       }
@@ -2119,10 +2152,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             <div>
               <h3 className="text-base font-bold text-[#eaecef] flex items-center gap-2">
                 <ArrowDownLeft className="w-4 h-4 text-[#f0b90b]" />
-                Mesa de Saques · Global Exchange (Saída) + BB Pix v2 (E2E)
+                Mesa de Saques · Pix V2 (App 306867) ➔ Pagamentos em Lote v1 (App 300132)
               </h3>
               <p className="text-xs text-[#848e9c]">
-                Etapa 1 (Saída Real): API Global Exchange (conta individual do cliente, sem vínculo Engecema) · Etapa 2 (Confirmação E2E): GET /pix/v2/pix/&#123;e2eid&#125; · App I99069 (306867) · Webhook: /api/webhook/pix
+                Etapa 1 (Entrada): Pix V2 GX PIX28 I99069 (App 306867 · Contrato 99069) via Webhook /api/webhook/pix ➔ Etapa 2 (Repasse Cliente): Pagamentos em Lote v1 GX PAGAMENTOS (App 300132)
               </p>
             </div>
 
@@ -2134,13 +2167,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 className="px-3.5 py-2 bg-[#2b3139] hover:bg-[#353c46] text-[#f0b90b] border border-[#f0b90b]/40 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${isTestingPagamentosOAuth ? 'animate-spin' : ''}`} />
-                <span>{isTestingPagamentosOAuth ? 'Autenticando...' : 'Testar OAuth 2.0 + mTLS (App I99069)'}</span>
+                <span>{isTestingPagamentosOAuth ? 'Autenticando...' : 'Testar OAuth 2.0 + mTLS (App 300132)'}</span>
               </button>
 
               <button
                 type="button"
                 onClick={handleRegisterBBWebhook}
                 disabled={isRegisteringBBWebhook}
+                title="PUT https://api-pix.bb.com.br/pix/v2/webhook/{chave} (App 306867 · Contrato 99069 · mTLS)"
                 className="px-3.5 py-2 bg-[#02c076]/15 hover:bg-[#02c076]/25 text-[#02c076] border border-[#02c076]/40 rounded-lg text-xs font-bold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-50"
               >
                 <Send className={`w-3.5 h-3.5 ${isRegisteringBBWebhook ? 'animate-pulse' : ''}`} />
@@ -2281,6 +2315,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               <div className="flex flex-wrap gap-3 text-[11px] font-mono text-[#848e9c]">
                 <span>Operador Saída: <strong className="text-[#f0b90b]">{pagamentosResult.operatorName || 'Global Exchange'}</strong></span>
                 <span>Status: <strong className={pagamentosResult.isSettledInBB ? 'text-[#02c076]' : !isRealError ? 'text-[#38bdf8]' : 'text-[#cf304a]'}>{pagamentosResult.status || (isSpiTransit ? 'AGUARDANDO_COMPENSACAO_SPI' : '—')}</strong></span>
+                {pagamentosResult.applicationId && (
+                  <span>Aplicação: <strong className="text-[#f0b90b]">{pagamentosResult.applicationId}</strong></span>
+                )}
+                {pagamentosResult.numeroContrato && (
+                  <span>Contrato: <strong className="text-[#38bdf8]">{pagamentosResult.numeroContrato}</strong></span>
+                )}
+                {pagamentosResult.pixKey && (
+                  <span>Chave Pix: <strong className="text-[#02c076]">{pagamentosResult.pixKey}</strong></span>
+                )}
                 {pagamentosResult.numeroRequisicao && (
                   <span>Req Lote: <strong className="text-[#f0b90b]">#{pagamentosResult.numeroRequisicao}</strong></span>
                 )}
@@ -2296,6 +2339,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 {pagamentosResult.origemConta && <span>Origem: <strong className="text-[#38bdf8]">{pagamentosResult.origemConta}</strong></span>}
                 {pagamentosResult.destinoEscolhido && <span>Destino: <strong className="text-[#02c076]">{pagamentosResult.destinoEscolhido}</strong></span>}
               </div>
+
+              {pagamentosResult.requestPayload && (
+                <div>
+                  <span className="block text-[10px] font-bold uppercase text-[#848e9c] mb-1">
+                    Payload Enviado ao Banco do Brasil:
+                  </span>
+                  <pre className="p-2.5 bg-[#0b0e11] border border-[#2f343b] rounded-lg text-[11px] font-mono text-[#38bdf8] overflow-x-auto max-h-36 whitespace-pre-wrap break-all">
+                    {typeof pagamentosResult.requestPayload === 'string'
+                      ? pagamentosResult.requestPayload
+                      : JSON.stringify(pagamentosResult.requestPayload, null, 2)}
+                  </pre>
+                </div>
+              )}
 
               <div>
                 <span className="block text-[10px] font-bold uppercase text-[#848e9c] mb-1">

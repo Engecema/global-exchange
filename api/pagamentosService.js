@@ -1583,6 +1583,14 @@ async function dispatchPagamentosLotePixTransfer(params = {}) {
       }
     });
 
+    if (!isSyncPaid && ids.numeroRequisicao) {
+      schedulePagamentosSettlementPolling({
+        txid: effectiveTxid,
+        numeroRequisicao: String(ids.numeroRequisicao),
+        identificadorPagamento: ids.identificadorPagamento || '',
+      });
+    }
+
     return {
       success: true,
       stage: 'pagamentos_lote_dispatch',
@@ -2550,6 +2558,91 @@ async function processPagamentosLoteWebhookItem(item = {}, parentPayload = {}) {
   return { action: 'IGNORED_PROCESSING', numeroRequisicao: numReq, identificadorPagamento: idPgto };
 }
 
+const activeSettlementPollers = new Map();
+
+function schedulePagamentosSettlementPolling(params = {}) {
+  const txid = String(params.txid || '').trim();
+  const numeroRequisicao = String(params.numeroRequisicao || '').trim();
+  const identificadorPagamento = String(params.identificadorPagamento || '').trim();
+  const key = txid || numeroRequisicao;
+  if (!key || !numeroRequisicao) return false;
+  if (activeSettlementPollers.has(key)) return false;
+
+  const delaysMs = [3000, 8000, 18000, 35000, 60000];
+  let stepIndex = 0;
+
+  const runNext = () => {
+    const delay = delaysMs[stepIndex];
+    if (delay === undefined) {
+      activeSettlementPollers.delete(key);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      try {
+        const res = await queryPagamentosLoteSolicitacao({
+          txid: txid || undefined,
+          numeroRequisicao,
+          identificadorPagamento: identificadorPagamento || undefined,
+        });
+        const statusUpper = String(res?.status || '').toUpperCase();
+        const isTerminal = Boolean(
+          res?.isSettledInBB ||
+          res?.isRefunded ||
+          res?.isRejectedInBB ||
+          statusUpper === 'CONCLUIDO' ||
+          statusUpper === 'ESTORNADO'
+        );
+        if (isTerminal) {
+          activeSettlementPollers.delete(key);
+          return;
+        }
+      } catch (err) {
+        console.warn(`[Pagamentos Lote Auto-Poll] Aviso ao consultar Req ${numeroRequisicao}:`, err?.message || err);
+      }
+      stepIndex += 1;
+      runNext();
+    }, delay);
+    if (typeof timer.unref === 'function') timer.unref();
+    activeSettlementPollers.set(key, timer);
+  };
+
+  runNext();
+  return true;
+}
+
+async function resumePendingPagamentosSettlements() {
+  try {
+    const data = readGxData();
+    const movements = Array.isArray(data.movements) ? data.movements : [];
+    const pending = movements.filter((m) => {
+      const st = String(m?.status || '').toUpperCase();
+      const bst = String(m?.bankStatus || '').toUpperCase();
+      const isPending =
+        st === 'AGUARDANDO_COMPENSACAO_SPI' ||
+        st === 'PROCESSANDO_LOTE_BB' ||
+        bst === 'PROCESSANDO_LOTE_BB';
+      const reqNum = m?.numeroRequisicao || m?.bbPagamentosProtocol;
+      return isPending && Boolean(reqNum);
+    });
+
+    for (const m of pending.slice(0, 10)) {
+      const txid = String(m.txid || m.id || '').trim();
+      const reqNum = String(m.numeroRequisicao || m.bbPagamentosProtocol || '').trim();
+      if (!reqNum) continue;
+      try {
+        await queryPagamentosLoteSolicitacao({
+          txid: txid || undefined,
+          numeroRequisicao: reqNum,
+          identificadorPagamento: m.identificadorPagamento || m.bbPagamentosIdentificador || undefined,
+        });
+      } catch {}
+    }
+    return { checked: pending.length };
+  } catch (err) {
+    return { checked: 0, error: err?.message };
+  }
+}
+
 module.exports = {
   BB_PIX_APPLICATION_ID,
   BB_PIX_APPLICATION_NAME,
@@ -2573,4 +2666,6 @@ module.exports = {
   queryBBPixV2ByEndToEndId,
   queryPagamentosBatchStatus,
   processPagamentosLoteWebhookItem,
+  schedulePagamentosSettlementPolling,
+  resumePendingPagamentosSettlements,
 };

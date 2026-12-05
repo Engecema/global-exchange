@@ -4134,7 +4134,13 @@ app.post('/api/pix/register-webhook', async (req, res) => {
       : `${forcedPixBaseUrl}/webhook/${String(config.pixKey || '05368602000110').replace(/\D/g, '') || '05368602000110'}`;
 
     const result = await Promise.race([
-      registerBBWebhookUrl(webhookUrl, cleanContract, { environment }),
+      registerBBWebhookUrl(webhookUrl, cleanContract, {
+        environment,
+        scope: 'webhook.write',
+        preferPixGwAppKey: true,
+        exactWebhookUrl: true,
+        exactPixKeyEndpoint: true,
+      }),
       new Promise((_, reject) =>
         setTimeout(() => {
           const tErr = new Error('Tempo limite de 15s excedido ao registrar webhook no Banco do Brasil.');
@@ -4156,7 +4162,10 @@ app.post('/api/pix/register-webhook', async (req, res) => {
       pixApiUrl: forcedPixBaseUrl,
       pixBaseUrl: forcedPixBaseUrl,
       endpoint: result?.endpoint || forcedWebhookEndpoint,
-      message: `Webhook registrado com sucesso no Banco do Brasil (HTTP ${httpStatus} · Contrato ENGECEMA ${cleanContract} / Aplicação ${appId}) com URL ${effectiveMaskedUrl} para a chave ${config.pixKey}`,
+      scope: result?.scope || 'webhook.write',
+      pixKey: result?.pixKey || config.pixKey,
+      requestPayload: result?.requestPayload || { webhookUrl },
+      message: `Webhook registrado com sucesso no Banco do Brasil (HTTP ${httpStatus} · Contrato ENGECEMA ${cleanContract} / Aplicação ${appId}) com URL ${effectiveMaskedUrl} para a chave ${result?.pixKey || config.pixKey}`,
       numeroContrato: cleanContract,
       numeroContratoPagamento: parseInt(cleanContract, 10),
       contrato: cleanContract,
@@ -4167,7 +4176,7 @@ app.post('/api/pix/register-webhook', async (req, res) => {
       webhookIdentificador: cleanContract,
       webhookEvento: config.webhookEvento || 'PIX',
       webhookCallbackUrl: effectiveMaskedUrl,
-      tokenAttached: Boolean(result?.tokenAttached || getBBWebhookSecret()),
+      tokenAttached: Boolean(result?.tokenAttached),
       bbResponse: result?.bbResponse ?? result,
       details: result,
     });
@@ -5044,4 +5053,16 @@ app.listen(PORT, HOST, () => {
 
   setTimeout(syncRatesPeriodically, 1000);
   setInterval(syncRatesPeriodically, 30000);
+
+  if (pagamentosService?.resumePendingPagamentosSettlements) {
+    const pollPendingTimer = setTimeout(() => {
+      pagamentosService.resumePendingPagamentosSettlements().catch(() => undefined);
+    }, 3000);
+    if (typeof pollPendingTimer.unref === 'function') pollPendingTimer.unref();
+
+    const pollInterval = setInterval(() => {
+      pagamentosService.resumePendingPagamentosSettlements().catch(() => undefined);
+    }, 60000);
+    if (typeof pollInterval.unref === 'function') pollInterval.unref();
+  }
 });

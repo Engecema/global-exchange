@@ -1560,6 +1560,12 @@ export interface PagamentosTransferResult {
   apiName?: string;
   oauthUrl?: string;
   endpoint?: string;
+  pixBaseUrl?: string;
+  pixKey?: string;
+  mtlsUsed?: boolean;
+  numeroContrato?: string;
+  environment?: string;
+  webhookUrl?: string;
   scope?: string;
   scopeOmitted?: boolean;
   requestPayload?: any;
@@ -1665,8 +1671,22 @@ export async function testPagamentosOAuthAPI(): Promise<PagamentosTransferResult
 }
 
 export async function registerBBPixWebhookAutoAPI(
-  webhookUrl: string = 'https://global-exchange-zecy.onrender.com/api/webhook/pix'
+  input:
+    | string
+    | {
+        webhookUrl?: string;
+        numeroContrato?: string;
+        applicationId?: string;
+        environment?: string;
+      } = 'https://global-exchange-zecy.onrender.com/api/webhook/pix'
 ): Promise<PagamentosTransferResult> {
+  const opts = typeof input === 'string' ? { webhookUrl: input } : (input || {});
+  const webhookUrl =
+    String(opts.webhookUrl || '').trim() || 'https://global-exchange-zecy.onrender.com/api/webhook/pix';
+  const environment = opts.environment === 'homologation' ? 'homologation' : 'production';
+  const numeroContrato = String(opts.numeroContrato || '99069').trim() || '99069';
+  const applicationId = String(opts.applicationId || '306867').trim() || '306867';
+
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 16500);
   try {
@@ -1680,7 +1700,9 @@ export async function registerBBPixWebhookAutoAPI(
       headers: getAuthHeaders({ 'Content-Type': 'application/json', Accept: 'application/json' }),
       body: JSON.stringify({
         webhookUrl,
-        environment: 'production',
+        numeroContrato,
+        applicationId,
+        environment,
       }),
       signal: controller.signal,
     });
@@ -1694,7 +1716,14 @@ export async function registerBBPixWebhookAutoAPI(
       status: ok ? 'WEBHOOK_REGISTRADO' : 'ERRO_REGISTRO_WEBHOOK',
       operatorName: data?.operatorName || 'Banco do Brasil',
       apiName: data?.apiName || 'Pix (V2) · Webhook',
+      environment: data?.environment || environment,
+      mtlsUsed: data?.mtlsUsed !== undefined ? Boolean(data.mtlsUsed) : environment !== 'homologation',
       oauthUrl: data?.oauthUrl,
+      pixBaseUrl: data?.pixBaseUrl || data?.pixApiUrl,
+      pixKey: data?.pixKey,
+      numeroContrato: data?.numeroContrato || numeroContrato,
+      applicationId: data?.applicationId || applicationId,
+      webhookUrl: data?.webhookUrl || webhookUrl,
       endpoint: data?.endpoint,
       respondingUrl: data?.respondingUrl || data?.endpoint,
       scope: data?.scope || 'webhook.write',
@@ -1712,6 +1741,11 @@ export async function registerBBPixWebhookAutoAPI(
       status: 'ERRO_REGISTRO_WEBHOOK',
       operatorName: 'Banco do Brasil',
       apiName: 'Pix (V2) · Webhook',
+      environment,
+      mtlsUsed: environment !== 'homologation',
+      numeroContrato,
+      applicationId,
+      webhookUrl,
       scope: 'webhook.write',
       requestPayload: { webhookUrl },
       bbResponse: {
