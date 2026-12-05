@@ -1,6 +1,6 @@
 -- ==============================================================================
 -- GLOBAL EXCHANGE / BANCO DO BRASIL - RESET ABSOLUTO E ISOLAMENTO DE CREDENCIAIS
--- Aplicação: 306878 | Contrato: 99069
+-- Aplicação: 306867 | Contrato: 99069
 -- ==============================================================================
 -- Este script realiza uma varredura dinâmica completa em todo o banco do Supabase,
 -- localizando qualquer tabela com colunas de credenciais BB (ex: configuracoes_api,
@@ -65,12 +65,12 @@ BEGIN
                 -- Remove a última vírgula
                 sql_stmt := rtrim(sql_stmt, ', ');
 
-                -- Se a tabela tiver coluna de contrato ou aplicação, filtra por 99069 / 306878
+                -- Se a tabela tiver coluna de contrato ou aplicação, filtra por 99069 / 306867
                 IF EXISTS (
                     SELECT 1 FROM information_schema.columns 
                     WHERE table_schema = 'public' AND table_name = r.table_name AND column_name IN ('contrato', 'numero_contrato')
                 ) THEN
-                    sql_stmt := sql_stmt || ' WHERE (contrato IN (''99069'', ''306878'') OR numero_contrato IN (''99069'', ''306878''))';
+                    sql_stmt := sql_stmt || ' WHERE (contrato IN (''99069'', ''306867'') OR numero_contrato IN (''99069'', ''306867''))';
                 END IF;
 
                 BEGIN
@@ -89,8 +89,8 @@ CREATE TABLE IF NOT EXISTS public.configuracoes_api (
     id TEXT PRIMARY KEY DEFAULT 'config_bb_engecema',
     contrato TEXT NOT NULL DEFAULT '99069',
     numero_contrato TEXT NOT NULL DEFAULT '99069',
-    id_aplicacao TEXT NOT NULL DEFAULT '306878',
-    application_id TEXT NOT NULL DEFAULT '306878',
+    id_aplicacao TEXT NOT NULL DEFAULT '306867',
+    application_id TEXT NOT NULL DEFAULT '306867',
     application_name TEXT NOT NULL DEFAULT 'GX PIX28 I99069',
     bb_client_id TEXT DEFAULT NULL,
     bb_client_secret TEXT DEFAULT NULL,
@@ -133,7 +133,7 @@ CREATE POLICY "service_role_full_configuracoes_api"
     USING (true)
     WITH CHECK (true);
 
--- 3. Força o Reset Absoluto (valores vazios/NULL) e restaura URLs oficiais Pix V2 para a aplicação 306878 (Contrato 99069)
+-- 3. Força o Reset Absoluto (valores vazios/NULL) e restaura URLs oficiais Pix V2 para a aplicação 306867 (Contrato 99069)
 INSERT INTO public.configuracoes_api (
     id,
     contrato,
@@ -153,8 +153,8 @@ INSERT INTO public.configuracoes_api (
     'config_bb_engecema',
     '99069',
     '99069',
-    '306878',
-    '306878',
+    '306867',
+    '306867',
     'GX PIX28 I99069',
     NULL,
     NULL,
@@ -171,8 +171,8 @@ ON CONFLICT (id) DO UPDATE SET
     bb_gw_app_key = NULL,
     contrato = '99069',
     numero_contrato = '99069',
-    id_aplicacao = '306878',
-    application_id = '306878',
+    id_aplicacao = '306867',
+    application_id = '306867',
     application_name = 'GX PIX28 I99069',
     pix_base_url = 'https://api-pix.bb.com.br/pix/v2',
     webhooks_url = 'https://api-pix.bb.com.br/pix/v2/webhook/05368602000110',
@@ -181,4 +181,4 @@ ON CONFLICT (id) DO UPDATE SET
 -- 4. Notifica o PostgREST para recarregar o schema cache imediatamente
 NOTIFY pgrst, 'reload schema';
 
-SELECT 'Varredura e reset absoluto de credenciais do Banco do Brasil concluído com sucesso para Contrato 99069 (Aplicação 306878)!' AS resultado;
+SELECT 'Varredura e reset absoluto de credenciais do Banco do Brasil concluído com sucesso para Contrato 99069 (Aplicação 306867)!' AS resultado;

@@ -95,7 +95,6 @@ export interface Movement {
   bbPagamentosHttpStatus?: number;
   bbPagamentosResponse?: any;
   bbPagamentosContrato?: string;
-  bbPagamentosConvenio?: string;
   bbPagamentosProtocol?: string;
   bbPagamentosIdentificador?: string;
   bbPagamentosRespondingUrl?: string;

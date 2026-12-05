@@ -124,8 +124,7 @@ function classifyWithdrawalOrder(m: Movement): {
 function sanitizeOperationalNote(rawNote?: string): string {
   return String(rawNote || '')
     .replace(/\s*·?\s*Contrato\s*\d+/gi, '')
-    .replace(/GX PAGAMENTOS\s*\(App\s*300132\s*\)/gi, 'Global Exchange · Pix v2')
-    .replace(/App\s*300132\s*·?/gi, '')
+    .replace(/GX PAGAMENTOS\s*\([^)]*\)/gi, 'Global Exchange · Pix v2')
     .replace(/Pagamentos em Lote\s*\(v1\)/gi, 'Global Exchange + BB Pix v2')
     .trim();
 }
@@ -523,7 +522,7 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
             </div>
             <div className="bg-[#0b0e11] border border-[#2f343b] rounded p-2">
               <span className="text-[10px] text-[#848e9c] block">Webhook Baixa:</span>
-              <strong className="text-[#eaecef]">/webhook/bb-pix</strong>
+              <strong className="text-[#eaecef]">/api/webhook/pix</strong>
             </div>
           </div>
 
@@ -554,7 +553,7 @@ export const WithdrawalsTransfersTab: React.FC<WithdrawalsTransfersTabProps> = (
             type="text"
             value={manualEndToEndId}
             onChange={(e) => setManualEndToEndId(e.target.value)}
-            placeholder="EndToEnd ID (E2E) — ex: E00000000202610291200ABCDEF12345"
+            placeholder="Informe o EndToEnd ID (E2E) oficial da transação SPI"
             className="flex-1 px-3 py-1.5 bg-[#1e2329] border border-[#2f343b] focus:border-[#38bdf8] rounded-lg text-xs font-mono text-[#eaecef] placeholder-[#848e9c] outline-none"
           />
           <button

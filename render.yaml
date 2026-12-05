@@ -28,18 +28,18 @@ services:
         value: "5.43"
 
       # =========================================================================
-      # 2A. BANCO DO BRASIL — API PIX V2 (GX PIX28 I99069 · APP 306878 · CONTRATO 99069)
+      # 2A. BANCO DO BRASIL — API PIX V2 (GX PIX28 I99069 · APP 306867 · CONTRATO 99069)
       # =========================================================================
       # Utilizada para recebimentos, consulta de status por endToEndId (GET /pix/v2/pix/{e2eid})
-      # e webhook de baixa automática (POST /webhook/bb-pix e /api/webhook/pix)
+      # e webhook de baixa automática (POST /api/webhook/pix)
       - key: CORPORATE_NAME
         value: "ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA"
       - key: COMPANY_CNPJ
         value: "05368602000110"
       - key: BB_APPLICATION_ID
-        value: "306878"
+        value: "306867"
       - key: GX_APPLICATION_ID
-        value: "306878"
+        value: "306867"
       - key: BB_CONTRACT_ID
         value: "99069"
       - key: BB_APPLICATION_NAME
@@ -61,7 +61,7 @@ services:
       - key: BB_WEBHOOKS_URL
         value: "https://api-pix.bb.com.br/pix/v2/webhook/05368602000110"
       - key: BB_WEBHOOK_CALLBACK_URL
-        value: "https://global-exchange-zecy.onrender.com/webhook/bb-pix"
+        value: "https://global-exchange-zecy.onrender.com/api/webhook/pix"
       - key: BB_WEBHOOK_SECRET
         sync: false
       - key: BB-WEBHOOK-SECRET

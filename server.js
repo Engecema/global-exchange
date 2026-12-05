@@ -876,8 +876,8 @@ const PUBLIC_API_PATHS = new Set([
   '/health',
 ]);
 const BB_WEBHOOK_PATHS = new Set([
-  '/webhook/bb-pix', '/api/webhook/bb-pix',
-  '/api/webhook/pagamentos', '/api/webhook/pix', '/pix/webhook',
+  '/api/webhook/pix', '/webhook/bb-pix', '/api/webhook/bb-pix',
+  '/api/webhook/pagamentos', '/pix/webhook',
   '/api/webhook/bb', '/api/webhook', '/webhook/pix', '/webhook/pagamentos',
   '/webhook/bb', '/webhook',
 ]);
@@ -2669,7 +2669,7 @@ app.post('/api/bitx/reconcile-client', (req, res) => {
 
 
 // =========================================================================
-// 1. ENDPOINT OFICIAL DE WEBHOOK DO BANCO DO BRASIL (PIX V2 · GX PIX28 I99069 - CONTRATO: 99069 / APP: 306878)
+// 1. ENDPOINT OFICIAL DE WEBHOOK DO BANCO DO BRASIL (PIX V2 · GX PIX28 I99069 - CONTRATO: 99069 / APP: 306867)
 // BLINDAGEM ATIVA CONTRA ATAQUES RACKERS / FRAUDES (OWASP ASVS & TIMING-SAFE VERIFICATION)
 // =========================================================================
 const bbWebhookRateLimits = new Map();
@@ -2733,12 +2733,12 @@ async function handleBBPixWebhook(req, res) {
   const webhookIdentificador = pixService.normalizeBBContractNumber
     ? pixService.normalizeBBContractNumber(config.webhookIdentificador || contractStr || '99069', contractStr)
     : contractStr;
-  const webhookCallbackUrl = config.webhookCallbackUrl || process.env.BB_WEBHOOK_CALLBACK_URL || 'https://global-exchange-zecy.onrender.com/webhook/bb-pix';
+  const webhookCallbackUrl = config.webhookCallbackUrl || process.env.BB_WEBHOOK_CALLBACK_URL || 'https://global-exchange-zecy.onrender.com/api/webhook/pix';
   const corporateName = String(config.corporateName || 'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA').trim();
   const companyCnpj = String(config.companyCnpj || '05368602000110').trim();
   const applicationId = pixService.normalizeBBApplicationId
-    ? pixService.normalizeBBApplicationId(config.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '306878', '306878')
-    : '306878';
+    ? pixService.normalizeBBApplicationId(config.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '306867', '306867')
+    : '306867';
   const applicationName = String(config.applicationName || process.env.BB_APPLICATION_NAME || 'GX PIX28 I99069').trim();
   const envStatus = String(config.envStatus || process.env.BB_ENV_STATUS || 'PRODUÇÃO ATIVA').trim();
 
@@ -2815,7 +2815,7 @@ async function handleBBPixWebhook(req, res) {
   const bearerToken = String(req.headers['authorization'] || '').match(/^Bearer\s+(\S+)$/i)?.[1]?.trim() || '';
   const hasExplicitAuthMaterial = hasQueryTokenParam || Boolean(headerSecret || bearerToken);
 
-  // Em /webhook/bb-pix, aceita handshake vazio (HTTP 200 OK) e notificações pix[] oficiais do BB; valida secret timing-safe se token/header for enviado ou em outras rotas
+  // Em /api/webhook/pix, aceita handshake vazio (HTTP 200 OK) e notificações pix[] oficiais do BB; valida secret timing-safe se token/header for enviado ou em outras rotas
   if (req.method === 'POST' && !isPingOrValidation && (hasExplicitAuthMaterial || !isBBPixPublicWebhook)) {
     const authCheck = verifyBBWebhookAuth(req);
     if (!authCheck.hasConfiguredSecret) {
@@ -3028,8 +3028,8 @@ async function handleBBPixWebhook(req, res) {
 }
 
 app.all([
-  '/webhook/bb-pix',
   '/api/webhook/pix',
+  '/webhook/bb-pix',
   '/api/webhook/bb-pix',
   '/api/webhook/pagamentos',
   '/pix/webhook',
@@ -3186,7 +3186,7 @@ app.post('/api/pix/withdraw', async (req, res) => {
     });
 
     if (result && result.success === false) {
-      return res.status(400).json(result);
+      return res.status(result.httpStatus || result.statusCode || 400).json(result);
     }
 
     return res.status(200).json(result);
@@ -3415,7 +3415,7 @@ app.post('/api/pagamentos/oauth-test', async (_req, res) => {
       success: Boolean(oauthRes.success),
       httpStatus: oauthRes.httpStatus,
       statusCode: oauthRes.statusCode,
-      applicationId: pagamentosService.BB_PIX_APPLICATION_ID || '306878',
+      applicationId: pagamentosService.BB_PIX_APPLICATION_ID || '306867',
       applicationName: pagamentosService.BB_PIX_APPLICATION_NAME || 'GX PIX28 I99069',
       operatorName: pagamentosService.GX_OPERATOR_NAME || 'Global Exchange',
       apiName: pagCfg?.apiName || 'Pix (V2) · App I99069',
@@ -3526,11 +3526,11 @@ app.get('/api/pix/diagnostics', async (_req, res) => {
   const hasCredentials = Boolean(hasClientId && hasClientSecret && hasGwAppKey);
   const contractStr = pub.numeroContrato || '99069';
   const contractNum = parseInt(contractStr, 10) || 99069;
-  const appId = pub.applicationId || '306878';
+  const appId = pub.applicationId || '306867';
   const appName = pub.applicationName || 'GX PIX28 I99069';
   const rawIdent = String(config.webhookIdentificador || contractStr || '99069').trim();
-  const webhookIdentificador = !rawIdent || rawIdent === '306878' ? contractStr : rawIdent;
-  const webhookCallbackUrl = pub.webhookCallbackUrl || 'https://global-exchange-zecy.onrender.com/webhook/bb-pix';
+  const webhookIdentificador = !rawIdent || rawIdent === '306867' || rawIdent === '306878' ? contractStr : rawIdent;
+  const webhookCallbackUrl = pub.webhookCallbackUrl || 'https://global-exchange-zecy.onrender.com/api/webhook/pix';
   const resolvedPixBase = pub.endpoints?.pixBaseUrl || (isHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2');
   const bankWebhooksUrl = pub.endpoints?.webhooksUrl || `${resolvedPixBase}/webhook/05368602000110`;
   const webhookSecretConfigured = Boolean(pub.webhookSecretConfigured);
@@ -3660,7 +3660,7 @@ app.post(['/api/pix/test-connection', '/api/pix/test-homologation', '/api/bb/tes
 
     const targetScope = req.body?.scope !== undefined ? String(req.body.scope).trim() : (config.scope || 'cob.write cob.read pix.write pix.read');
     const targetContrato = config.numeroContrato || '99069';
-    const appId = config.applicationId || '306878';
+    const appId = config.applicationId || '306867';
     const appName = config.applicationName || 'GX PIX28 I99069';
 
     const targetClientId = String(config.clientId || '').trim();
@@ -3677,7 +3677,7 @@ app.post(['/api/pix/test-connection', '/api/pix/test-homologation', '/api/bb/tes
           : 'https://api-pix.bb.com.br/pix/v2');
 
     if (targetClientId.includes('@')) {
-      const errMsg = 'BB_CLIENT_ID no ambiente do Render contém "@" (e-mail inválido). Substitua pelo Client ID oficial da App 306878 gerado no Portal Developers BB.';
+      const errMsg = 'BB_CLIENT_ID no ambiente do Render contém "@" (e-mail inválido). Substitua pelo Client ID oficial da App 306867 gerado no Portal Developers BB.';
       return res.status(200).json({
         success: false,
         httpStatus: 400,
@@ -3830,8 +3830,8 @@ app.post(['/api/pix/test-connection', '/api/pix/test-homologation', '/api/bb/tes
       message: 'Erro interno ao processar teste de conexão OAuth BB: ' + (fatalErr?.message || 'Erro inesperado'),
       bbResponse: fatalErr?.bbResponse || { error: 'internal_error', message: fatalErr?.message || 'Erro inesperado' },
       application: 'GX PIX28 I99069',
-      applicationId: '306878',
-      gxApplicationId: '306878',
+      applicationId: '306867',
+      gxApplicationId: '306867',
     });
   }
 });
@@ -3852,7 +3852,7 @@ app.post(['/api/bb/diagnose-scopes', '/api/pix/diagnose-scopes'], async (req, re
       scope: req.body?.scope !== undefined ? String(req.body.scope).trim() : (config.scope || 'cob.write cob.read pix.write pix.read'),
       environment,
     };
-    const appId = String(config.applicationId || '306878').trim() || '306878';
+    const appId = String(config.applicationId || '306867').trim() || '306867';
 
     if (pixSvc.diagnoseBBOAuthScopes) {
       const diagResult = await pixSvc.diagnoseBBOAuthScopes(creds);
@@ -3894,7 +3894,7 @@ app.post(['/api/bb/oauth/token', '/api/bb/token', '/api/oauth/bb/token'], async 
       : (config.scope || 'cob.write cob.read pix.write pix.read');
 
     const contractStr = String(config.numeroContrato || '99069').trim() || '99069';
-    const appId = String(config.applicationId || '306878').trim() || '306878';
+    const appId = String(config.applicationId || '306867').trim() || '306867';
 
     const result = await pixSvc.requestBBOAuthTokenDetailed(cleanScope, { environment });
     const status = Number(result.statusCode) || 200;
@@ -3961,8 +3961,8 @@ app.post(
         });
       }
       const rawContrato = String(config.numeroContrato || '99069').trim();
-      const contrato = !rawContrato || rawContrato === '306878' ? '99069' : rawContrato;
-      const appId = String(config.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '306878').trim() || '306878';
+      const contrato = !rawContrato || rawContrato === '306867' || rawContrato === '306878' ? '99069' : rawContrato;
+      const appId = String(config.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '306867').trim() || '306867';
 
       // Nunca encaminha o Bearer de sessão administrativa do GX para o BB; aceita apenas x-bb-access-token explícito ou gera token OAuth BB
       const explicitBbToken = String(req.headers['x-bb-access-token'] || req.body?.bbAccessToken || '').trim();
@@ -4109,8 +4109,8 @@ app.post('/api/pix/register-webhook', async (req, res) => {
     const webhookUrl = sanitizeWebhookCallbackUrl(req.body?.webhookCallbackUrl || req.body?.webhookUrl || config.webhookCallbackUrl || process.env.BB_WEBHOOK_CALLBACK_URL);
     const maskedWebhookUrl = maskWebhookSecretInUrl(webhookUrl);
     const rawContract = String(req.body?.numeroContrato || req.body?.contrato || config.numeroContrato || '99069').trim();
-    const cleanContract = !rawContract || rawContract === '306878' ? '99069' : rawContract;
-    const appId = String(req.body?.applicationId || config.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '306878').trim() || '306878';
+    const cleanContract = !rawContract || rawContract === '306867' || rawContract === '306878' ? '99069' : rawContract;
+    const appId = String(req.body?.applicationId || config.applicationId || process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || '306867').trim() || '306867';
 
     const forcedPixBaseUrl = pixService.resolvePixBaseUrl
       ? pixService.resolvePixBaseUrl(isHomolog)
@@ -4192,15 +4192,15 @@ app.post('/api/bb/registrar-webhook', async (req, res) => {
     const rawTargetUrl = String(
       req.body?.webhookUrl ||
       req.body?.webhookCallbackUrl ||
-      'https://global-exchange-zecy.onrender.com/webhook/bb-pix'
+      'https://global-exchange-zecy.onrender.com/api/webhook/pix'
     ).trim();
     const webhookUrl = sanitizeWebhookCallbackUrl(rawTargetUrl);
     const cleanContract = pixService.normalizeBBContractNumber
       ? pixService.normalizeBBContractNumber(req.body?.numeroContrato || req.body?.contrato || config.numeroContrato || '99069', '99069')
       : '99069';
     const appId = pixService.normalizeBBApplicationId
-      ? pixService.normalizeBBApplicationId(req.body?.applicationId || config.applicationId || '306878', '306878')
-      : '306878';
+      ? pixService.normalizeBBApplicationId(req.body?.applicationId || config.applicationId || '306867', '306867')
+      : '306867';
 
     const result = await Promise.race([
       registerBBWebhookUrl(webhookUrl, cleanContract, {
@@ -4253,7 +4253,7 @@ app.post('/api/bb/registrar-webhook', async (req, res) => {
       : (errIsHomolog ? 'https://api.hm.bb.com.br/pix/v2' : 'https://api-pix.bb.com.br/pix/v2');
     const pixKeyFallback = String(process.env.BB_PIX_KEY || process.env.CHAVE_PIX || '05368602000110').trim();
     const webhookUrl = sanitizeWebhookCallbackUrl(
-      req.body?.webhookUrl || req.body?.webhookCallbackUrl || 'https://global-exchange-zecy.onrender.com/webhook/bb-pix'
+      req.body?.webhookUrl || req.body?.webhookCallbackUrl || 'https://global-exchange-zecy.onrender.com/api/webhook/pix'
     );
     return res.status(errStatus).json({
       success: false,
@@ -4289,7 +4289,7 @@ app.post(['/api/pix/webhook/generate-test', '/api/webhook/generate-test'], async
   const pixService = require('./api/pixService');
   const cfg = getBBConfig();
   const contractStr = String(cfg.numeroContrato || '99069').trim() || '99069';
-  const appId = String(cfg.applicationId || '306878').trim() || '306878';
+  const appId = String(cfg.applicationId || '306867').trim() || '306867';
   const webhookSecret = getBBWebhookSecret();
   const custom = req.body || {};
 
@@ -4320,7 +4320,7 @@ app.post(['/api/pix/webhook/generate-test', '/api/webhook/generate-test'], async
   if (webhookSecret) {
     try {
       const localPort = req.socket?.localPort || process.env.PORT || 3000;
-      const dispatchUrl = `http://127.0.0.1:${localPort}/webhook/bb-pix?token=${encodeURIComponent(webhookSecret)}`;
+      const dispatchUrl = `http://127.0.0.1:${localPort}/api/webhook/pix?token=${encodeURIComponent(webhookSecret)}`;
       const dispatchRes = await fetch(dispatchUrl, {
         method: 'POST',
         headers: {
@@ -4441,7 +4441,7 @@ app.post('/api/auth/register', async (req, res) => {
   });
 });
 
-// Status Soberano do Administrador Geral no Supabase (Contrato: 99069 | Aplicação: 306878)
+// Status Soberano do Administrador Geral no Supabase (Contrato: 99069 | Aplicação: 306867)
 app.get(['/api/admin/master-status', '/api/admin/check-master', '/api/admin/check-status'], async (req, res) => {
   const supabaseUrl = (SUPABASE_URL || 'https://odbbtgkxgiqlfhcepwuj.supabase.co').replace(/\/+$/, '');
   const apiKey = SUPABASE_SECRET_KEY || SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_22fzrMlPYyCnPUceg1b04g_ChyHEv97';
@@ -4457,7 +4457,7 @@ app.get(['/api/admin/master-status', '/api/admin/check-master', '/api/admin/chec
         ...(apiKey.startsWith('eyJ') ? { Authorization: `Bearer ${apiKey}` } : {}),
       };
       const sbRes = await fetch(
-        `${supabaseUrl}/rest/v1/configuracoes_api?or=(contrato.eq.99069,numero_contrato.eq.99069,id_aplicacao.eq.306878)&select=*`,
+        `${supabaseUrl}/rest/v1/configuracoes_api?or=(contrato.eq.99069,numero_contrato.eq.99069,id_aplicacao.eq.306867)&select=*`,
         {
           headers: masterHeaders,
           signal: AbortSignal.timeout(3500),
@@ -4509,8 +4509,8 @@ app.get(['/api/admin/master-status', '/api/admin/check-master', '/api/admin/chec
     bbContractId: '99069',
     identificador: '99069',
     webhookIdentificador: '99069',
-    gxApplicationId: '306878',
-    applicationId: '306878',
+    gxApplicationId: '306867',
+    applicationId: '306867',
     applicationName: 'GX PIX28 I99069',
     admin: {
       email: maskEmail(configRow?.admin_email || 'geonimatos31@gmail.com'),
@@ -5008,7 +5008,7 @@ app.get('*', (_req, res) => {
 
 app.listen(PORT, HOST, () => {
   console.log(`Global Exchange API & Frontend rodando em http://${HOST}:${PORT}`);
-  console.log(`Endpoint Webhook Pix BB: http://${HOST}:${PORT}/webhook/bb-pix`);
+  console.log(`Endpoint Webhook Pix BB: http://${HOST}:${PORT}/api/webhook/pix`);
 
   // Disparo periódico e contínuo de sincronização da cotação e dólar dinâmico com a BitX Core
   const syncRatesPeriodically = async () => {

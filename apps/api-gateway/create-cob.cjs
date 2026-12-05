@@ -90,7 +90,7 @@ const safeGwAppKey = String(rawKey)
   .toLowerCase();
 
 const contractNumber = String(process.env.BB_CONTRACT_ID || process.env.BB_NUMERO_CONTRATO || process.env.BB_CONTRATO || "99069").trim() || "99069";
-const applicationId = String(process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || "306878").trim() || "306878";
+const applicationId = String(process.env.BB_APPLICATION_ID || process.env.GX_APPLICATION_ID || "306867").trim() || "306867";
 
 async function run() {
   console.log("1. Requisitando token em https://oauth.bb.com.br/oauth/token ...");
@@ -132,7 +132,7 @@ async function run() {
       applicationName: "GX PIX28 I99069",
       solicitacao: "Teste Pix (V2) · APP PIX 28 intent 99069",
     });
-    const pixRes = await axios.post("https://api.bb.com.br/pix/v2/cob?gw-dev-app-key=" + encodeURIComponent(safeGwAppKey), payload, {
+    const pixRes = await axios.post("https://api-pix.bb.com.br/pix/v2/cob?gw-dev-app-key=" + encodeURIComponent(safeGwAppKey), payload, {
       httpsAgent,
       headers: {
         Authorization: `Bearer ${token}`,

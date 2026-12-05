@@ -88,31 +88,8 @@ import {
   History,
 } from 'lucide-react';
 
-function generateDirectGxSettlementCodes(
-  existingProtocol?: string | null,
-  existingEndToEndId?: string | null
-): { protocolo: string; endToEndId: string } {
-  const now = new Date();
-  const pad2 = (n: number) => String(n).padStart(2, '0');
-  const stamp = `${now.getUTCFullYear()}${pad2(now.getUTCMonth() + 1)}${pad2(now.getUTCDate())}${pad2(now.getUTCHours())}${pad2(now.getUTCMinutes())}`;
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-  let suffix = '';
-  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
-    const bytes = new Uint8Array(11);
-    crypto.getRandomValues(bytes);
-    for (let i = 0; i < bytes.length; i++) {
-      suffix += alphabet[bytes[i] % alphabet.length];
-    }
-  } else {
-    suffix = Math.random().toString(36).toUpperCase().replace(/[^A-Z0-9]/g, '').padEnd(11, '0').slice(0, 11);
-  }
-  const protocolo =
-    (existingProtocol && String(existingProtocol).trim()) ||
-    `GX${String(1000000 + (Date.now() % 8999999))}`;
-  const endToEndId =
-    (existingEndToEndId && String(existingEndToEndId).trim()) ||
-    `E00000000${stamp}${suffix}`;
-  return { protocolo, endToEndId };
+function sanitizeOfficialEndToEndId(raw?: string | null): string {
+  return String(raw || '').trim();
 }
 
 interface AdminPanelProps {
@@ -200,13 +177,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [isDiagnosingScopes, setIsDiagnosingScopes] = useState<boolean>(false);
   const [scopeDiagResult, setScopeDiagResult] = useState<any>(null);
   const [bbScope, setBbScope] = useState<string>('cob.write cob.read pix.write pix.read');
-  const [bbApplicationId, setBbApplicationId] = useState<string>('306878');
+  const [bbApplicationId, setBbApplicationId] = useState<string>('306867');
   const [bbApplicationName, setBbApplicationName] = useState<string>('GX PIX28 I99069');
-  const [webhookUrlInput, setWebhookUrlInput] = useState<string>('https://global-exchange-zecy.onrender.com/webhook/bb-pix');
+  const [webhookUrlInput, setWebhookUrlInput] = useState<string>('https://global-exchange-zecy.onrender.com/api/webhook/pix');
   const [bbWebhooksUrl, setBbWebhooksUrl] = useState<string>('https://api-pix.bb.com.br/pix/v2/webhook/05368602000110');
   const [bbContractNumber, setBbContractNumber] = useState<string>('99069');
 
-  // Módulo Separado: Saída Global Exchange API + Confirmação BB Pix v2 (App I99069 · 306878)
+  // Módulo Separado: Saída Global Exchange API + Confirmação BB Pix v2 (App I99069 · 306867)
   const [pagamentosStatus, setPagamentosStatus] = useState<PagamentosStatusResult | null>(null);
   const [pagamentosResult, setPagamentosResult] = useState<PagamentosTransferResult | null>(null);
   const [isTestingPagamentosOAuth, setIsTestingPagamentosOAuth] = useState<boolean>(false);
@@ -423,7 +400,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setPixDiag(diag);
         if (diag.applicationId || diag.gxApplicationId) {
           const rawId = String(diag.applicationId || diag.gxApplicationId).trim();
-          setBbApplicationId(rawId || '306878');
+          setBbApplicationId(rawId || '306867');
         }
         if (diag.applicationName) {
           setBbApplicationName(normalizeBBApplicationName(diag.applicationName));
@@ -491,7 +468,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         setPixDiag(diag);
         if (diag.applicationId || diag.gxApplicationId) {
           const rawAppId = String(diag.applicationId || diag.gxApplicationId).trim();
-          setBbApplicationId(rawAppId || '306878');
+          setBbApplicationId(rawAppId || '306867');
         }
         if (diag.applicationName) {
           setBbApplicationName(normalizeBBApplicationName(diag.applicationName));
@@ -507,7 +484,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             diag.webhookCallbackUrl ||
             diag.endpoints?.webhookCallbackUrl ||
             diag.webhook?.webhookCallbackUrl ||
-            'https://global-exchange-zecy.onrender.com/webhook/bb-pix'
+            'https://global-exchange-zecy.onrender.com/api/webhook/pix'
           );
         }
         if (diag.numeroContrato || diag.contractNumber || diag.bbContractId) {
@@ -850,7 +827,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const handleRegisterBBWebhook = async () => {
     setIsRegisteringBBWebhook(true);
     try {
-      const res = await registerBBPixWebhookAutoAPI('https://global-exchange-zecy.onrender.com/webhook/bb-pix');
+      const res = await registerBBPixWebhookAutoAPI('https://global-exchange-zecy.onrender.com/api/webhook/pix');
       setPagamentosResult(res);
       if (res.success) {
         showFeedback('success', res.message || `Webhook BB Pix cadastrado com sucesso (HTTP ${res.httpStatus})!`);
@@ -951,14 +928,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   const handleManualConfirmWithdrawal = (m: Movement) => {
-    const previewCodes = generateDirectGxSettlementCodes(m.bbPagamentosProtocol, m.endToEndId);
     setSecurityDialog({
       type: 'manual_confirm_withdrawal',
       title: 'Concluir Liquidação Direta · Mesa de Operações Global Exchange',
-      description: `Conclui a liquidação direta de R$ ${m.value.toFixed(2)} da conta individual de ${m.clientName} para o destino Pix escolhido (Global Exchange · Trilho Pix Direto · 100% isolado da conta PJ Engecema / sem escrow). Protocolo (${previewCodes.protocolo}) e comprovante E2E serão registrados automaticamente em Últimas Movimentações Bancárias Concluídas.`,
+      description: `Conclui a liquidação direta de R$ ${m.value.toFixed(2)} da conta individual de ${m.clientName} para o destino Pix escolhido. Informe o EndToEnd ID (E2E) oficial real gerado pela liquidação bancária para registrar em Últimas Movimentações Bancárias Concluídas.`,
       targetMovement: m,
-      inputValue1: m.endToEndId || previewCodes.endToEndId,
-      inputLabel1: 'Comprovante EndToEnd ID (E2E) — deixe ou informe o E2E bancário:',
+      inputValue1: m.endToEndId || '',
+      inputLabel1: 'Comprovante EndToEnd ID (E2E) oficial real da liquidação bancária:',
       inputValue2: 'Liquidação direta concluída pela Mesa de Operações Global Exchange · Trilho Pix Direto (Origem: Conta Individual Cliente -> Destino Pix, sem vínculo Engecema/escrow)',
       inputLabel2: 'Observação da Liquidação Direta (Mesa GX):',
       confirmText: 'Concluir e Registrar E2E',
@@ -1090,19 +1066,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         }
       } else if (securityDialog.type === 'manual_confirm_withdrawal' && securityDialog.targetMovement) {
         const m = securityDialog.targetMovement;
-        const generated = generateDirectGxSettlementCodes(
-          m.bbPagamentosProtocol,
-          securityDialog.inputValue1?.trim() || m.endToEndId
-        );
+        const officialE2E = sanitizeOfficialEndToEndId(securityDialog.inputValue1 || m.endToEndId);
+        if (!officialE2E || !/^E[A-Z0-9]{20,40}$/i.test(officialE2E)) {
+          showFeedback('error', 'Informe o EndToEnd ID (E2E) oficial real gerado na liquidação bancária para concluir o saque.');
+          return;
+        }
+        const protocolo = (m.bbPagamentosProtocol && String(m.bbPagamentosProtocol).trim()) || undefined;
         const notes =
           securityDialog.inputValue2?.trim() ||
-          `Liquidação direta concluída pela Mesa de Operações Global Exchange · Trilho Pix Direto (Protocolo ${generated.protocolo} · E2E ${generated.endToEndId} · sem vínculo Engecema/escrow)`;
-        const detailText = `Transferência Concluída · Liquidação Direta Mesa GX (Protocolo ${generated.protocolo} · E2E ${generated.endToEndId})`;
+          `Liquidação direta concluída pela Mesa de Operações Global Exchange · Trilho Pix Direto (E2E ${officialE2E} · sem vínculo Engecema/escrow)`;
+        const detailText = `Transferência Concluída · Liquidação Direta Mesa GX (E2E ${officialE2E})`;
 
         const settlementParams = {
           txid: m.txid,
-          officialEndToEndId: generated.endToEndId,
-          bbPagamentosProtocol: generated.protocolo,
+          officialEndToEndId: officialE2E,
+          bbPagamentosProtocol: protocolo,
           bbStateDetail: detailText,
           notes,
           operatorEmail: currentUser.email,
@@ -1114,16 +1092,15 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           loadData({ fromMutation: true });
           await confirmWithdrawalSettlementAPI({
             txid: m.txid,
-            officialEndToEndId: generated.endToEndId,
+            officialEndToEndId: officialE2E,
             notes,
             operatorEmail: currentUser.email,
           }).catch(() => {});
-          // Garante preservação do protocolo e detalhe da Mesa GX após sincronização local
           StorageService.confirmWithdrawalSettlement(settlementParams);
           loadData({ fromMutation: true });
           showFeedback(
             'success',
-            `Liquidação direta de R$ ${m.value.toFixed(2)} concluída pela Mesa GX! Protocolo ${generated.protocolo} · E2E ${generated.endToEndId} registrado em Últimas Movimentações Bancárias Concluídas.`
+            `Liquidação direta de R$ ${m.value.toFixed(2)} concluída pela Mesa GX! E2E ${officialE2E} registrado em Últimas Movimentações Bancárias Concluídas.`
           );
         } else {
           showFeedback('error', res.error || 'Falha ao confirmar liquidação direta.');
@@ -1193,7 +1170,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setTestBbResult(null);
     try {
       const cleanContract = normalizeBBContractNumber(bbContractNumber);
-      const cleanAppId = bbApplicationId.trim() || '306878';
+      const cleanAppId = bbApplicationId.trim() || '306867';
       const cleanScope = bbScope.trim() || 'cob.write cob.read pix.write pix.read';
       const appLabel = normalizeBBApplicationName(bbApplicationName);
 
@@ -1238,7 +1215,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setBbWebhooksUrl(resolveOfficialBBWebhooksUrl('homologation'));
     try {
       const cleanContract = normalizeBBContractNumber(bbContractNumber);
-      const cleanAppId = bbApplicationId.trim() || '306878';
+      const cleanAppId = bbApplicationId.trim() || '306867';
       const cleanScope = bbScope.trim() || 'cob.write cob.read pix.write pix.read';
       const appLabel = normalizeBBApplicationName(bbApplicationName);
 
@@ -1282,7 +1259,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setIsDiagnosingScopes(true);
     setScopeDiagResult(null);
     try {
-      const cleanAppId = bbApplicationId.trim() || '306878';
+      const cleanAppId = bbApplicationId.trim() || '306867';
       const cleanScope = bbScope.trim() || 'cob.write cob.read pix.write pix.read';
       const res = await diagnoseBBOAuthScopesAPI({
         scope: cleanScope,
@@ -1312,7 +1289,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setWebhookRegisterResult(null);
     try {
       const cleanContract = normalizeBBContractNumber(bbContractNumber || '99069');
-      const cleanAppId = bbApplicationId.trim() || '306878';
+      const cleanAppId = bbApplicationId.trim() || '306867';
       const res = await registerBBWebhookAPI(
         webhookUrlInput.trim(),
         cleanContract,
@@ -2116,7 +2093,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 Mesa de Saques · Saída Global Exchange ➔ Confirmação BB Pix v2
               </h3>
               <p className="text-xs text-[#848e9c]">
-                Etapa 1 (Saída Real): API da Global Exchange dispara o Pix e retorna o endToEndId (E2E) · Etapa 2 (Entrada BB): API Pix v2 App I99069 (HTTP 404 = AGUARDANDO_COMPENSACAO_SPI · HTTP 200 / Webhook /webhook/bb-pix = CONCLUIDO)
+                Etapa 1 (Saída Real): API da Global Exchange dispara o Pix e retorna o endToEndId (E2E) · Etapa 2 (Entrada BB): API Pix v2 App I99069 (HTTP 404 = AGUARDANDO_COMPENSACAO_SPI · HTTP 200 / Webhook /api/webhook/pix = CONCLUIDO)
               </p>
             </div>
 
@@ -2319,7 +2296,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       BB_CLIENT_SECRET: {pagamentosStatus?.hasClientSecret ? 'OK' : 'AUSENTE'}
                     </span>
                     <span className={`px-2 py-0.5 rounded font-bold ${(pagamentosStatus?.hasPixGwAppKey ?? pagamentosStatus?.hasGwAppKey) ? 'bg-[#02c076]/15 text-[#02c076]' : 'bg-[#cf304a]/15 text-[#cf304a]'}`}>
-                      BB_PIX_GW_APP_KEY: {(pagamentosStatus?.hasPixGwAppKey ?? pagamentosStatus?.hasGwAppKey) ? 'OK' : 'AUSENTE'}
+                      BB_GW_APP_KEY: {(pagamentosStatus?.hasPixGwAppKey ?? pagamentosStatus?.hasGwAppKey) ? 'OK' : 'AUSENTE'}
                     </span>
                     {(() => {
                       const pagIsHomolog = pagamentosStatus?.environment === 'homologation';
@@ -2359,14 +2336,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <div className="bg-[#14171c] p-2 rounded border border-[#2f343b]">
                     <span className="block text-[10px] text-[#848e9c]">Webhook Baixa Automática:</span>
                     <strong className="text-[#02c076] break-all">
-                      POST {pagamentosStatus?.webhookPath || '/webhook/bb-pix'} (HTTP 200)
+                      POST {pagamentosStatus?.webhookPath || '/api/webhook/pix'} (HTTP 200)
                     </strong>
                   </div>
                 </div>
 
                 <div className="p-2.5 bg-[#14171c] border border-[#38bdf8]/30 rounded text-[11px] text-[#eaecef]">
                   <strong className="text-[#38bdf8]">Fluxo Separado Ponta a Ponta:</strong>{' '}
-                  1) Saída pela <strong>API da Global Exchange</strong> capturando o <code>endToEndId</code> real (<code>AGUARDANDO_COMPENSACAO_SPI</code>) ➔ 2) Confirmação no <strong>BB Pix v2 (App I99069)</strong>: <code>HTTP 404</code> = em trânsito no BACEN (SPI) e <code>HTTP 200</code> / Webhook <code>/webhook/bb-pix</code> = <code>CONCLUIDO</code>.
+                  1) Saída pela <strong>API da Global Exchange</strong> capturando o <code>endToEndId</code> real (<code>AGUARDANDO_COMPENSACAO_SPI</code>) ➔ 2) Confirmação no <strong>BB Pix v2 (App I99069)</strong>: <code>HTTP 404</code> = em trânsito no BACEN (SPI) e <code>HTTP 200</code> / Webhook <code>/api/webhook/pix</code> = <code>CONCLUIDO</code>.
                 </div>
 
                 {pagamentosStatus && !pagamentosStatus.gxReady && (
@@ -2778,7 +2755,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     Banco do Brasil Developers · Pix (V2) {bbEnvironment === 'homologation' ? 'Homologação' : 'Produção'}
                   </h3>
                   <p className="text-xs text-[#848e9c]">
-                    Aplicação Ativa: <span className="text-[#f0b90b] font-semibold">{bbApplicationName || pixDiag?.applicationName || 'GX PIX28 I99069'}</span> · <span className="text-[#eaecef]">APP PIX 28 intent 99069</span> · <span className="text-[#38bdf8] font-mono">API: Pix (V2) · ID: {bbApplicationId || '306878'}</span>
+                    Aplicação Ativa: <span className="text-[#f0b90b] font-semibold">{bbApplicationName || pixDiag?.applicationName || 'GX PIX28 I99069'}</span> · <span className="text-[#eaecef]">APP PIX 28 intent 99069</span> · <span className="text-[#38bdf8] font-mono">API: Pix (V2) · ID: {bbApplicationId || '306867'}</span>
                   </p>
                 </div>
                 <span
@@ -2906,7 +2883,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </div>
                     <div className="flex justify-between gap-2">
                       <span className="text-[#848e9c]">Aplicação / API Vinculada:</span>
-                      <span className="font-semibold text-[#f0b90b]">{cobrancaStatus?.applicationName || bbApplicationName || 'GX PIX28 I99069'} · {cobrancaStatus?.apiLinked || 'Pix (V2)'} (ID: {cobrancaStatus?.applicationId || bbApplicationId || '306878'})</span>
+                      <span className="font-semibold text-[#f0b90b]">{cobrancaStatus?.applicationName || bbApplicationName || 'GX PIX28 I99069'} · {cobrancaStatus?.apiLinked || 'Pix (V2)'} (ID: {cobrancaStatus?.applicationId || bbApplicationId || '306867'})</span>
                     </div>
                     <div className="flex justify-between gap-2">
                       <span className="text-[#848e9c]">Escopo OAuth 2.0 Pix (V2):</span>
@@ -3135,7 +3112,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
                   <div className="pl-6 pt-1 flex flex-wrap items-center justify-between gap-2 border-t border-[#2f343b]/60 text-[10px] text-[#848e9c] font-mono">
                     <div className="flex flex-wrap gap-x-4 gap-y-1">
-                      <span>Aplicação: <strong className="text-[#f0b90b]">{normalizeBBApplicationName(testBbResult.application || bbApplicationName)} · Pix (V2) (ID: {testBbResult.applicationId || bbApplicationId || '306878'})</strong></span>
+                      <span>Aplicação: <strong className="text-[#f0b90b]">{normalizeBBApplicationName(testBbResult.application || bbApplicationName)} · Pix (V2) (ID: {testBbResult.applicationId || bbApplicationId || '306867'})</strong></span>
                       <span>Escopo: <strong className="text-[#eaecef]">{testBbResult.scope || bbScope || 'cob.write cob.read pix.write pix.read'}</strong></span>
                       <span>Contrato: <strong className="text-[#02c076]">{testBbResult.numeroContrato || normalizeBBContractNumber(bbContractNumber)}</strong></span>
                     </div>
@@ -3155,7 +3132,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <div className="font-bold text-[#38bdf8] flex items-center justify-between">
                     <span>Relatório de Diagnóstico · API {bbApplicationName || 'GX PIX28 I99069'}:</span>
                     <div className="flex items-center gap-2">
-                      <span className="text-[10px] text-[#848e9c] font-mono">Aplicação {bbApplicationId || '306878'}</span>
+                      <span className="text-[10px] text-[#848e9c] font-mono">Aplicação {bbApplicationId || '306867'}</span>
                       <button
                         type="button"
                         onClick={() => setScopeDiagResult(null)}
@@ -3214,10 +3191,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             Acesse o menu: <strong>Segurança &gt; API Banco do Brasil &gt; Autorizar Aplicação</strong>.
                           </li>
                           <li>
-                            Localize a aplicação <strong>{bbApplicationName || 'GX PIX28 I99069'} (ID: {bbApplicationId || '306878'})</strong> vinculada ao Contrato <strong>{normalizeBBContractNumber(bbContractNumber)}</strong> e aprove a liberação de escopo em Produção.
+                            Localize a aplicação <strong>{bbApplicationName || 'GX PIX28 I99069'} (ID: {bbApplicationId || '306867'})</strong> vinculada ao Contrato <strong>{normalizeBBContractNumber(bbContractNumber)}</strong> e aprove a liberação de escopo em Produção.
                           </li>
                           <li>
-                            <strong>Portal Developers BB:</strong> Em <a href="https://developers.bb.com.br" target="_blank" rel="noreferrer" className="text-[#38bdf8] underline">developers.bb.com.br</a>, em <em>Minhas Aplicações &gt; {bbApplicationName || 'GX PIX28 I99069'} (ID: {bbApplicationId || '306878'})</em>, certifique-se de que a API <strong>Pix (V2)</strong> vinculada à <strong>{bbApplicationName || 'GX PIX28 I99069'}</strong> possui os escopos <code>{bbScope || 'cob.write cob.read pix.write pix.read'}</code> em Produção.
+                            <strong>Portal Developers BB:</strong> Em <a href="https://developers.bb.com.br" target="_blank" rel="noreferrer" className="text-[#38bdf8] underline">developers.bb.com.br</a>, em <em>Minhas Aplicações &gt; {bbApplicationName || 'GX PIX28 I99069'} (ID: {bbApplicationId || '306867'})</em>, certifique-se de que a API <strong>Pix (V2)</strong> vinculada à <strong>{bbApplicationName || 'GX PIX28 I99069'}</strong> possui os escopos <code>{bbScope || 'cob.write cob.read pix.write pix.read'}</code> em Produção.
                           </li>
                         </ol>
                       </div>
@@ -3254,7 +3231,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </button>
               </div>
               <p className="text-[10px] text-[#848e9c] leading-tight">
-                Esta URL de retorno (Callback · BB_WEBHOOK_CALLBACK_URL) recebe notificações do Banco do Brasil sob o Contrato ENGECEMA {normalizeBBContractNumber(bbContractNumber)} (Aplicação {bbApplicationId || '306878'}).
+                Esta URL de retorno (Callback · BB_WEBHOOK_CALLBACK_URL) recebe notificações do Banco do Brasil sob o Contrato ENGECEMA {normalizeBBContractNumber(bbContractNumber)} (Aplicação {bbApplicationId || '306867'}).
               </p>
 
               {webhookRegisterResult && (
@@ -3478,13 +3455,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     <Key className="w-3.5 h-3.5" />
                     [Sistema & Gateway BB]
                   </span>
-                  <span className="text-[9px] font-mono text-[#38bdf8] bg-[#38bdf8]/10 px-1.5 py-0.5 rounded">App {bbApplicationId || '306878'}</span>
+                  <span className="text-[9px] font-mono text-[#38bdf8] bg-[#38bdf8]/10 px-1.5 py-0.5 rounded">App {bbApplicationId || '306867'}</span>
                 </div>
                 <div className="space-y-1.5 text-xs">
                   <div>
                     <span className="text-[10px] text-[#848e9c] block font-mono">BB_APPLICATION_ID:</span>
                     <span className="font-mono font-bold text-[#eaecef] text-[11px]">
-                      {bbApplicationId || '306878'}
+                      {bbApplicationId || '306867'}
                     </span>
                   </div>
                   <div>
@@ -3540,7 +3517,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <div>
                     <span className="text-[10px] text-[#848e9c] block font-mono">BB_WEBHOOK_CALLBACK_URL:</span>
                     <span className="font-mono font-bold text-[#02c076] text-[10px] break-all">
-                      {webhookUrlInput || 'https://global-exchange-zecy.onrender.com/webhook/bb-pix'}
+                      {webhookUrlInput || 'https://global-exchange-zecy.onrender.com/api/webhook/pix'}
                     </span>
                   </div>
                   <div>
@@ -3572,12 +3549,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <span>Instruções para salvar no Portal Developers Banco do Brasil (developers.bb.com.br):</span>
               </div>
               <p className="text-[11px] leading-relaxed">
-                Ao cadastrar o Webhook no portal Developers BB na aplicação <strong>{bbApplicationId || '306878'} ({bbApplicationName || pixDiag?.applicationName || 'GX PIX28 I99069'} · Pix (V2))</strong>:
+                Ao cadastrar o Webhook no portal Developers BB na aplicação <strong>{bbApplicationId || '306867'} ({bbApplicationName || pixDiag?.applicationName || 'GX PIX28 I99069'} · Pix (V2))</strong>:
               </p>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-2 font-mono text-[11px]">
                 <div className="p-2 bg-[#1e2329] rounded border border-[#2f343b]">
                   <span className="text-[#848e9c] text-[10px] block">1. URL Callback (BB_WEBHOOK_CALLBACK_URL):</span>
-                  <span className="text-[#02c076] select-all break-all">{webhookUrlInput || 'https://global-exchange-zecy.onrender.com/webhook/bb-pix'}</span>
+                  <span className="text-[#02c076] select-all break-all">{webhookUrlInput || 'https://global-exchange-zecy.onrender.com/api/webhook/pix'}</span>
                 </div>
                 <div className="p-2 bg-[#1e2329] rounded border border-[#2f343b]">
                   <span className="text-[#848e9c] text-[10px] block">2. API / Evento:</span>
@@ -3627,7 +3604,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    navigator.clipboard.writeText(webhookUrlInput.trim() || 'https://global-exchange-zecy.onrender.com/webhook/bb-pix');
+                    navigator.clipboard.writeText(webhookUrlInput.trim() || 'https://global-exchange-zecy.onrender.com/api/webhook/pix');
                     showFeedback('success', 'URL do Webhook copiada!');
                   }}
                   className="px-3 py-1.5 bg-[#1e2329] hover:bg-[#2b3139] text-[#eaecef] border border-[#2f343b] rounded-lg text-xs font-semibold transition cursor-pointer flex items-center gap-1"
@@ -3646,7 +3623,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <div className="max-w-md mx-auto space-y-1">
                   <h4 className="text-sm font-bold text-[#eaecef]">Nenhum evento registrado no momento</h4>
                   <p className="text-xs text-[#848e9c]">
-                    O endpoint de Webhook está 100% ativo e pronto para receber handshakes (GET, PUT, OPTIONS) e notificações (POST) do Banco do Brasil sob o Contrato <strong>{normalizeBBContractNumber(bbContractNumber)}</strong> (Aplicação {bbApplicationName || 'GX PIX28 I99069'} · ID {bbApplicationId || '306878'} · Pix (V2)).
+                    O endpoint de Webhook está 100% ativo e pronto para receber handshakes (GET, PUT, OPTIONS) e notificações (POST) do Banco do Brasil sob o Contrato <strong>{normalizeBBContractNumber(bbContractNumber)}</strong> (Aplicação {bbApplicationName || 'GX PIX28 I99069'} · ID {bbApplicationId || '306867'} · Pix (V2)).
                   </p>
                 </div>
                 <div className="pt-2">
@@ -3682,14 +3659,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       const eventType = ev.eventType || ev.tipoEvento || ev.evento || 'PIX';
                       const ident = ev.identificador || '99069';
                       const contract = ev.numeroContrato || ev.contrato || ev.bbContractId || '99069';
-                      const appId = ev.applicationId || '306878';
+                      const appId = ev.applicationId || '306867';
                       const val = ev.valorPagamento !== undefined ? ev.valorPagamento : (ev.valor || ev.value || ev.amount || 0);
                       const status = ev.textoEstado || ev.status || 'PROCESSADO (HTTP 200)';
                       const reqNum = ev.numeroRequisicao || ev.numeroRequisicaoPagamento || '—';
                       const idPgto = ev.codigoIdentificadorPagamento || ev.identificacaoPagamento || ident;
                       const favorecido = ev.nomeDoFavorecido || ev.favorecido || ev.payerName || 'Banco do Brasil BaaS';
                       const tipoPgto = ev.descricaoTipoPagamento || ev.tipo || (bbApplicationName || 'GX PIX28 I99069');
-                      const isValidationEvent = Boolean(ev.isTest || ev.source?.includes('Validação') || ev.source?.includes('App 306878') || reqNum === '147999');
+                      const isValidationEvent = Boolean(ev.isTest || ev.source?.includes('Validação') || ev.source?.includes('App 306867') || reqNum === '147999');
 
                       return (
                         <tr key={ev.id || idx} className="hover:bg-[#0b0e11]/60 transition">
@@ -3705,7 +3682,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                               </span>
                               {isValidationEvent && (
                                 <span className="text-[9px] font-mono text-[#38bdf8] font-bold">
-                                  ● Validação BB (App 306878)
+                                  ● Validação BB (App 306867)
                                 </span>
                               )}
                             </div>
@@ -3799,13 +3776,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </div>
                     <div className="p-2 bg-[#0b0e11] rounded border border-[#2f343b]">
                       <span className="text-[10px] text-[#848e9c] block">Aplicação BB:</span>
-                      <span className="font-bold text-[#eaecef]">{bbApplicationId || '306878'}</span>
+                      <span className="font-bold text-[#eaecef]">{bbApplicationId || '306867'}</span>
                     </div>
                   </div>
 
                   <div className="space-y-1">
                     <label className="text-[11px] text-[#848e9c] font-medium block">
-                      Conteúdo JSON Recebido pelo Endpoint /webhook/bb-pix:
+                      Conteúdo JSON Recebido pelo Endpoint /api/webhook/pix:
                     </label>
                     <pre className="p-3 bg-[#0b0e11] border border-[#2f343b] rounded-lg text-xs font-mono text-[#02c076] overflow-x-auto max-h-72 select-all">
                       {JSON.stringify(

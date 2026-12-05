@@ -31,8 +31,7 @@ export const ReceiptModal: React.FC<ReceiptModalProps> = ({
     (movement.pixKey ? `Chave Pix (${movement.pixKeyType || 'PIX'}): ${movement.pixKey}` : 'Destino escolhido pelo cliente');
   const sanitizedNote = String(movement.note || '')
     .replace(/\s*·?\s*Contrato\s*\d+/gi, '')
-    .replace(/GX PAGAMENTOS\s*\(App\s*300132\s*\)/gi, 'Global Exchange · Trilho Pix Direto')
-    .replace(/App\s*300132\s*·?/gi, '')
+    .replace(/GX PAGAMENTOS\s*\([^)]*\)/gi, 'Global Exchange · Trilho Pix Direto')
     .trim();
 
   const handlePrint = () => {

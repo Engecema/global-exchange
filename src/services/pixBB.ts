@@ -9,7 +9,7 @@
  *   - Gateway BB: https://api.bb.com.br
  *   - OAuth 2.0: https://oauth.bb.com.br/oauth/token
  *   - Pix (V2): https://api-pix.bb.com.br/pix/v2
- *   - Webhook Pix (V2): https://global-exchange-zecy.onrender.com/webhook/bb-pix (Evento: PIX)
+ *   - Webhook Pix (V2): https://global-exchange-zecy.onrender.com/api/webhook/pix (Evento: PIX)
  */
 
 import { StorageService } from './storage';
@@ -77,10 +77,10 @@ export const PIX_BB_CONFIG: PixBBConfig = {
   apiEndpoint: "https://api.bb.com.br",
   pagamentosEndpoint: "https://api-pix.bb.com.br/pix/v2",
   webhooksEndpoint: "https://api-pix.bb.com.br/pix/v2/webhook/05368602000110",
-  webhookCallbackUrl: "https://global-exchange-zecy.onrender.com/webhook/bb-pix",
+  webhookCallbackUrl: "https://global-exchange-zecy.onrender.com/api/webhook/pix",
   scope: "cob.write cob.read pix.write pix.read",
-  applicationId: "306878",
-  gxApplicationId: "306878",
+  applicationId: "306867",
+  gxApplicationId: "306867",
   applicationName: "GX PIX28 I99069",
   applicationSubtitle: "APP PIX 28 intent 99069",
   apiLinked: "Pix (V2)",
@@ -389,7 +389,7 @@ export async function createPixChargeAPI(data: {
   }
 
   // Padrão Soberano EMV Bacen (Chave Pix Engecema CNPJ 05.368.602/0001-10)
-  // A aplicação GX PIX28 I99069 (ID: 306878 · Contrato: 99069) utiliza a API Pix (V2).
+  // A aplicação GX PIX28 I99069 (ID: 306867 · Contrato: 99069) utiliza a API Pix (V2).
   const txid = `GX${Date.now().toString(36).toUpperCase()}`;
   return {
     success: true,
@@ -435,8 +435,8 @@ export async function fetchPixDiagnosticsAPI(): Promise<PixDiagnostics> {
     pixKey: PIX_BB_CONFIG.pixKey,
     beneficiary: 'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA',
     cnpj: PIX_BB_CONFIG.formattedCnpj,
-    applicationId: '306878',
-    gxApplicationId: '306878',
+    applicationId: '306867',
+    gxApplicationId: '306867',
     applicationName: 'GX PIX28 I99069',
     applicationSubtitle: 'APP PIX 28 intent 99069',
     apiLinked: 'Pix (V2)',
@@ -471,7 +471,7 @@ export async function fetchPixDiagnosticsAPI(): Promise<PixDiagnostics> {
       bbContractId: '99069',
       identificador: '99069',
       webhookIdentificador: '99069',
-      applicationId: '306878',
+      applicationId: '306867',
     },
     activeCharges: 0,
   };
@@ -658,7 +658,7 @@ export async function testBBConnectionAPI(params?: {
       body: JSON.stringify({
         scope: params?.scope || 'cob.write cob.read pix.write pix.read',
         application: normalizeBBApplicationName(params?.application),
-        applicationId: params?.applicationId || '306878',
+        applicationId: params?.applicationId || '306867',
         numeroContrato: cleanContract,
         contrato: cleanContract,
         bbContractId: cleanContract,
@@ -828,7 +828,7 @@ export async function diagnoseBBOAuthScopesAPI(options?: {
       headers: getAuthHeaders({ 'Content-Type': 'application/json', Accept: 'application/json' }),
       body: JSON.stringify({
         scope: options?.scope || 'cob.write cob.read pix.write pix.read',
-        applicationId: options?.applicationId || '306878',
+        applicationId: options?.applicationId || '306867',
         environment: options?.environment || 'production',
       }),
       signal: controller.signal,
@@ -869,10 +869,10 @@ export async function diagnoseBBOAuthScopesAPI(options?: {
 export function normalizeBBContractNumber(contract?: string | number): string {
   if (contract === null || contract === undefined) return '99069';
   const str = String(contract).trim();
-  if (!str || str === '306878') return '99069';
+  if (!str || str === '306867' || str === '306878') return '99069';
   const digits = str.replace(/\D/g, '');
   const unpadded = digits.replace(/^0+/, '');
-  if (!unpadded || unpadded === '306878') return '99069';
+  if (!unpadded || unpadded === '306867' || unpadded === '306878') return '99069';
   return unpadded;
 }
 
@@ -893,10 +893,10 @@ export function normalizeBBApplicationName(name?: string | null): string {
   return str;
 }
 
-export const EXCLUSIVE_BB_WEBHOOK_URL = 'https://global-exchange-zecy.onrender.com/webhook/bb-pix';
+export const EXCLUSIVE_BB_WEBHOOK_URL = 'https://global-exchange-zecy.onrender.com/api/webhook/pix';
 
 /**
- * API: Cadastra URL do Webhook no Banco do Brasil utilizando ID de aplicação 306878 (Contrato / Identificador: 99069)
+ * API: Cadastra URL do Webhook no Banco do Brasil utilizando ID de aplicação 306867 (Contrato / Identificador: 99069)
  */
 export async function registerBBWebhookAPI(
   webhookUrl?: string,
@@ -938,7 +938,7 @@ export async function registerBBWebhookAPI(
       new Promise<void>((resolve) => setTimeout(resolve, 3000)),
     ]);
     const cleanContract = normalizeBBContractNumber(contractNumber || PIX_BB_CONFIG.numeroContrato || '99069');
-    const cleanAppId = (applicationId || PIX_BB_CONFIG.applicationId || '306878').trim() || '306878';
+    const cleanAppId = (applicationId || PIX_BB_CONFIG.applicationId || '306867').trim() || '306867';
     const webhookCallbackUrl = (webhookUrl && webhookUrl.trim()) || EXCLUSIVE_BB_WEBHOOK_URL;
     const res = await fetch('/api/pix/register-webhook', {
       method: 'POST',
@@ -1015,7 +1015,7 @@ export async function registerBBWebhookAPI(
 }
 
 /**
- * API: Gera / Simula evento de teste de Webhook oficial Developers BB Pix (V2) (Contrato 99069 / ID 306878)
+ * API: Gera / Simula evento de teste de Webhook oficial Developers BB Pix (V2) (Contrato 99069 / ID 306867)
  */
 export async function generateTestWebhookAPI(): Promise<{ success: boolean; message: string; event?: any; events?: WebhookEventRecord[] }> {
   try {
@@ -1139,9 +1139,17 @@ export async function executeInstantPixWithdrawalAPI(params: {
 
     if (res.ok) {
       backendResult = await parseSafeJson<any>(res);
-    } else if (res.status === 400 || res.status === 403 || res.status === 409) {
+    } else {
       const errData = await parseSafeJson<any>(res);
-      throw new Error(errData?.error || errData?.message || 'Operação de saque rejeitada pelo servidor.');
+      if (params.txid && errData?.apiStatus === 'ERRO_GLOBAL_EXCHANGE' && errData?.apiErrorDetail) {
+        StorageService.markWithdrawalErrorInBB({
+          txid: params.txid,
+          errorDetail: errData.apiErrorDetail,
+          bbPagamentosHttpStatus: errData?.httpStatus || res.status,
+          bbPagamentosResponse: errData?.bbResponse,
+        });
+      }
+      throw new Error(errData?.error || errData?.message || `Operação de saque retornou HTTP ${res.status}.`);
     }
   } catch (err: any) {
     if (err?.message && !String(err.message).toLowerCase().includes('fetch')) {
@@ -1431,7 +1439,7 @@ export async function clearBBCredentialsAPI(applicationId?: string): Promise<{
   } catch {}
 
   await ensureAdminSessionToken().catch(() => undefined);
-  const cleanAppId = (applicationId && applicationId.trim()) || '306878';
+  const cleanAppId = (applicationId && applicationId.trim()) || '306867';
   const res = await fetch('/api/pix/clear-credentials', {
     method: 'POST',
     credentials: 'include',
@@ -1459,7 +1467,7 @@ export async function clearBBCredentialsAPI(applicationId?: string): Promise<{
 //   Etapa 1 (Saída Real): API da Global Exchange -> retorna endToEndId (E2E) real
 //   Etapa 2 (Confirmação BB): API Pix v2 do Banco do Brasil (App I99069 / OAuth2 + mTLS)
 //     GET /pix/v2/pix/{e2eid} => HTTP 404 (AGUARDANDO_COMPENSACAO_SPI) | HTTP 200 (CONCLUIDO)
-//   Webhook automático: POST /webhook/bb-pix (baixa automática por endToEndId)
+//   Webhook automático: POST /api/webhook/pix (baixa automática por endToEndId)
 // =========================================================================
 
 export interface PagamentosStatusResult {
@@ -1590,7 +1598,7 @@ export async function testPagamentosOAuthAPI(): Promise<PagamentosTransferResult
       success: Boolean(res.ok && data?.success),
       httpStatus,
       statusCode: httpStatus,
-      applicationId: data?.applicationId || '306878',
+      applicationId: data?.applicationId || '306867',
       applicationName: data?.applicationName || 'GX PIX28 I99069',
       operatorName: data?.operatorName || 'Global Exchange',
       apiName: data?.apiName || 'Pix (V2) · App I99069',
@@ -1614,7 +1622,7 @@ export async function testPagamentosOAuthAPI(): Promise<PagamentosTransferResult
 }
 
 export async function registerBBPixWebhookAutoAPI(
-  webhookUrl: string = 'https://global-exchange-zecy.onrender.com/webhook/bb-pix'
+  webhookUrl: string = 'https://global-exchange-zecy.onrender.com/api/webhook/pix'
 ): Promise<PagamentosTransferResult> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 16500);
@@ -1849,7 +1857,7 @@ export async function queryPagamentosBatchStatusAPI(params: {
       statusCode: httpStatus,
       status: data?.status || (httpStatus === 404 ? 'AGUARDANDO_COMPENSACAO_SPI' : ok ? 'CONCLUIDO' : 'ERRO_CONSULTA_BB'),
       stage: data?.stage || 'query_e2e',
-      applicationId: data?.applicationId || '306878',
+      applicationId: data?.applicationId || '306867',
       applicationName: data?.applicationName || 'GX PIX28 I99069',
       operatorName: data?.operatorName || 'Global Exchange',
       apiName: data?.apiName || 'Pix (V2) · App I99069',

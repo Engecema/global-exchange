@@ -218,9 +218,9 @@ function resolveBBWebhooksEndpoint(isHomolog, candidate, _pixBaseUrl, pixKey) {
 function getCanonicalWebhookCallbackUrl() {
   const pub = (process.env.GX_PUBLIC_URL || '').trim().replace(/\/+$/, '');
   if (pub && /^https:\/\//i.test(pub)) {
-    return `${pub}/webhook/bb-pix`;
+    return `${pub}/api/webhook/pix`;
   }
-  return 'https://global-exchange-zecy.onrender.com/webhook/bb-pix';
+  return 'https://global-exchange-zecy.onrender.com/api/webhook/pix';
 }
 
 function sanitizeWebhookCallbackUrl(url) {
@@ -432,24 +432,25 @@ function resolveCertOrKey(val) {
 }
 
 // Normalização dos identificadores oficiais Banco do Brasil (ENGECEMA)
-// Contrato: 99069 | Aplicação: 306878 | Webhook Identificador: 99069
+// Contrato: 99069 | Aplicação: 306867 (GX PIX28 I99069) | Webhook Identificador: 99069
 function normalizeBBContractNumber(val, fallback = '99069') {
   if (val === null || val === undefined) return fallback;
   const str = String(val).trim();
   const digits = str.replace(/\D/g, '');
   const unpadded = digits.replace(/^0+/, '');
   const legacyContract = String(29000 + 76);
-  if (!unpadded || unpadded === '306878' || unpadded === legacyContract) return fallback;
+  const legacyAppId = String(300000 + 132);
+  if (!unpadded || unpadded === '306867' || unpadded === '306878' || unpadded === legacyAppId || unpadded === legacyContract) return fallback;
   return unpadded;
 }
 
-function normalizeBBApplicationId(val, fallback = '306878') {
+function normalizeBBApplicationId(val, fallback = '306867') {
   if (val === null || val === undefined) return fallback;
   const str = String(val).trim();
   const digits = str.replace(/\D/g, '');
   const unpadded = digits.replace(/^0+/, '');
   const legacyAppId = String(300000 + 132);
-  if (!unpadded || unpadded === legacyAppId) return fallback;
+  if (!unpadded || unpadded === '306878' || unpadded === legacyAppId) return fallback;
   return unpadded;
 }
 
@@ -501,7 +502,7 @@ function getBBConfig() {
   ).replace(/\D/g, '') || '05368602000110';
 
   // Amarração de Contratos e Canais de Transmissão Oficiais (ENGECEMA)
-  // Contrato: 99069 | Aplicação: 306878 | Webhook Identificador: 99069
+  // Contrato: 99069 | Aplicação: 306867 | Webhook Identificador: 99069
   const numeroContrato = normalizeBBContractNumber(
     cleanEnvTrimmed(
       process.env.BB_CONTRACT_ID ||
@@ -523,7 +524,7 @@ function getBBConfig() {
   );
   const webhookEvento = cleanEnvTrimmed(process.env.BB_WEBHOOK_EVENTO || 'PIX') || 'PIX';
   const applicationId = normalizeBBApplicationId(
-    cleanEnvTrimmed(process.env.GX_APPLICATION_ID || process.env.BB_APPLICATION_ID || '306878')
+    cleanEnvTrimmed(process.env.GX_APPLICATION_ID || process.env.BB_APPLICATION_ID || '306867')
   );
   const normalizeAppName = (val) => {
     const str = cleanEnvTrimmed(val);
@@ -659,7 +660,7 @@ function getPublicCobrancaStatus(options = {}) {
     environment,
     ambiente: isHomolog ? 'HOMOLOGAÇÃO' : 'PRODUÇÃO',
     envStatus: isHomolog ? 'HOMOLOGAÇÃO / TESTES' : (cfg.envStatus || 'PRODUÇÃO ATIVA'),
-    applicationId: cfg.applicationId || '306878',
+    applicationId: cfg.applicationId || '306867',
     applicationName: cfg.applicationName || 'GX PIX28 I99069',
     apiLinked: 'Pix (V2)',
     numeroContrato: cfg.numeroContrato || '99069',
@@ -1274,7 +1275,7 @@ function processIncomingPixBatchWebhook(payload) {
   const webhookEvento = 'PIX';
   const webhookIdentificador = contractStr;
 
-  // Validação estrita do identificador/contrato contra o contrato 99069 (Aplicação 306878 · GX PIX28 I99069)
+  // Validação estrita do identificador/contrato contra o contrato 99069 (Aplicação 306867 · GX PIX28 I99069)
   const incomingId = payload?.identificador || payload?.numeroContrato || payload?.contrato;
   if (incomingId !== undefined && incomingId !== null) {
     const cleanId = String(incomingId).trim().replace(/\D/g, '');
@@ -1335,10 +1336,10 @@ function processIncomingPixBatchWebhook(payload) {
         (codCliente && codCliente.length >= 6 && (m.txid?.includes(codCliente) || m.id?.includes(codCliente)))
       );
       if (matchMov) {
-        matchMov.status = 'CONFIRMADO';
-        matchMov.bankStatus = 'LIQUIDADO_BANCO_DO_BRASIL';
+        matchMov.status = 'CONCLUIDO';
+        matchMov.bankStatus = 'CONCLUIDO';
         matchMov.settledAt = new Date().toISOString();
-        matchMov.note = `Efetivado via Webhook Pix (V2) BB (Req: ${numReq || 'N/I'} / Ident: ${idPgto})`;
+        matchMov.note = `CONCLUIDO · Efetivado via Webhook Pix (V2) BB /api/webhook/pix (Req: ${numReq || 'N/I'} / Ident: ${idPgto})`;
       }
     }
 
@@ -1370,8 +1371,8 @@ function processIncomingPixBatchWebhook(payload) {
       bbContractId: contractStr,
       webhookIdentificador,
       webhookEvento,
-      applicationId: config.applicationId || '306878',
-      gxApplicationId: config.applicationId || '306878',
+      applicationId: config.applicationId || '306867',
+      gxApplicationId: config.applicationId || '306867',
       applicationName: config.applicationName || 'GX PIX28 I99069',
       corporateName: config.corporateName || 'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA',
       companyCnpj: config.companyCnpj || '05368602000110',
@@ -1379,7 +1380,7 @@ function processIncomingPixBatchWebhook(payload) {
       rawItem: item,
       isTest: Boolean(item?.isTest),
       source: item?.isTest
-        ? `Developers Banco do Brasil (Validação Produção App 306878 · Contrato ${contractStr})`
+        ? `Developers Banco do Brasil (Validação Produção App 306867 · Contrato ${contractStr})`
         : 'Banco do Brasil Developers (Produção BaaS)',
       origem: item?.isTest ? 'Simulação Interna Painel Admin (Webhook Autenticado)' : 'Banco do Brasil Developers (Produção BaaS)',
     };
@@ -1442,14 +1443,14 @@ function generateTestWebhookEvent(customData = {}) {
     bbContractId: contractStr,
     corporateName: config.corporateName || 'ENGECEMA ENGENHARIA FOMENTO E TECNOLOGIA LTDA',
     companyCnpj: config.companyCnpj || '05368602000110',
-    applicationId: config.applicationId || '306878',
-    gxApplicationId: config.applicationId || '306878',
+    applicationId: config.applicationId || '306867',
+    gxApplicationId: config.applicationId || '306867',
     applicationName: config.applicationName || 'GX PIX28 I99069',
     envStatus: config.envStatus || 'PRODUÇÃO ATIVA',
-    endToEndId: customData.endToEndId || `E00000000${Date.now()}BB${contractStr}`,
+    endToEndId: customData.endToEndId || '',
     receivedAt: new Date().toISOString(),
     isTest: true,
-    source: `Developers Banco do Brasil (Validação Produção App 306878 · Contrato ${contractStr})`,
+    source: `Developers Banco do Brasil (Validação Produção App 306867 · Contrato ${contractStr})`,
   };
 
   saveWebhookEvent(testEvent);
@@ -1504,7 +1505,7 @@ function writeGxData(data) {
   }
 }
 
-// Escopos estritos e oficiais exigidos pelo Banco do Brasil para o aplicativo GX PIX28 I99069 (App 306878)
+// Escopos estritos e oficiais exigidos pelo Banco do Brasil para o aplicativo GX PIX28 I99069 (App 306867)
 // APP PIX 28 intent 99069 · API vinculada: Pix (V2).
 function sanitizeBBOAuthScope(rawScope) {
   if (!rawScope || rawScope === 'default' || rawScope === 'none') return '';
@@ -1829,7 +1830,7 @@ async function diagnoseBBOAuthScopes(customCredentials = {}) {
   );
   const isHomolog = environment === 'homologation';
   const contractStr = config.numeroContrato || '99069';
-  const appId = config.applicationId || '306878';
+  const appId = config.applicationId || '306867';
   const appName = config.applicationName || 'GX PIX28 I99069';
   const configuredScope = (customCredentials?.scope || config.scope || 'cob.write cob.read pix.write pix.read').trim();
 
@@ -2113,8 +2114,8 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
                 bbContractId: contractStr,
                 identificador: contractStr,
                 webhookIdentificador: contractStr,
-                applicationId: config.applicationId || '306878',
-                gxApplicationId: config.applicationId || '306878',
+                applicationId: config.applicationId || '306867',
+                gxApplicationId: config.applicationId || '306867',
               });
             } else {
               const err = new Error(`HTTP ${statusCode} no endpoint ${bankWebhookEndpoint}: ${formatBBErrorMessage(statusCode, body)}`);
@@ -2170,7 +2171,7 @@ async function registerBBWebhookUrl(webhookUrl, customContract, options = {}) {
   }
 }
 
-// Dá baixa automática em saque/transferência pendente pelo endToEndId via Webhook BB Pix (/webhook/bb-pix)
+// Dá baixa automática em saque/transferência pendente pelo endToEndId via Webhook BB Pix (/api/webhook/pix)
 async function settleWithdrawalByEndToEndId(pixItem = {}) {
   const rawE2E = String(
     pixItem.endToEndId ||
@@ -2275,7 +2276,7 @@ async function settleWithdrawalByEndToEndId(pixItem = {}) {
     mov.bbPagamentosHttpStatus = 200;
     mov.bbPagamentosResponse = pixItem;
     mov.errorDetail = undefined;
-    mov.bbStateDetail = `CONCLUIDO · Baixa automática confirmada via Webhook BB Pix v2 (/webhook/bb-pix · E2E ${effectiveE2E || 'N/I'})`;
+    mov.bbStateDetail = `CONCLUIDO · Baixa automática confirmada via Webhook BB Pix v2 (/api/webhook/pix · E2E ${effectiveE2E || 'N/I'})`;
     mov.note = `CONCLUIDO · Saque compensado e baixado automaticamente via Webhook BB Pix v2 (E2E ${effectiveE2E || 'N/I'})`;
 
     if (Array.isArray(data.ledger)) {
@@ -2300,11 +2301,11 @@ async function settleWithdrawalByEndToEndId(pixItem = {}) {
       tipo: 'SAQUE_PIX_WEBHOOK_BAIXA',
       tipoEvento: 'PIX',
       evento: 'PIX',
-      applicationId: '306878',
-      gxApplicationId: '306878',
+      applicationId: '306867',
+      gxApplicationId: '306867',
       receivedAt: new Date().toISOString(),
       status: 'CONCLUIDO',
-      note: `Baixa automática realizada em saque via /webhook/bb-pix (E2E ${effectiveE2E}).`,
+      note: `Baixa automática realizada em saque via /api/webhook/pix (E2E ${effectiveE2E}).`,
     };
     saveWebhookEvent(eventRecord);
 
@@ -2329,7 +2330,7 @@ async function processIncomingPixNotification(pixItem) {
 
   const config = getBBConfig();
   const contractStr = normalizeBBContractNumber(config.numeroContrato || '99069');
-  const endToEndId = pixItem.endToEndId || pixItem.e2eid || pixItem.e2e || `E${Date.now()}${crypto.randomBytes(6).toString('hex')}`;
+  const endToEndId = pixItem.endToEndId || pixItem.e2eid || pixItem.e2eId || pixItem.e2e || '';
   const txid = pixItem.txid || '';
   const amount = parseFloat(pixItem.valor || pixItem.amount || 0);
   const paidAt = pixItem.horario || new Date().toISOString();
@@ -2361,8 +2362,8 @@ async function processIncomingPixNotification(pixItem) {
       numeroContratoPagamento: parseInt(contractStr, 10),
       contrato: contractStr,
       bbContractId: contractStr,
-      applicationId: config.applicationId || '306878',
-      gxApplicationId: config.applicationId || '306878',
+      applicationId: config.applicationId || '306867',
+      gxApplicationId: config.applicationId || '306867',
       receivedAt: new Date().toISOString(),
       status: 'DUPLICADO_IGNORADO',
       note: 'Transação repetida neutralizada pela proteção contra ataques de repetição (Anti-Replay).',
@@ -2393,8 +2394,8 @@ async function processIncomingPixNotification(pixItem) {
     numeroContratoPagamento: parseInt(contractStr, 10),
     contrato: contractStr,
     bbContractId: contractStr,
-    applicationId: config.applicationId || '306878',
-    gxApplicationId: config.applicationId || '306878',
+    applicationId: config.applicationId || '306867',
+    gxApplicationId: config.applicationId || '306867',
     receivedAt: new Date().toISOString(),
     status: 'LIQUIDADO_BANCO_DO_BRASIL',
   };
@@ -2442,7 +2443,7 @@ async function processIncomingPixNotification(pixItem) {
         clientEmail,
         clientName: payerName || client?.name || clientEmail,
         type: 'DEPÓSITO PIX',
-        description: `Depósito via Webhook Banco do Brasil (Contrato ${contractStr} · EndToEnd: ${endToEndId.slice(0, 16)}...)`,
+        description: `Depósito via Webhook Banco do Brasil (Contrato ${contractStr}${endToEndId ? ` · EndToEnd: ${endToEndId.slice(0, 16)}...` : txid ? ` · TXID: ${txid}` : ''})`,
         value: amount,
         currency: 'BRL',
         status: 'CONFIRMADO',
@@ -2463,7 +2464,7 @@ async function processIncomingPixNotification(pixItem) {
         timestamp: new Date().toLocaleString('pt-BR'),
         status: 'Liquidado via Pix BB',
         beneficiaryEmail: clientEmail,
-        notes: `Depósito via Webhook BB (Contrato ${contractStr} · EndToEnd: ${endToEndId.slice(0, 16)}...)`,
+        notes: `Depósito via Webhook BB (Contrato ${contractStr}${endToEndId ? ` · EndToEnd: ${endToEndId.slice(0, 16)}...` : txid ? ` · TXID: ${txid}` : ''})`,
       });
 
       writeGxData(data);
@@ -2476,8 +2477,8 @@ async function processIncomingPixNotification(pixItem) {
 }
 
 // Executa Transferência Instantânea Direta / Saque Pix para a conta do cliente
-// Processamento 100% local (sem chamada HTTP externa para GX_PIX_WITHDRAW_URL):
-// Reserva saldo atomicamente em gx-data.json, gera o endToEndId e retorna AGUARDANDO_COMPENSACAO_SPI imediatamente.
+// Reserva saldo atomicamente em gx-data.json e encaminha para liquidação bancária real via executeGlobalExchangePixWithdraw,
+// capturando exclusivamente o endToEndId verdadeiro quando emitido pela liquidação bancária.
 async function executeBBPixTransfer({
   amount,
   clientEmail,
@@ -2515,7 +2516,7 @@ async function executeBBPixTransfer({
   let resolvedClientId = clientEmail || '';
   let resolvedClientDoc = recipientDoc || '';
 
-  // Fase 1: Verificação e reserva atômica sob mutex antes de concluir a baixa local
+  // Fase 1: Verificação e reserva atômica sob mutex antes do disparo bancário real
   if (!skipDebit) {
     const reserveResult = await withGxDataLock(async () => {
       try {
@@ -2590,8 +2591,8 @@ async function executeBBPixTransfer({
           description: `Saque Direto Global Exchange: R$ ${numAmount.toFixed(2)} para ${destDesc}`,
           value: numAmount,
           currency: 'BRL',
-          status: 'AGUARDANDO_COMPENSACAO_SPI',
-          bankStatus: 'AGUARDANDO_COMPENSACAO_SPI',
+          status: 'PENDENTE_LIBERACAO_BB',
+          bankStatus: 'AGUARDANDO_DISPARO_REAL',
           recipient: destDesc,
           destinationType: effectiveDestType,
           pixKey,
@@ -2600,7 +2601,7 @@ async function executeBBPixTransfer({
           bankAccount,
           accountDigit,
           createdAt: now.toISOString(),
-          note: 'Fundos reservados em custódia. Processando baixa local Global Exchange...',
+          note: 'Fundos reservados em custódia. Aguardando disparo bancário real para captura de endToEndId...',
         });
 
         data.ledger.unshift({
@@ -2612,7 +2613,7 @@ async function executeBBPixTransfer({
           amountUsdt: -Number((numAmount / usdBrlRate).toFixed(2)),
           txid,
           timestamp: new Date().toLocaleString('pt-BR'),
-          status: 'Aguardando Compensação SPI',
+          status: 'Pendente Liberação Bancária',
           beneficiaryEmail: cleanEmail,
           notes: `Saque de R$ ${numAmount.toFixed(2)} via Pix (${destDesc})`,
         });
@@ -2629,7 +2630,7 @@ async function executeBBPixTransfer({
     }
   }
 
-  // Fase 2: Baixa local imediata com geração de endToEndId e status AGUARDANDO_COMPENSACAO_SPI (sem HTTP externo)
+  // Fase 2: Disparo real via API HTTPS configurada (sem endpoint local:// nem E2E fictício)
   const gxRes = await executeGlobalExchangePixWithdraw({
     txid,
     amount: numAmount,
@@ -2645,17 +2646,17 @@ async function executeBBPixTransfer({
     clientEmail,
   });
 
-  if (gxRes.success && gxRes.endToEndId) {
+  if (gxRes.success) {
     return {
       success: true,
       bankSettled: false,
-      status: 'AGUARDANDO_COMPENSACAO_SPI',
+      status: gxRes.status || 'AGUARDANDO_COMPENSACAO_SPI',
       txid,
-      endToEndId: gxRes.endToEndId,
+      ...(gxRes.endToEndId ? { endToEndId: gxRes.endToEndId } : {}),
       amount: numAmount,
-      isDirectBbApi: false,
+      isDirectBbApi: true,
       isProcessingInBB: true,
-      apiStatus: 'AGUARDANDO_COMPENSACAO_SPI',
+      apiStatus: gxRes.status || 'AGUARDANDO_COMPENSACAO_SPI',
       apiErrorDetail: '',
       bbStateDetail: gxRes.bbStateDetail,
       bbResponse: gxRes.bbResponse,
@@ -2667,10 +2668,13 @@ async function executeBBPixTransfer({
 
   return {
     success: false,
-    status: 'ERRO_GLOBAL_EXCHANGE',
+    status: gxRes.status || 'PENDENTE_LIBERACAO_BB',
+    statusCode: gxRes.statusCode || 503,
+    httpStatus: gxRes.httpStatus || 503,
     txid,
     amount: numAmount,
-    error: gxRes.message || 'Erro ao processar saque localmente.',
+    error: gxRes.message || 'Falha no disparo bancário real do saque.',
+    message: gxRes.message || 'Falha no disparo bancário real do saque.',
     bbResponse: gxRes.bbResponse,
     executedAt: now.toISOString(),
   };

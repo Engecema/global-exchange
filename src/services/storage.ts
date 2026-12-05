@@ -300,8 +300,7 @@ export const INITIAL_REAL_MOVEMENTS: Movement[] = [
     currency: 'BRL',
     recipient: 'Chave Pix 70781338387 (CPF)',
     status: 'PENDENTE_LIBERACAO_BB',
-    bankStatus: 'AGUARDANDO_ALCADA_BB',
-    endToEndId: 'E00000000202610231007392B6F3FD15D',
+    bankStatus: 'AGUARDANDO_DISPARO_GX',
     destinationType: 'pix',
     pixKey: '70781338387',
     pixKeyType: 'CPF',
@@ -719,7 +718,6 @@ function mergeTwoMovements(current: Movement, candidate: Movement): Movement {
     bbPagamentosProtocol: primary.bbPagamentosProtocol || secondary.bbPagamentosProtocol,
     bbPagamentosIdentificador: primary.bbPagamentosIdentificador || secondary.bbPagamentosIdentificador,
     bbPagamentosContrato: primary.bbPagamentosContrato || secondary.bbPagamentosContrato,
-    bbPagamentosConvenio: primary.bbPagamentosConvenio || secondary.bbPagamentosConvenio,
     bbPagamentosHttpStatus: primary.bbPagamentosHttpStatus ?? secondary.bbPagamentosHttpStatus,
     bbPagamentosResponse: primary.bbPagamentosResponse ?? secondary.bbPagamentosResponse,
     bbPagamentosRespondingUrl: primary.bbPagamentosRespondingUrl || secondary.bbPagamentosRespondingUrl,
@@ -873,8 +871,7 @@ export const StorageService = {
           currency: 'BRL',
           recipient: 'Chave Pix 70781338387 (CPF)',
           status: 'PENDENTE_LIBERACAO_BB',
-          bankStatus: 'AGUARDANDO_ALCADA_BB',
-          endToEndId: 'E00000000202610231007392B6F3FD15D',
+          bankStatus: 'AGUARDANDO_DISPARO_GX',
           destinationType: 'pix',
           pixKey: '70781338387',
           pixKeyType: 'CPF',
@@ -2769,7 +2766,6 @@ export const StorageService = {
     bbPagamentosHttpStatus?: number;
     bbPagamentosResponse?: any;
     bbPagamentosContrato?: string;
-    bbPagamentosConvenio?: string;
     bbPagamentosProtocol?: string;
     bbPagamentosIdentificador?: string;
     bbPagamentosRespondingUrl?: string;
@@ -2804,9 +2800,6 @@ export const StorageService = {
       }
       if (params.bbPagamentosContrato) {
         mov.bbPagamentosContrato = params.bbPagamentosContrato;
-      }
-      if (params.bbPagamentosConvenio) {
-        mov.bbPagamentosConvenio = params.bbPagamentosConvenio;
       }
       if (params.bbPagamentosProtocol) {
         mov.bbPagamentosProtocol = params.bbPagamentosProtocol;

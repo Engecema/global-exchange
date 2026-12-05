@@ -2,7 +2,7 @@
 /**
  * Script de Varredura e Reset Absoluto de Credenciais Banco do Brasil
  * Global Exchange (Engecema) - Isolamento de Ambiente
- * Aplicação: 306878 | Contrato: 99069
+ * Aplicação: 306867 | Contrato: 99069
  */
 
 const fs = require('fs');
@@ -36,7 +36,7 @@ async function runReset() {
 
   console.log('================================================================');
   console.log('🔄 INICIANDO VARREDURA E RESET ABSOLUTO DE CREDENCIAIS BB');
-  console.log('   Aplicação: 306878 | Contrato: 99069');
+  console.log('   Aplicação: 306867 | Contrato: 99069');
   console.log('================================================================\n');
 
   // 1. Limpeza no arquivo .env
@@ -97,8 +97,8 @@ async function runReset() {
 
       if (checkRes.ok) {
         console.log(`   🔍 Tabela [${table}] encontrada no Supabase. Executando reset...`);
-        // Atualiza para NULL onde contrato = 99069/306878 ou application_id = 306878
-        const resetRes = await fetch(`${SUPABASE_URL}/rest/v1/${table}?or=(contrato.eq.99069,contrato.eq.306878,application_id.eq.306878)`, {
+        // Atualiza para NULL onde contrato = 99069/306867 ou application_id = 306867
+        const resetRes = await fetch(`${SUPABASE_URL}/rest/v1/${table}?or=(contrato.eq.99069,contrato.eq.306867,application_id.eq.306867)`, {
           method: 'PATCH',
           headers,
           body: JSON.stringify({
@@ -112,7 +112,7 @@ async function runReset() {
         if (!resetRes.ok) throw new Error(`Reset returned HTTP ${resetRes.status}`);
 
         updatedTables++;
-        console.log(`   ✅ Tabela [${table}] resetada com sucesso para Contrato 99069 (Aplicação 306878)!`);
+        console.log(`   ✅ Tabela [${table}] resetada com sucesso para Contrato 99069 (Aplicação 306867)!`);
       } else if (checkRes.status !== 404) {
         throw new Error(`Table check returned HTTP ${checkRes.status}`);
       }
@@ -131,7 +131,7 @@ async function runReset() {
     const backendRes = await fetch('http://localhost:3000/api/pix/clear-credentials', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ numeroContrato: '99069', applicationId: '306878' }),
+      body: JSON.stringify({ numeroContrato: '99069', applicationId: '306867' }),
       signal: AbortSignal.timeout(4000),
     });
     if (backendRes.ok) {
